@@ -38,11 +38,6 @@ pub enum Event {
     Tool(Tool),
     /// The agent changed files.
     Edit(Vec<FileEdit>),
-    /// The harness wants approval for something the runtime mode doesn't allow by itself. The
-    /// session declines it (see [`RuntimeMode`](super::RuntimeMode)).
-    Approval {
-        what: String,
-    },
     /// A problem the harness reported that didn't end the session (a retried request).
     Warning(String),
     /// The session is over. Always the last event.
@@ -94,6 +89,14 @@ pub enum Ending {
 }
 
 impl Event {
+    /// A finished transcript omits previews and internal changes to pending requests.
+    pub fn transcript_line(&self) -> Option<String> {
+        match self {
+            Event::Delta { .. } | Event::Resolved(_) => None,
+            _ => Some(self.line()),
+        }
+    }
+
     /// The event on one line, as `gxm agents run` prints it.
     pub fn line(&self) -> String {
         match self {
@@ -111,7 +114,6 @@ impl Event {
                 let each: Vec<String> = files.iter().map(|f| format!("{} {}", f.change.word(), f.path)).collect();
                 format!("✎ {}", each.join(", "))
             }
-            Event::Approval { what } => format!("✋ declined (needs approval): {what}"),
             Event::Warning(w) => format!("! {w}"),
             Event::TurnEnded(Ending::Completed) | Event::Ended(Ending::Completed) => "✓ done".to_owned(),
             Event::TurnEnded(Ending::Stopped) | Event::Ended(Ending::Stopped) => "■ stopped".to_owned(),

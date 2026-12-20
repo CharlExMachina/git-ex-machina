@@ -75,7 +75,7 @@ fn a_prompt_runs_to_the_end_in_its_folder_with_either_harness() {
     agents::codex(&w, true);
 
     let claude = drain(&start(&w, Harness::ClaudeCode));
-    let lines: Vec<String> = claude.iter().map(Event::line).collect();
+    let lines: Vec<String> = claude.iter().filter_map(Event::transcript_line).collect();
     assert_eq!(
         lines,
         [
@@ -91,7 +91,8 @@ fn a_prompt_runs_to_the_end_in_its_folder_with_either_harness() {
     assert_eq!(readme, "# site\nResolved by Claude.\n", "it worked in the folder it was given");
 
     let codex = drain(&start(&w, Harness::Codex));
-    let lines: Vec<String> = codex.iter().map(Event::line).collect();
+    assert!(codex.iter().any(|e| matches!(e, Event::Delta { text, .. } if text == "Resolved")));
+    let lines: Vec<String> = codex.iter().filter_map(Event::transcript_line).collect();
     assert_eq!(
         lines,
         [

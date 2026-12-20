@@ -157,7 +157,7 @@ fn run_lines(w: &World) -> Result<Vec<String>, String> {
     let session = harness::start(env, h, &start, Box::new(|| {}))?;
     let mut lines = Vec::new();
     while let Some(e) = session.next_event(Duration::from_secs(10)) {
-        lines.push(e.line());
+        lines.extend(e.transcript_line());
         if matches!(e, Event::Ended(_)) {
             return Ok(lines);
         }
