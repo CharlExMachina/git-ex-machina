@@ -305,6 +305,27 @@ fn ana_reads_stacked_pull_requests_against_their_own_bases_past_githubs_first_pa
     };
     assert_eq!((pull_of(&work, "parse"), pull_of(&work, "precedence")), (Some(202), None));
 
+    // A fork checkout can use gh's direct URL or a named remote. A name on another host
+    // doesn't identify the same repository.
+    let spike = w.root().join("precedence");
+    let track = |remote| {
+        w.git(&spike, &["config", "branch.spike/precedence.remote", remote]);
+        w.git(&spike, &["config", "branch.spike/precedence.merge", "refs/heads/spike/precedence"]);
+        read()
+    };
+    assert_eq!(pull_of(&track("git@elsewhere.test:lea/calc.git"), "precedence"), None);
+    let from_url = track("https://github.com/lea/calc.git");
+    assert_eq!(pull_of(&from_url, "precedence"), Some(205));
+    assert!(!rows(&from_url).contains(&(Section::Unproposed, "precedence".to_owned())));
+    w.git(&spike, &["remote", "add", "lea", "git@github.com:lea/calc.git"]);
+    let from_remote = track("lea");
+    assert_eq!(pull_of(&from_remote, "precedence"), Some(205));
+    w.git(&spike, &["config", "branch.spike/precedence.remote", "origin"]);
+    w.git(&spike, &["config", "branch.spike/precedence.merge", "refs/pull/205/head"]);
+    assert_eq!(pull_of(&read(), "precedence"), Some(205));
+    w.git(&spike, &["config", "--unset", "branch.spike/precedence.remote"]);
+    w.git(&spike, &["config", "--unset", "branch.spike/precedence.merge"]);
+
     // Every one of #202's 129 checks is read, past GitHub's first hundred. Each failed one is
     // called by what tells it apart, the two CI builds by their 12-digit job ids.
     let p202 = work.pull(202).unwrap_or_else(|| panic!("#202 is open"));
@@ -359,4 +380,50 @@ fn ana_reads_stacked_pull_requests_against_their_own_bases_past_githubs_first_pa
     Hub::of(&w).loop_check_pages("studio", "calc", 202);
     assert!(matches!(gh.pull(202), Err(ForgeError::Parse(_))), "a looping cursor ends the read");
     assert!(Work::read(w.env(), r.path(), Some(&*gh)).is_err(), "and the list's");
+}
+
+#[test]
+fn a_renamed_local_branch_still_belongs_to_the_pull_request_it_tracks() {
+    let w = World::new();
+    let m = gxm_world::fixtures::mockup(&w);
+    let gh = github(&w, "atlas-web");
+    let read = || Work::read(w.env(), &m.atlas_web, Some(&*gh)).unwrap_or_else(|e| panic!("read: {e}"));
+    let place = gxm_world::fixtures::worktrees_dir(&w).join("avatar-loading");
+    w.git(&place, &["branch", "-m", "my-fix"]);
+    let work = read();
+    let pull = work.pull(118).unwrap_or_else(|| panic!("#118"));
+    let (checkout, state) = work.checkout(pull).unwrap_or_else(|| panic!("find the renamed checkout by upstream"));
+    assert_eq!(checkout.path, place);
+    assert_eq!(checkout.branch.as_deref(), Some("my-fix"));
+    assert!(state.contains("behind main"), "{state}");
+    assert_eq!(work.for_checkout(checkout), Some(pull));
+    assert!(!work.entries.iter().any(|e| e.item == Item::Worktree(place.clone())));
+
+    // A second checkout tracking that remote branch gives us no unique destination for an edit.
+    let other = w.root().join("other-copy");
+    w.git(&place, &["worktree", "add", "-b", "copy", &other.display().to_string(), "origin/perf/avatar-loading"]);
+    let work = read();
+    assert!(work.checkout(work.pull(118).unwrap_or_else(|| panic!("#118"))).is_none());
+}
+
+#[test]
+fn tags_named_after_the_base_cannot_change_the_worktree_state() {
+    let w = World::new();
+    let r = w.repo("github.com", "studio", "calc");
+    let old = r.commit(ANA, w.ago(hours(2)), "Start the calculator", &["a"]);
+    r.commit(ANA, w.ago(hours(1)), "Add sums", &["b"]);
+    r.push("main");
+    r.git(&["remote", "set-head", "origin", "main"]);
+    let clean = || {
+        let work = Work::read(w.env(), r.path(), None).unwrap_or_else(|e| panic!("{e}"));
+        assert_eq!(work.local.base, "main");
+        assert_eq!(work.local.worktrees[0].subject, None, "main has no extra commit");
+    };
+    r.git(&["tag", "origin/main", &old]);
+    clean();
+    r.git(&["remote", "set-head", "origin", "-d"]);
+    clean();
+    r.git(&["remote", "remove", "origin"]);
+    r.git(&["tag", "main", &old]);
+    clean();
 }

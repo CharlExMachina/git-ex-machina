@@ -146,9 +146,9 @@ pub fn entries(
         }
     }
     for w in worktrees.iter().filter(|w| !w.main) {
-        let (Some(branch), Some(since)) = (w.branch.as_deref(), w.edited) else { continue };
-        let proposed =
-            pulls.iter().any(|p| p.summary.local_branch() == Some(branch)) || branches_with_pulls.contains(&branch);
+        let (Some(_), Some(since)) = (&w.branch, w.edited) else { continue };
+        let proposed = pulls.iter().any(|p| w.tracks(&p.summary))
+            || w.on_origin().is_some_and(|b| branches_with_pulls.contains(&b));
         if !proposed {
             out.push(Entry { section: Section::Unproposed, item: Item::Worktree(w.path.clone()), since });
         }

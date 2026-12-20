@@ -20,7 +20,7 @@ pub struct Local {
     pub repo: PathBuf,
     /// The default branch's name: `main`.
     pub base: String,
-    /// What it's compared with: `origin/main`, or `main` without a remote copy.
+    /// The full remote-tracking ref, or the local branch ref without a fetched copy.
     pub base_ref: String,
     pub worktrees: Vec<Worktree>,
 }
@@ -72,16 +72,18 @@ pub struct Work {
 impl Local {
     pub fn read(env: &Env, repo: &Path) -> Result<Local, GitError> {
         let base = tidy::default_branch(env, repo);
-        let remote = format!("origin/{base}");
+        let remote = format!("refs/remotes/origin/{base}");
         let has_remote = git::run(env, repo, &["rev-parse", "--verify", "--quiet", &remote]).is_ok();
-        let base_ref = if has_remote { remote } else { base.clone() };
+        let base_ref = if has_remote { remote } else { format!("refs/heads/{base}") };
         let worktrees = worktree::list(env, repo, &base_ref)?;
         Ok(Local { repo: repo.to_path_buf(), base, base_ref, worktrees })
     }
 
-    /// The checkout on `branch`, if there is one.
-    pub fn on_branch(&self, branch: &str) -> Option<&Worktree> {
-        self.worktrees.iter().find(|w| w.branch.as_deref() == Some(branch))
+    /// Choose a destination only when exactly one checkout tracks this pull request.
+    fn tracking(&self, pull: &PullSummary) -> Option<&Worktree> {
+        let mut matches = self.worktrees.iter().filter(|w| w.tracks(pull));
+        let first = matches.next()?;
+        matches.next().is_none().then_some(first)
     }
 }
 
@@ -98,7 +100,7 @@ impl Open {
             .worktrees
             .iter()
             .filter(|w| !w.main)
-            .filter_map(|w| w.branch.as_deref())
+            .filter_map(Worktree::on_origin)
             .filter(|b| !open.contains(b))
             .collect();
         let branches = if unopened.is_empty() { Vec::new() } else { forge.proposed(&unopened)? };
@@ -118,7 +120,7 @@ impl Open {
             if let Ok(out) = git::run(env, repo, &["diff", "--shortstat", &format!("{here}...{head}")]) {
                 stats.insert(n, shortstat(&out));
             }
-            if let Some(w) = p.summary.local_branch().and_then(|b| local.on_branch(b))
+            if let Some(w) = local.tracking(&p.summary)
                 && let Ok(out) = git::run(env, &w.path, &["rev-list", "--count", &format!("HEAD..{here}")])
                 && let Ok(count) = out.trim().parse()
             {
@@ -171,11 +173,9 @@ impl Work {
         self.open.as_ref()?.pull(number)
     }
 
-    /// The open pull request `checkout` is for: the one pull request from this repository whose
-    /// branch it's on. None when there's none, or when its branch is open into two bases.
+    /// The open pull request this checkout tracks, unless its branch is open into two bases.
     pub fn for_checkout(&self, checkout: &Worktree) -> Option<&Pull> {
-        let branch = checkout.branch.as_deref()?;
-        let mut from = self.open.as_ref()?.pulls.iter().filter(|p| p.summary.local_branch() == Some(branch));
+        let mut from = self.open.as_ref()?.pulls.iter().filter(|p| checkout.tracks(&p.summary));
         let pull = from.next()?;
         from.next().is_none().then_some(pull)
     }
@@ -183,7 +183,7 @@ impl Work {
     /// The checkout on `pull`'s branch, if there is one, and its state against the pull
     /// request's own base: `clean · 1 behind feat/tokens` for one stacked on feat/tokens.
     pub fn checkout(&self, pull: &Pull) -> Option<(&Worktree, String)> {
-        let w = self.local.on_branch(pull.summary.local_branch()?)?;
+        let w = self.local.tracking(&pull.summary)?;
         let behind = self.open.as_ref().and_then(|o| o.behind.get(&pull.summary.number)).copied();
         Some((w, w.state_against(&pull.summary.base_ref, behind)))
     }

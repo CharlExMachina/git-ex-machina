@@ -7,6 +7,7 @@ use std::path::{Path, PathBuf};
 use jiff::Timestamp;
 
 use super::rules::Tone;
+use super::tracking::{self, Tracking};
 use crate::env::Env;
 use crate::git::{self, GitError};
 use crate::repo;
@@ -24,7 +25,7 @@ pub struct Worktree {
     pub head: Option<String>,
     /// HEAD's subject, when the branch has commits the base doesn't: what the work is.
     pub subject: Option<String>,
-    pub upstream: Option<String>,
+    pub upstream: Option<Tracking>,
     /// Files with uncommitted changes, and of those, the conflicted ones.
     pub changed: u32,
     pub conflicted: u32,
@@ -121,14 +122,25 @@ fn parse_list(out: &str) -> Vec<Listed> {
 pub fn list(env: &Env, repo: &Path, base: &str) -> Result<Vec<Worktree>, GitError> {
     let out = git::run(env, repo, &["worktree", "list", "--porcelain"])?;
     let has_base = git::run(env, repo, &["rev-parse", "--verify", "--quiet", base]).is_ok();
+    let tracking = tracking::read(env, repo)?;
     parse_list(&out)
         .into_iter()
         .enumerate()
-        .map(|(i, l)| read(env, &l.path, i == 0, l.branch, has_base.then_some(base)))
+        .map(|(i, l)| {
+            let upstream = l.branch.as_ref().and_then(|b| tracking.get(b)).cloned();
+            read(env, &l.path, i == 0, l.branch, upstream, has_base.then_some(base))
+        })
         .collect()
 }
 
-fn read(env: &Env, path: &Path, main: bool, branch: Option<String>, base: Option<&str>) -> Result<Worktree, GitError> {
+fn read(
+    env: &Env,
+    path: &Path,
+    main: bool,
+    branch: Option<String>,
+    upstream: Option<Tracking>,
+    base: Option<&str>,
+) -> Result<Worktree, GitError> {
     let st = repo::status(env, path)?;
     let count =
         |args: &[&str]| -> u32 { git::run(env, path, args).ok().and_then(|n| n.trim().parse().ok()).unwrap_or(0) };
@@ -154,7 +166,7 @@ fn read(env: &Env, path: &Path, main: bool, branch: Option<String>, base: Option
         branch: branch.or(st.branch),
         head: st.head,
         subject,
-        upstream: st.upstream,
+        upstream,
         changed: st.changed,
         conflicted: st.conflicted,
         unpushed,
@@ -219,7 +231,7 @@ mod tests {
             branch: Some("b".to_owned()),
             head: Some("h".to_owned()),
             subject: None,
-            upstream: Some("origin/b".to_owned()),
+            upstream: Some(super::Tracking::Origin("b".to_owned())),
             changed: 0,
             conflicted: 0,
             unpushed: 0,

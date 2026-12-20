@@ -11,9 +11,11 @@
 pub mod conflicts;
 pub mod read;
 pub mod rules;
+mod tracking;
 pub mod worktree;
 
 pub use conflicts::Conflict;
 pub use read::{Local, Open, Work};
 pub use rules::{Entry, Item, Next, Reason, Section, Staleness, ThreadState, Tone};
+pub use tracking::Tracking;
 pub use worktree::Worktree;
