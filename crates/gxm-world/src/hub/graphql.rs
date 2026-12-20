@@ -348,7 +348,7 @@ fn pull(s: &State, owner: &str, name: &str, p: &PullData, checks: usize) -> Valu
     v["reviewRequests"] = json!({ "nodes": p.requested.iter().map(|r| json!({ "requestedReviewer": person(&r.person) })).collect::<Vec<_>>() });
     v["timelineItems"] = json!({ "nodes": p.requested.iter().map(|r| json!({ "createdAt": r.at.to_string(), "requestedReviewer": { "login": r.person.login } })).collect::<Vec<_>>() });
     v["latestReviews"] = json!({ "nodes": latest.into_iter().map(review_json).collect::<Vec<_>>() });
-    v["reviews"] = json!({ "nodes": submitted.into_iter().map(review_json).collect::<Vec<_>>() });
+    v["reviews"] = json!({ "nodes": submitted.into_iter().take(100).map(review_json).collect::<Vec<_>>() });
     v["comments"] = json!({ "nodes": p.comments.iter().map(comment_json).collect::<Vec<_>>() });
     v["reviewThreads"] = json!({ "nodes": threads });
     // GitHub has no rollup for a commit nothing reported on.

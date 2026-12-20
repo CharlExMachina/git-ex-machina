@@ -6,8 +6,8 @@ use std::path::PathBuf;
 
 use jiff::Timestamp;
 
+use super::Local;
 use super::conflicts::Conflict;
-use super::worktree::Worktree;
 use crate::forge::model::{Check, CheckState, Event, Mergeable, Pull, PullState, ReviewStatus, Thread, User};
 
 /// The work list's sections, in the order they're listed.
@@ -19,21 +19,24 @@ pub enum Section {
     Yours,
     /// Worktrees whose branch has no pull request yet.
     Unproposed,
+    /// Worktrees whose pull requests we couldn't check.
+    Local,
 }
 
 impl Section {
-    pub const ALL: [Section; 3] = [Section::Review, Section::Yours, Section::Unproposed];
+    pub const ALL: [Section; 4] = [Section::Review, Section::Yours, Section::Unproposed, Section::Local];
 
     pub fn title(self) -> &'static str {
         match self {
             Section::Review => "Needs your review",
             Section::Yours => "Your open pull requests",
             Section::Unproposed => "Worktrees with no PR yet",
+            Section::Local => "Local worktrees",
         }
     }
 }
 
-/// A piece of work: a pull request, or a worktree with no pull request.
+/// A piece of work: a pull request, or a worktree without a known pull request.
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub enum Item {
     Pull(u64),
@@ -111,10 +114,12 @@ pub fn asked_since(pull: &Pull, viewer: &str) -> Option<Timestamp> {
         return None;
     }
     let asked = pull.reviewers.iter().find(|r| r.user.login == viewer && r.status == ReviewStatus::Requested)?;
-    if pull.conversation.iter().any(|event| {
-        matches!(event, Event::Review {author, commit: Some(sha), ..}
+    if asked.reviewed_commit.as_ref() == Some(&pull.summary.head_sha)
+        || pull.conversation.iter().any(|event| {
+            matches!(event, Event::Review {author, commit: Some(sha), ..}
             if author.login == viewer && *sha == pull.summary.head_sha)
-    }) {
+        })
+    {
         return None;
     }
     Some(asked.requested_at.unwrap_or(pull.created))
@@ -128,12 +133,7 @@ pub fn is_yours(pull: &Pull, viewer: &str) -> bool {
 /// The work list's rows, in order: each section oldest first. `branches_with_pulls` are the
 /// branches any pull request (open, merged or closed) came from: a worktree on one of those
 /// isn't waiting for a pull request.
-pub fn entries(
-    viewer: Option<&str>,
-    pulls: &[Pull],
-    branches_with_pulls: &[&str],
-    worktrees: &[Worktree],
-) -> Vec<Entry> {
+pub fn entries(viewer: Option<&str>, pulls: &[Pull], branches_with_pulls: &[&str], local: &Local) -> Vec<Entry> {
     let mut out = Vec::new();
     if let Some(viewer) = viewer {
         for p in pulls {
@@ -145,12 +145,13 @@ pub fn entries(
             }
         }
     }
-    for w in worktrees.iter().filter(|w| !w.main) {
+    for w in local.worktrees.iter().filter(|w| !w.main) {
         let (Some(_), Some(since)) = (&w.branch, w.edited) else { continue };
-        let proposed = pulls.iter().any(|p| w.tracks(&p.summary))
-            || w.on_origin().is_some_and(|b| branches_with_pulls.contains(&b));
+        let proposed = pulls.iter().any(|p| local.tracks(w, &p.summary, pulls))
+            || local.on_origin(w, pulls).is_some_and(|b| branches_with_pulls.contains(&b));
         if !proposed {
-            out.push(Entry { section: Section::Unproposed, item: Item::Worktree(w.path.clone()), since });
+            let section = if viewer.is_some() { Section::Unproposed } else { Section::Local };
+            out.push(Entry { section, item: Item::Worktree(w.path.clone()), since });
         }
     }
     out.sort_by_key(|e| (e.section, e.since));

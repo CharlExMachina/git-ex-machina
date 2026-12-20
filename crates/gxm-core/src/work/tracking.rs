@@ -4,11 +4,11 @@
 use std::collections::HashMap;
 use std::path::Path;
 
-use super::Worktree;
+use super::{Local, Worktree};
 use crate::env::Env;
-use crate::forge::model::{HeadRepository, PullSummary};
+use crate::forge::model::{HeadRepository, Pull, PullSummary};
 use crate::git::{self, GitError};
-use crate::remote::Remote;
+use crate::remote::{Provider, Remote};
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Tracking {
@@ -18,26 +18,50 @@ pub enum Tracking {
     Unknown,
 }
 
-impl Worktree {
-    /// The name to look up on origin, including for closed PRs. A branch without tracking
-    /// information is proposed under its local name.
-    pub(super) fn on_origin(&self) -> Option<&str> {
-        match &self.upstream {
-            None => self.branch.as_deref(),
-            Some(Tracking::Origin(branch)) => Some(branch),
+impl Local {
+    /// Git often sets a new branch's upstream to the branch it started from.
+    /// Only use a different upstream name when it can identify a renamed checkout.
+    pub(super) fn on_origin<'w>(&self, w: &'w Worktree, pulls: &[Pull]) -> Option<&'w str> {
+        let branch = w.branch.as_deref()?;
+        match &w.upstream {
+            None => Some(branch),
+            Some(Tracking::Origin(upstream)) => {
+                if branch == upstream
+                    || upstream == &self.base
+                    || self.worktrees.iter().any(|other| other.branch.as_ref() == Some(upstream))
+                    || pulls.iter().any(|p| p.summary.local_branch() == Some(branch))
+                {
+                    return Some(branch);
+                }
+                let source = pulls.iter().find(|p| p.summary.local_branch() == Some(upstream));
+                let at_source = source.is_some_and(|p| w.head.as_ref() == Some(&p.summary.head_sha));
+                let from_base = pulls.iter().any(|p| p.summary.base_ref == *upstream);
+                if (from_base && !at_source) || (source.is_none() && w.unpushed > 0) {
+                    Some(branch)
+                } else {
+                    Some(upstream)
+                }
+            }
             _ => None,
         }
     }
 
-    pub fn tracks(&self, pull: &PullSummary) -> bool {
-        match (&self.upstream, &pull.head_repo) {
+    pub(super) fn tracks(&self, w: &Worktree, pull: &PullSummary, pulls: &[Pull]) -> bool {
+        match (&w.upstream, &pull.head_repo) {
             (Some(Tracking::Pull(number)), _) => pull.number == *number,
             (Some(Tracking::Fork { repository, branch }), HeadRepository::Fork(name)) => {
                 name.eq_ignore_ascii_case(repository) && *branch == pull.head_ref
             }
-            (_, HeadRepository::Here) => self.on_origin() == Some(pull.head_ref.as_str()),
+            (_, HeadRepository::Here) => self.on_origin(w, pulls) == Some(pull.head_ref.as_str()),
             _ => false,
         }
+    }
+
+    /// A single PR can have several local aliases. Never pick one by directory order.
+    pub(super) fn tracking(&self, pull: &PullSummary, pulls: &[Pull]) -> Option<&Worktree> {
+        let mut matches = self.worktrees.iter().filter(|w| self.tracks(w, pull, pulls));
+        let first = matches.next()?;
+        matches.next().is_none().then_some(first)
     }
 }
 
@@ -56,11 +80,21 @@ pub(super) fn read(env: &Env, repo: &Path) -> Result<HashMap<String, Tracking>, 
         [value] => Some(*value),
         _ => None,
     };
-    let remote = |name: &str| Remote::parse(one(&format!("remote.{name}.url")).unwrap_or(name));
+    let remote = |name: &str| {
+        let raw = Remote::parse(one(&format!("remote.{name}.url")).unwrap_or(name));
+        if raw.as_ref().is_some_and(|r| r.provider != Provider::Other) {
+            return raw;
+        }
+        // --get-url expands insteadOf aliases without contacting the remote.
+        git::run(env, repo, &["ls-remote", "--get-url", "--", name]).ok().and_then(|url| Remote::parse(&url)).or(raw)
+    };
     let origin = remote("origin");
     let tracking = |branch: &str, merges: &[&str]| {
         let [reference] = merges else { return None };
         let name = one(&format!("branch.{branch}.remote"))?;
+        if name == "." {
+            return Some(Tracking::Origin(branch.to_owned()));
+        }
         if name == "origin" {
             if let Some(id) = reference.strip_prefix("refs/pull/").and_then(|r| r.strip_suffix("/head")) {
                 return Some(Tracking::Pull(id.parse().ok()?));

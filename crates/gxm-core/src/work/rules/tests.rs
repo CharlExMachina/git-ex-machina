@@ -4,6 +4,7 @@ use jiff::Timestamp;
 
 use super::*;
 use crate::forge::model::{Comment, PullSummary, Reviewer, Side};
+use crate::work::Worktree;
 
 const NOW: &str = "2026-11-11T15:00:00Z";
 
@@ -59,11 +60,11 @@ fn pull(number: u64, author: User, created: Timestamp) -> Pull {
 }
 
 fn asked(who: User, when: Timestamp) -> Reviewer {
-    Reviewer { user: who, status: ReviewStatus::Requested, requested_at: Some(when) }
+    Reviewer { user: who, reviewed_commit: None, status: ReviewStatus::Requested, requested_at: Some(when) }
 }
 
 fn review(who: User, status: ReviewStatus) -> Reviewer {
-    Reviewer { user: who, status, requested_at: None }
+    Reviewer { user: who, reviewed_commit: None, status, requested_at: None }
 }
 
 fn reviewed_at(who: User, when: Timestamp) -> Event {
@@ -166,7 +167,9 @@ fn the_list_has_three_sections_each_oldest_first_and_nothing_merged() {
         worktree("landed", Some("feature/landed"), ago(9)),
         worktree("detached", None, ago(2)),
     ];
-    let e = entries(Some("ana-ruiz"), &pulls, &["feature/landed"], &worktrees);
+    let local =
+        Local { repo: "/w".into(), base: "main".into(), base_ref: "refs/remotes/origin/main".into(), worktrees };
+    let e = entries(Some("ana-ruiz"), &pulls, &["feature/landed"], &local);
     let rows: Vec<(Section, String)> = e
         .iter()
         .map(|e| {

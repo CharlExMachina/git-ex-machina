@@ -109,6 +109,9 @@ pub struct Reviewer {
     /// When they were last asked to review it, while they're still asked.
     #[serde(default)]
     pub requested_at: Option<Timestamp>,
+    /// The latest reviewed commit, including reviews beyond the conversation page.
+    #[serde(default)]
+    pub reviewed_commit: Option<String>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]

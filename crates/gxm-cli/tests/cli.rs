@@ -196,6 +196,8 @@ fn someone_reads_their_open_work_from_the_terminal() {
     let local = gxm(&w, &["work", &m.atlas_web.display().to_string()]);
     assert!(local.contains("not connected to the provider: worktrees only"), "{local}");
     assert!(local.contains("Colour the count by the oldest pull request"), "{local}");
+    assert!(local.contains("LOCAL WORKTREES"), "{local}");
+    assert!(!local.contains("no PR yet") && !local.contains("Open PR") && !local.contains("0 to review"), "{local}");
 }
 
 #[test]

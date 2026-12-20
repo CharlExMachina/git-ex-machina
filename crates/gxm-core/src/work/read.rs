@@ -69,6 +69,16 @@ pub struct Work {
     pub entries: Vec<Entry>,
 }
 
+/// One local checkout at the exact head of a PR in this repository. The branch
+/// checked out here can have a different name from the one to update on origin.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct PushTarget<'a> {
+    pub checkout: &'a Worktree,
+    pub local_branch: &'a str,
+    pub remote_branch: &'a str,
+    pub head: &'a str,
+}
+
 impl Local {
     pub fn read(env: &Env, repo: &Path) -> Result<Local, GitError> {
         let base = tidy::default_branch(env, repo);
@@ -77,13 +87,6 @@ impl Local {
         let base_ref = if has_remote { remote } else { format!("refs/heads/{base}") };
         let worktrees = worktree::list(env, repo, &base_ref)?;
         Ok(Local { repo: repo.to_path_buf(), base, base_ref, worktrees })
-    }
-
-    /// Choose a destination only when exactly one checkout tracks this pull request.
-    fn tracking(&self, pull: &PullSummary) -> Option<&Worktree> {
-        let mut matches = self.worktrees.iter().filter(|w| w.tracks(pull));
-        let first = matches.next()?;
-        matches.next().is_none().then_some(first)
     }
 }
 
@@ -100,7 +103,7 @@ impl Open {
             .worktrees
             .iter()
             .filter(|w| !w.main)
-            .filter_map(Worktree::on_origin)
+            .filter_map(|w| local.on_origin(w, &pulls))
             .filter(|b| !open.contains(b))
             .collect();
         let branches = if unopened.is_empty() { Vec::new() } else { forge.proposed(&unopened)? };
@@ -120,7 +123,7 @@ impl Open {
             if let Ok(out) = git::run(env, repo, &["diff", "--shortstat", &format!("{here}...{head}")]) {
                 stats.insert(n, shortstat(&out));
             }
-            if let Some(w) = local.tracking(&p.summary)
+            if let Some(w) = local.tracking(&p.summary, &pulls)
                 && let Ok(out) = git::run(env, &w.path, &["rev-list", "--count", &format!("HEAD..{here}")])
                 && let Ok(count) = out.trim().parse()
             {
@@ -148,13 +151,25 @@ impl Open {
 
 impl Work {
     /// The list from what's known so far.
-    pub fn new(local: Local, open: Option<Open>) -> Work {
+    pub fn new(mut local: Local, open: Option<Open>) -> Work {
         let entries = match &open {
             Some(o) => {
+                // A checkout can track its parent even after its own PR is up. If GitHub
+                // already has this exact commit, there's nothing to pull or push.
+                for i in 0..local.worktrees.len() {
+                    let w = &local.worktrees[i];
+                    if o.pulls
+                        .iter()
+                        .any(|p| w.head.as_ref() == Some(&p.summary.head_sha) && local.tracks(w, &p.summary, &o.pulls))
+                    {
+                        local.worktrees[i].behind = 0;
+                        local.worktrees[i].unpushed = 0;
+                    }
+                }
                 let branches: Vec<&str> = o.branches.iter().map(String::as_str).collect();
-                rules::entries(Some(&o.viewer.login), &o.pulls, &branches, &local.worktrees)
+                rules::entries(Some(&o.viewer.login), &o.pulls, &branches, &local)
             }
-            None => rules::entries(None, &[], &[], &local.worktrees),
+            None => rules::entries(None, &[], &[], &local),
         };
         Work { local, open, entries }
     }
@@ -175,7 +190,8 @@ impl Work {
 
     /// The open pull request this checkout tracks, unless its branch is open into two bases.
     pub fn for_checkout(&self, checkout: &Worktree) -> Option<&Pull> {
-        let mut from = self.open.as_ref()?.pulls.iter().filter(|p| checkout.tracks(&p.summary));
+        let pulls = &self.open.as_ref()?.pulls;
+        let mut from = pulls.iter().filter(|p| self.local.tracks(checkout, &p.summary, pulls));
         let pull = from.next()?;
         from.next().is_none().then_some(pull)
     }
@@ -183,9 +199,30 @@ impl Work {
     /// The checkout on `pull`'s branch, if there is one, and its state against the pull
     /// request's own base: `clean · 1 behind feat/tokens` for one stacked on feat/tokens.
     pub fn checkout(&self, pull: &Pull) -> Option<(&Worktree, String)> {
-        let w = self.local.tracking(&pull.summary)?;
+        let w = self.local.tracking(&pull.summary, &self.open.as_ref()?.pulls)?;
         let behind = self.open.as_ref().and_then(|o| o.behind.get(&pull.summary.number)).copied();
         Some((w, w.state_against(&pull.summary.base_ref, behind)))
+    }
+
+    /// A same-repository destination for a reviewed change. The writer must still
+    /// check the branch and commit again before editing, and the remote head on push.
+    pub fn push_target(&self, number: u64) -> Result<PushTarget<'_>, &'static str> {
+        let open = self.open.as_ref().ok_or("Refresh the pull requests first.")?;
+        let pull = open.pull(number).ok_or("Refresh the pull request first.")?;
+        let remote_branch = pull.summary.local_branch().ok_or("Only branches in this repository can be updated.")?;
+        let checkout = self
+            .local
+            .tracking(&pull.summary, &open.pulls)
+            .ok_or("Open a single checkout of this pull request first.")?;
+        if matches!(checkout.upstream, Some(super::Tracking::Pull(_))) || self.for_checkout(checkout).is_none() {
+            return Err("This checkout doesn't identify a unique branch on origin.");
+        }
+        let local_branch = checkout.branch.as_deref().ok_or("Check out the branch first.")?;
+        let head = pull.summary.head_sha.as_str();
+        if head.is_empty() || checkout.head.as_deref() != Some(head) {
+            return Err("Bring the checkout and the pull request to the same commit first.");
+        }
+        Ok(PushTarget { checkout, local_branch, remote_branch, head })
     }
 
     /// The conflicts git found for pull request `number`.

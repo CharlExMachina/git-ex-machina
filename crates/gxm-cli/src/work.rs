@@ -26,18 +26,19 @@ pub fn work(env: &Env, args: &[String], out: &mut impl Write) -> Result<(), Stri
 }
 
 fn render(env: &Env, name: &str, work: &Work) -> String {
-    let mut s = format!(
-        "{name} · {} to review · {} yours · {} with no PR yet\n",
-        work.count(Section::Review),
-        work.count(Section::Yours),
-        match work.count(Section::Unproposed) {
+    let mut s = if work.open.is_some() {
+        let count = match work.count(Section::Unproposed) {
             1 => "1 worktree".to_owned(),
             n => format!("{n} worktrees"),
-        }
-    );
-    if work.open.is_none() {
-        s.push_str("(not connected to the provider: worktrees only)\n");
-    }
+        };
+        format!(
+            "{name} · {} to review · {} yours · {count} with no PR yet\n",
+            work.count(Section::Review),
+            work.count(Section::Yours)
+        )
+    } else {
+        format!("{name} (not connected to the provider: worktrees only)\n")
+    };
     for section in Section::ALL {
         let rows: Vec<&Entry> = work.entries.iter().filter(|e| e.section == section).collect();
         if rows.is_empty() {
@@ -113,7 +114,8 @@ fn entry(env: &Env, work: &Work, e: &Entry) -> String {
                 meta.push(format!("{} unpushed", w.unpushed));
             }
             meta.push(format!("worktree {} ({})", w.name, w.state(base)));
-            format!("  {age:>4}  {title}\n        {} · {} · → Open PR\n", meta.join(" · "), env.tilde(&w.path))
+            let next = if e.section == Section::Unproposed { " · → Open PR" } else { "" };
+            format!("  {age:>4}  {title}\n        {} · {}{next}\n", meta.join(" · "), env.tilde(&w.path))
         }
     }
 }

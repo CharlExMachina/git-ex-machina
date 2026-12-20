@@ -17,6 +17,10 @@ On a Mac with Apple silicon, download `git-ex-machina-aarch64.dmg` from the same
 
 Releases come from a `vX.Y.Z` tag: `.github/workflows/release.yml` builds the AppImage with `cargo xtask appimage` and the disk image with `cargo xtask macapp`, then publishes both with the tag's message as their notes (Tag a release in the app writes them), which the app shows when it offers the update.
 
+## Open work
+
+Run `gxm work [PATH]` to see the reviews waiting for you, your open pull requests and the worktrees without a pull request. Each group lists the oldest work first. Stacked pull requests use their own base branches. When you're signed out, the command lists local checkouts without guessing which have a pull request.
+
 ## Coding agents
 
 Choose your installed Codex or Claude Code in **Settings → Agents**. Open **Agent chat** in a repository to review a plan, approve commands, or ask about a diff. The [agent guide](docs/agents.md) covers separate accounts, permissions, conversation history and the terminal commands in the desktop download.

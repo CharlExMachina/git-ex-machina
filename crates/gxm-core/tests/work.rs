@@ -173,6 +173,8 @@ fn ana_reads_stacked_pull_requests_against_their_own_bases_past_githubs_first_pa
         r.git(&[&["worktree", "add", "--quiet", &path][..], args].concat());
     };
     worktree("parse", &["feat/parse"]);
+    // A push without -u leaves a new stacked branch tracking its parent.
+    w.git(&w.root().join("parse"), &["branch", "--set-upstream-to=origin/feat/tokens"]);
     worktree("grammar", &["-b", "docs/grammar", &main]);
     worktree("precedence", &["-b", "spike/precedence", &main]);
 
@@ -253,8 +255,22 @@ fn ana_reads_stacked_pull_requests_against_their_own_bases_past_githubs_first_pa
     add(merged(table_pull, &table_merged));
     add(merged(pull(208, "Add version notes", hub::LEA, "lea/notes", &notes, "release/2.0", at(37)), &notes));
     // A fork has a branch called spike/precedence too. It cannot claim Ana's checkout.
+    // Her review of the current commit is beyond the first page of reviews.
+    let reviews = (0..=100)
+        .map(|n| hub::ReviewData {
+            id: format!("review-{n}"),
+            author: if n == 100 { hub::ANA } else { hub::KENJI },
+            verdict: Some(hub::Verdict::Comment),
+            body: format!("Note {n}"),
+            at: at(20),
+            commit: Some(main.clone()),
+            sent: vec![],
+        })
+        .collect();
     add(PullData {
         fork_owner: Some("lea"),
+        reviews,
+        requested: vec![hub::Request { person: hub::ANA, at: at(12) }],
         ..pull(205, "Try another parser", hub::LEA, "spike/precedence", &main, "main", at(28))
     });
     // Since #203, more pull requests merged than the thirty GitHub lists first.
@@ -274,6 +290,7 @@ fn ana_reads_stacked_pull_requests_against_their_own_bases_past_githubs_first_pa
     // worktree no pull request came from, however long ago that pull request merged.
     assert_eq!(work.open.as_ref().map(|o| o.pulls.len()), Some(34));
     let fork = work.pull(205).unwrap();
+    assert_eq!(rules::asked_since(fork, "ana-ruiz"), None, "already reviewed this commit");
     assert_eq!(fork.summary.branch_label(), "lea/calc:spike/precedence");
     assert!(work.checkout(fork).is_none(), "a fork borrowed a local branch");
     assert_eq!(
@@ -297,6 +314,9 @@ fn ana_reads_stacked_pull_requests_against_their_own_bases_past_githubs_first_pa
         let p = work.pull(n).unwrap_or_else(|| panic!("#{n} is open"));
         work.checkout(p).map(|(w, state)| format!("{} ({state})", w.name))
     };
+    let parse = work.checkout(work.pull(202).unwrap()).unwrap().0;
+    assert_eq!(work.push_target(202).unwrap().remote_branch, "feat/parse");
+    assert_eq!(parse.tone(false), rules::Tone::Good, "nothing missing from the PR head");
     assert_eq!(tile(&work, 202).as_deref(), Some("parse (clean · up to date)"));
     // And each checkout knows its pull request: the spike's branch name is only a fork's.
     let pull_of = |work: &Work, folder: &str| {
@@ -314,12 +334,16 @@ fn ana_reads_stacked_pull_requests_against_their_own_bases_past_githubs_first_pa
         read()
     };
     assert_eq!(pull_of(&track("git@elsewhere.test:lea/calc.git"), "precedence"), None);
+    w.git(&spike, &["config", "url.git@github.com:.insteadOf", "gh:"]);
+    w.git(&spike, &["remote", "add", "alias", "gh:lea/calc.git"]);
+    assert_eq!(pull_of(&track("alias"), "precedence"), Some(205));
     let from_url = track("https://github.com/lea/calc.git");
     assert_eq!(pull_of(&from_url, "precedence"), Some(205));
     assert!(!rows(&from_url).contains(&(Section::Unproposed, "precedence".to_owned())));
     w.git(&spike, &["remote", "add", "lea", "git@github.com:lea/calc.git"]);
     let from_remote = track("lea");
     assert_eq!(pull_of(&from_remote, "precedence"), Some(205));
+    assert!(from_remote.push_target(205).is_err(), "a fork must never be pushed to origin");
     w.git(&spike, &["config", "branch.spike/precedence.remote", "origin"]);
     w.git(&spike, &["config", "branch.spike/precedence.merge", "refs/pull/205/head"]);
     assert_eq!(pull_of(&read(), "precedence"), Some(205));
@@ -345,6 +369,9 @@ fn ana_reads_stacked_pull_requests_against_their_own_bases_past_githubs_first_pa
     let work = read();
     assert_eq!(conflict(&work, 202), "Conflicts with feat/tokens in src/lexer.rs, since #203 landed");
     // #202's worktree is behind feat/tokens, the base it names, by #203; main moved on too.
+    let parse = work.checkout(work.pull(202).unwrap()).unwrap().0;
+    assert_eq!(work.push_target(202).unwrap().remote_branch, "feat/parse");
+    assert_eq!(parse.tone(false), rules::Tone::Good, "nothing missing from the PR head");
     assert_eq!(tile(&work, 202).as_deref(), Some("parse (clean · 1 behind feat/tokens)"));
     assert_eq!(
         (stats(&work, 204), conflict(&work, 204)),
@@ -363,10 +390,16 @@ fn ana_reads_stacked_pull_requests_against_their_own_bases_past_githubs_first_pa
         assert!(matches!(refused, Err(ForgeError::Api(_))), "{label} isn't a job it can run alone: {refused:?}");
     }
     gh.rerun_check(&labelled(&p202, &late_label)).unwrap_or_else(|e| panic!("rerun the late build: {e}"));
-    assert_eq!(Hub::of(&w).actions_asked("studio", "calc"), [format!("jobs/{late_build}")]);
     let p202 = gh.pull(202).unwrap_or_else(|e| panic!("read #202: {e}"));
     let state = |label: &str| labelled(&p202, label).state;
     assert_eq!((state(&late_label), state(&first_label)), (CheckState::Pending, CheckState::Failed));
+
+    assert!(gh.rerun_check(&labelled(&p202, &late_label)).is_err(), "already running");
+    let mut partial = p202.clone();
+    partial.checks_error = Some("unavailable".into());
+    let error = gh.rerun_failed(&partial).unwrap_err().to_string();
+    assert!(error.contains("Refresh"), "{error}");
+    assert_eq!(Hub::of(&w).actions_asked("studio", "calc"), [format!("jobs/{late_build}")]);
 
     // Re-running #202's failed checks asks each workflow run once, for its own failed jobs, and
     // never the app's check.
@@ -399,6 +432,12 @@ fn ana_reads_stacked_pull_requests_against_their_own_bases_past_githubs_first_pa
         rules::stuck(pr, "ana-ruiz", None).iter().any(|r| r.sentence(w.env().now()).contains("checks unavailable"))
     );
     assert!(gh.squash_merge(pr, "incomplete").is_err());
+
+    // The parent of the stack is checked out under an alias at the PR head.
+    worktree("tokens", &["-b", "local-tokens", "origin/feat/tokens"]);
+    let with_parent = read();
+    assert_eq!(with_parent.push_target(201).unwrap().local_branch, "local-tokens");
+    assert_eq!(with_parent.push_target(202).unwrap().local_branch, "feat/parse");
 }
 
 #[test]
@@ -414,14 +453,27 @@ fn a_renamed_local_branch_still_belongs_to_the_pull_request_it_tracks() {
     let (checkout, state) = work.checkout(pull).unwrap_or_else(|| panic!("find the renamed checkout by upstream"));
     assert_eq!(checkout.path, place);
     assert_eq!(checkout.branch.as_deref(), Some("my-fix"));
+    let target = work.push_target(118).unwrap();
+    assert_eq!(target.checkout.path, place);
+    assert_eq!((target.local_branch, target.remote_branch), ("my-fix", "perf/avatar-loading"));
+    assert_eq!(target.head, pull.summary.head_sha);
     assert!(state.contains("behind main"), "{state}");
     assert_eq!(work.for_checkout(checkout), Some(pull));
     assert!(!work.entries.iter().any(|e| e.item == Item::Worktree(place.clone())));
+
+    // A saved PR ref doesn't grant permission to push. Nor can an extra
+    // local commit quietly travel with a fix.
+    w.git(&place, &["config", "branch.my-fix.merge", "refs/pull/118/head"]);
+    assert!(read().push_target(118).is_err());
+    w.git(&place, &["config", "branch.my-fix.merge", "refs/heads/perf/avatar-loading"]);
+    w.git(&place, &["commit", "--allow-empty", "-m", "private"]);
+    assert!(read().push_target(118).unwrap_err().contains("same commit"));
 
     // A second checkout tracking that remote branch gives us no unique destination for an edit.
     let other = w.root().join("other-copy");
     w.git(&place, &["worktree", "add", "-b", "copy", &other.display().to_string(), "origin/perf/avatar-loading"]);
     let work = read();
+    assert!(work.push_target(118).is_err());
     assert!(work.checkout(work.pull(118).unwrap_or_else(|| panic!("#118"))).is_none());
 }
 
@@ -445,4 +497,42 @@ fn tags_named_after_the_base_cannot_change_the_worktree_state() {
     r.git(&["remote", "remove", "origin"]);
     r.git(&["tag", "main", &old]);
     clean();
+}
+
+#[test]
+fn a_checkout_started_from_a_pr_branch_does_not_borrow_its_pull_request() {
+    let w = World::new();
+    let m = gxm_world::fixtures::mockup(&w);
+    let gh = github(&w, "atlas-web");
+    let read = || Work::read(w.env(), &m.atlas_web, Some(&*gh)).unwrap_or_else(|e| panic!("{e}"));
+    let child = w.root().join("child");
+    w.git(
+        &m.atlas_web,
+        &["worktree", "add", "-b", "new-work", &child.display().to_string(), "origin/perf/avatar-loading"],
+    );
+    let work = read();
+    let parent = work.pull(118).unwrap();
+    let (checkout, _) = work.checkout(parent).unwrap();
+    assert_eq!(checkout.branch.as_deref(), Some("perf/avatar-loading"));
+    assert!(work.entries.iter().any(|entry| entry.item == Item::Worktree(child.clone())));
+    let other = work.local.worktrees.iter().find(|w| w.path == child).unwrap();
+    assert!(work.for_checkout(other).is_none());
+    let place = checkout.path.clone();
+    w.git(&place, &["branch", "--set-upstream-to=origin/main"]);
+    assert_eq!(read().checkout(parent).unwrap().0.path, place);
+    w.git(&place, &["branch", "--set-upstream-to=main"]);
+    assert_eq!(read().checkout(parent).unwrap().0.path, place);
+}
+
+#[test]
+fn checkouts_keep_spaces_accents_and_line_breaks_in_their_names() {
+    let w = World::new();
+    let r = w.repo("github.com", "studio", "paths");
+    r.commit(ANA, w.ago(days(3)), "Start", &["README.md"]);
+    r.push("main");
+    let folder = w.root().join("Mi proyecto [guía]\nsegunda línea");
+    r.git(&["worktree", "add", "-b", "new", &folder.display().to_string(), "origin/main"]);
+    let work = Work::read(w.env(), r.path(), None).unwrap();
+    let checkout = work.local.worktrees.iter().find(|w| w.path == folder).unwrap();
+    assert_eq!(checkout.branch.as_deref(), Some("new"));
 }

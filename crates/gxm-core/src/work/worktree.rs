@@ -98,11 +98,11 @@ struct Listed {
 /// (prunable), left out.
 fn parse_list(out: &str) -> Vec<Listed> {
     let mut list = Vec::new();
-    for block in out.split("\n\n") {
+    for block in out.split("\0\0") {
         let mut path = None;
         let mut branch = None;
         let mut skip = false;
-        for line in block.lines() {
+        for line in block.split('\0') {
             if let Some(p) = line.strip_prefix("worktree ") {
                 path = Some(PathBuf::from(p));
             } else if let Some(b) = line.strip_prefix("branch ") {
@@ -120,7 +120,7 @@ fn parse_list(out: &str) -> Vec<Listed> {
 
 /// The repository's checkouts, the main one first, read against `base` (`origin/main`).
 pub fn list(env: &Env, repo: &Path, base: &str) -> Result<Vec<Worktree>, GitError> {
-    let out = git::run(env, repo, &["worktree", "list", "--porcelain"])?;
+    let out = git::run(env, repo, &["worktree", "list", "--porcelain", "-z"])?;
     let has_base = git::run(env, repo, &["rev-parse", "--verify", "--quiet", base]).is_ok();
     let tracking = tracking::read(env, repo)?;
     parse_list(&out)
@@ -206,10 +206,10 @@ mod tests {
 
     #[test]
     fn the_list_keeps_checkouts_with_folders_and_their_branches() {
-        let out = "worktree /code/atlas-web\nHEAD aaaa\nbranch refs/heads/main\n\n\
-                   worktree /code/atlas-web.worktrees/cubic\nHEAD bbbb\nbranch refs/heads/graph/cubic\n\n\
-                   worktree /code/atlas-web.worktrees/look\nHEAD cccc\ndetached\n\n\
-                   worktree /code/atlas-web.worktrees/gone\nHEAD dddd\nbranch refs/heads/gone\nprunable gitdir file points to non-existent location\n";
+        let out = "worktree /code/atlas-web\0HEAD aaaa\0branch refs/heads/main\0\0\
+                   worktree /code/atlas-web.worktrees/cubic\0HEAD bbbb\0branch refs/heads/graph/cubic\0\0\
+                   worktree /code/atlas-web.worktrees/look\0HEAD cccc\0detached\0\0\
+                   worktree /code/atlas-web.worktrees/gone\0HEAD dddd\0branch refs/heads/gone\0prunable gitdir file points to non-existent location\0";
         let list = parse_list(out);
         let names: Vec<(&str, Option<&str>)> =
             list.iter().map(|l| (l.path.to_str().unwrap_or(""), l.branch.as_deref())).collect();
