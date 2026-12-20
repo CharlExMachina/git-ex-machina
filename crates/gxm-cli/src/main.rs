@@ -38,8 +38,9 @@ Usage:
   gxm auth logout                 Forget the sign-in
   gxm agents [--json]             The agent harnesses here (Claude Code, Codex), and which is preferred
   gxm agents prefer NAME          Use NAME (claude-code, codex) from now on
-  gxm agents run [--in DIR] [--agent NAME] [--full-access] PROMPT
-                                  Run PROMPT in DIR (default .) with the preferred agent, streamed
+  gxm agents run [OPTIONS] PROMPT
+                                  Run PROMPT once with the preferred agent, streamed
+  gxm agents chat [OPTIONS]       Talk with it: follow-ups, /steer, /interrupt (gxm agents --help)
   gxm help                        This message
 ";
 

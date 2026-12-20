@@ -1,0 +1,137 @@
+//! `gxm agents`: the agent harnesses on this computer, and working with one: a prompt run once
+//! (`run`) or an ongoing conversation (`chat`), streamed as it happens.
+
+mod args;
+mod ask;
+mod live;
+mod screen;
+mod talk;
+
+use std::io::Write;
+
+use gxm_core::env::Env;
+use gxm_core::harness::{self, Auth, Harness};
+
+pub const USAGE: &str = "\
+Usage:
+  gxm agents [--json]             The agent harnesses on this computer, and which is preferred
+  gxm agents prefer NAME          Use NAME (claude-code, codex) from now on
+  gxm agents run [OPTIONS] [--] PROMPT
+                                  Run PROMPT once and stream the session
+  gxm agents chat [OPTIONS] [--] [PROMPT]
+                                  Talk with the agent: follow-ups, /steer, /interrupt, /quit (/help)
+
+Options (before the prompt):
+  --in DIR          The folder to work in (default: the current one)
+  --agent NAME      claude-code or codex (default: the preferred one, never another)
+  --mode MODE       supervised (default), auto-accept-edits, auto or full-access
+  --full-access     The same as --mode full-access
+  --model MODEL     The model, as the agent names it
+  --effort LEVEL    How hard it thinks, as the agent names it
+  --resume SESSION  Continue an earlier session
+  --image FILE      Attach an image to the first prompt (again for more)
+  --                The prompt follows, even words starting with -
+";
+
+pub fn agents(env: &Env, args: &[String], out: &mut impl Write) -> Result<(), String> {
+    match args.first().map(String::as_str) {
+        None | Some("--json") => list(env, !args.is_empty(), out),
+        Some("--help" | "-h" | "help") => out.write_all(USAGE.as_bytes()).map_err(|e| e.to_string()),
+        Some("prefer") => {
+            let [_, name] = args else { return Err(format!("prefer takes one name\n\n{USAGE}")) };
+            let h = args::named(name)?;
+            harness::prefer(env, h)?;
+            writeln!(out, "{} is preferred", h.name()).map_err(|e| e.to_string())
+        }
+        Some("run") => work(env, &args[1..], false, out),
+        Some("chat") => work(env, &args[1..], true, out),
+        Some(other) => Err(format!("unknown agents command {other:?}\n\n{USAGE}")),
+    }
+}
+
+fn work(env: &Env, args: &[String], chat: bool, out: &mut impl Write) -> Result<(), String> {
+    let cwd = std::env::current_dir().map_err(|e| format!("couldn't read the current folder: {e}"))?;
+    let Some(o) = args::parse(args, &env.home, &cwd)? else {
+        return out.write_all(USAGE.as_bytes()).map_err(|e| e.to_string());
+    };
+    if o.prompt.trim().is_empty() && !(chat && o.prompt.is_empty()) {
+        let command = if chat { "chat" } else { "run" };
+        return Err(format!("{command} takes a prompt\n\n{USAGE}"));
+    }
+    if !o.dir.is_dir() {
+        return Err(format!("{} isn't a folder", env.tilde(&o.dir)));
+    }
+    if let Some(image) = o.images.iter().find(|i| !i.is_file()) {
+        return Err(format!("{} isn't a file", env.tilde(image)));
+    }
+    live::converse(env, o, chat, out)
+}
+
+/// The harness named, or else the preferred one. Never another in its place.
+fn agent(env: &Env, named: Option<Harness>) -> Result<Harness, String> {
+    let not_ready =
+        |s: &harness::HarnessStatus| s.problem.clone().unwrap_or_else(|| format!("{} isn't ready", s.harness.name()));
+    if let Some(h) = named {
+        let driver = harness::DRIVERS.iter().find(|d| d.harness() == h).ok_or("no driver for that agent")?;
+        let status = harness::status(env, *driver);
+        return if status.usable() { Ok(h) } else { Err(not_ready(&status)) };
+    }
+    let statuses = harness::available(env);
+    let chosen = harness::choice(env);
+    match (harness::pick(chosen, &statuses), chosen.and_then(|c| statuses.iter().find(|s| s.harness == c))) {
+        (Some(h), _) => Ok(h),
+        (None, Some(s)) => Err(format!(
+            "{} is preferred but isn't ready: {} Name another with --agent, or change it with gxm agents prefer.",
+            s.harness.name(),
+            not_ready(s)
+        )),
+        (None, None) => Err("no agent harness is ready: gxm agents says why".to_owned()),
+    }
+}
+
+fn list(env: &Env, json: bool, out: &mut impl Write) -> Result<(), String> {
+    let statuses = harness::available(env);
+    let preferred = harness::pick(harness::choice(env), &statuses);
+    let w = |out: &mut dyn Write, s: String| writeln!(out, "{s}").map_err(|e| e.to_string());
+    if json {
+        let list: Vec<_> = statuses
+            .iter()
+            .map(|s| {
+                serde_json::json!({
+                    "id": s.harness.id(),
+                    "name": s.harness.name(),
+                    "path": s.path,
+                    "version": s.version,
+                    "signedIn": matches!(s.auth, Auth::SignedIn(_)),
+                    "account": if let Auth::SignedIn(who) = &s.auth { who.clone() } else { None },
+                    "usable": s.usable(),
+                    "preferred": preferred == Some(s.harness),
+                    "problem": s.problem,
+                })
+            })
+            .collect();
+        return w(out, serde_json::to_string_pretty(&list).map_err(|e| e.to_string())?);
+    }
+    for s in &statuses {
+        let mark = if preferred == Some(s.harness) { "★" } else { " " };
+        let state = match (&s.auth, s.usable()) {
+            (Auth::SignedIn(Some(who)), true) => format!("ready, signed in as {who}"),
+            (_, true) => "ready".to_owned(),
+            (_, false) if s.installed() => "not usable".to_owned(),
+            _ => "not installed".to_owned(),
+        };
+        let version = s.version.as_deref().unwrap_or("-");
+        w(out, format!("{mark} {:<12} {:<12} {:<10} {state}", s.harness.id(), s.harness.name(), version))?;
+        if let Some(why) = &s.problem {
+            w(out, format!("    {why}"))?;
+        }
+    }
+    if statuses.iter().all(|s| !s.installed()) {
+        w(
+            out,
+            "No coding agent found. Install Claude Code or Codex, sign in with its CLI, then run gxm agents again."
+                .to_owned(),
+        )?;
+    }
+    Ok(())
+}

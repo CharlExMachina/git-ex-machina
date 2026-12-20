@@ -1358,8 +1358,11 @@ dependencies = [
 name = "gxm-cli"
 version = "0.1.5"
 dependencies = [
+ "async-signal",
+ "futures-lite",
  "gxm-core",
  "gxm-world",
+ "nix",
  "serde_json",
 ]
 

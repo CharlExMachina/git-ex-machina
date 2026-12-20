@@ -30,6 +30,10 @@ sha2 = "0.10"
 tempfile = "3"
 uuid = { version = "1", features = ["v4"] }
 nix = { version = "0.29", default-features = false, features = ["process", "signal"] }
+# Ctrl-C, SIGTERM and SIGHUP in `gxm agents`, caught by handlers rather than a blocked mask, which
+# agents and their tools would inherit. The app's dependencies already bring both.
+async-signal = "0.2"
+futures-lite = "2"
 # HTTPS to the providers' APIs: rustls on ring, verified by the platform's trust store (webpki-roots
 # is CDLA-licensed, which deny.toml doesn't allow).
 ureq = { version = "3", default-features = false, features = ["rustls-no-provider", "_ring", "platform-verifier"] }
