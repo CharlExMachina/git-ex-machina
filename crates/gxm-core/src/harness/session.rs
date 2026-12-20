@@ -129,7 +129,13 @@ impl Machine {
                     out.push(warning("That answer was not offered for this request."));
                     return;
                 }
-                self.resolve(*id, out);
+                let id = *id;
+                let said = self.protocol.command(command);
+                if said.iter().any(|s| matches!(s, Said::Reply(_))) {
+                    self.resolve(id, out);
+                }
+                self.settle(said, out);
+                return;
             }
             Command::Prompt(text) | Command::Steer(text) if text.trim().is_empty() => {
                 out.push(warning("Enter a message first."));
@@ -282,6 +288,9 @@ mod tests {
             }
         }
         fn command(&mut self, command: Command) -> Vec<Said> {
+            if matches!(command, Command::Answer(_, Answer::Cancel)) {
+                return vec![Said::Event(Event::Warning("Retry".into()))];
+            }
             vec![Said::Reply(format!("{command:?}"))]
         }
         fn interrupt(&mut self) -> Vec<Said> {
@@ -350,6 +359,7 @@ mod tests {
         let [Effect::Emit(Event::Ask(a))] = &asked[..] else { panic!("{asked:?}") };
         let answer = |a1| Input::Command(Command::Answer(a.id, a1));
         assert!(matches!(step(&mut m, answer(Answer::AllowSession))[0], Effect::Emit(Event::Warning(_))));
+        assert_eq!(step(&mut m, answer(Answer::Cancel)), [warning("Retry")], "a rejected answer stays open");
         let reply = step(&mut m, answer(Answer::Allow));
         assert_eq!(reply[0], Effect::Emit(Event::Resolved(a.id)));
         assert!(matches!(reply[1], Effect::Write(_)));

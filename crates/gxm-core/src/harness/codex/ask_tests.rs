@@ -167,6 +167,8 @@ fn the_agents_questions_get_answers_in_its_own_shape() {
             ],
             multiple: false,
             free_text: true,
+            required: true,
+            secret: false,
         }])
     );
     let missing = s.p.command(Command::Answer(ask.id, answers(&[("other", &["x"])])));
@@ -252,6 +254,13 @@ fn an_mcp_servers_elicitation_is_answered_as_the_server_asked() {
     let reply = result(&s.p.command(Command::Answer(ask.id, form_answer("3"))));
     let content = json!({ "env": "prod", "replicas": 3, "confirm": true, "tags": ["web", "api"], "note": "ship it" });
     assert_eq!(reply, json!({ "id": 21, "result": { "action": "accept", "content": content } }));
+
+    let minimal = asked(&s.feed(&form.replace(r#""id":21"#, r#""id":24"#)));
+    assert!(!minimal.accepts(&answers(&[("replicas", &["2"])])));
+    let required = answers(&[("env", &["Development"])]);
+    assert!(minimal.accepts(&required), "the other questions are optional");
+    let sent = result(&s.p.command(Command::Answer(minimal.id, required)));
+    assert_eq!(sent["result"]["content"], json!({"env":"dev"}));
 
     // A link to open: yes is the person's consent to open it.
     let link = elicitation(

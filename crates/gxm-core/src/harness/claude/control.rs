@@ -2,6 +2,7 @@ use std::collections::HashMap;
 
 use serde_json::{Value, json};
 
+use super::super::form::Form;
 use super::super::session::Said;
 use super::super::{Answer, ApprovalKind, Ask, AskId, Choice, Event, Question, Request};
 
@@ -16,7 +17,7 @@ struct Pending {
 enum Reply {
     Tool { input: Value, rule: Option<Value> },
     Questions(Value),
-    Elicitation(Value),
+    Elicitation(Form),
 }
 
 impl Controls {
@@ -71,20 +72,13 @@ impl Controls {
                     Value::Object(answers.into_iter().map(|(k, v)| (k, Value::String(v.join(", ")))).collect());
                 json!({"behavior":"allow","updatedInput":input})
             }
-            (Reply::Elicitation(schema), Answer::Submit(values)) => {
-                let mut content = serde_json::Map::new();
-                for (name, answers) in values {
-                    let prop = &schema["properties"][&name];
-                    let Some(value) = form_value(prop, &answers) else {
-                        return vec![
-                            success(&pending.native, &json!({"action":"decline"})),
-                            Said::Event(Event::Warning(format!("Invalid value for {name}. Request declined."))),
-                        ];
-                    };
-                    content.insert(name, value);
+            (Reply::Elicitation(form), Answer::Submit(values)) => match form.content(&values) {
+                Ok(content) => json!({"action":"accept","content":content}),
+                Err(why) => {
+                    self.0.insert(id, Pending { native: pending.native, reply: Reply::Elicitation(form) });
+                    return vec![Said::Event(Event::Warning(why))];
                 }
-                json!({"action":"accept","content":content})
-            }
+            },
             (Reply::Elicitation(_), Answer::Allow) => json!({"action":"accept","content":{}}),
             (Reply::Elicitation(_), Answer::Cancel) => json!({"action":"cancel"}),
             (Reply::Elicitation(_), _) => json!({"action":"decline"}),
@@ -136,6 +130,8 @@ fn tool(req: &Value) -> Option<(Request, Reply)> {
                 options,
                 multiple: q["multiSelect"] == true,
                 free_text: true,
+                required: true,
+                secret: false,
             });
         }
         return (!questions.is_empty()).then(|| (Request::Questions(questions), Reply::Questions(input.clone())));
@@ -189,56 +185,15 @@ fn elicitation(req: &Value) -> Option<(Request, Reply)> {
             return None;
         }
         detail.push_str(&format!("\n{url}"));
-    } else if let Some(fields) = schema["properties"].as_object().filter(|p| !p.is_empty()) {
-        let mut questions = Vec::new();
-        for (name, field) in fields {
-            let title = field["title"].as_str().unwrap_or(name);
-            let multiple = field["type"] == "array";
-            let inner = if multiple { &field["items"] } else { field };
-            let options = if inner["type"] == "boolean" {
-                vec!["true", "false"]
-            } else {
-                match inner["type"].as_str()? {
-                    "string" | "number" | "integer" => {}
-                    _ => return None,
-                }
-                inner["enum"].as_array().into_iter().flatten().map(Value::as_str).collect::<Option<_>>()?
-            };
-            let free_text = options.is_empty();
-            let options = options
-                .into_iter()
-                .map(|label| Choice { label: label.to_owned(), description: String::new() })
-                .collect();
-            questions.push(Question {
-                id: name.clone(),
-                prompt: format!("{detail}\n{title}"),
-                options,
-                multiple,
-                free_text,
-            });
+    } else {
+        let form = Form::read(schema).ok()?;
+        let questions = form.questions(&detail);
+        if !questions.is_empty() {
+            return Some((Request::Questions(questions), Reply::Elicitation(form)));
         }
-        return Some((Request::Questions(questions), Reply::Elicitation(schema.clone())));
-    } else if schema.get("properties").is_none() {
-        return None;
     }
     Some((
         Request::Approval { kind: ApprovalKind::Elicitation, detail, allow_session: false },
-        Reply::Elicitation(Value::Null),
+        Reply::Elicitation(Form::default()),
     ))
-}
-
-fn form_value(schema: &Value, answers: &[String]) -> Option<Value> {
-    let first = answers.first()?;
-    match schema["type"].as_str()? {
-        "boolean" => first.parse::<bool>().ok().map(Value::Bool),
-        "integer" => first.parse::<i64>().ok().map(Value::from),
-        "number" => first.parse::<serde_json::Number>().ok().map(Value::Number),
-        "string" => Some(Value::String(first.clone())),
-        "array" => answers
-            .iter()
-            .map(|s| form_value(&schema["items"], std::slice::from_ref(s)))
-            .collect::<Option<_>>()
-            .map(Value::Array),
-        _ => None,
-    }
 }

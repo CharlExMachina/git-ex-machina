@@ -62,7 +62,7 @@ fn mcp_forms_preserve_value_types_and_unknown_controls_receive_an_error() {
         &json!({"subtype":"elicitation","mode":"form","mcp_server_name":"docs","message":"Options",
         "requested_schema":{"type":"object","properties":{"include":{"type":"boolean"},"rows":{"type":"integer"}}}}),
     );
-    let values = [("include".into(), vec!["true".into()]), ("rows".into(), vec!["7".into()])].into();
+    let values = [("include".into(), vec!["Yes".into()]), ("rows".into(), vec!["7".into()])].into();
     let reply = response(&s.command(Command::Answer(a.id, Answer::Submit(values))));
     assert_eq!(reply["response"]["response"], json!({"action":"accept","content":{"include":true,"rows":7}}));
     let error = response(&s.line(r#"{"type":"control_request","request_id":"x","request":{"subtype":"future"}}"#));
@@ -151,4 +151,22 @@ fn no_prompt_runs_with_uncertain_permissions() {
     let refusal = json!({"type":"control_response","response":{"subtype":"error","request_id":mode["request_id"],"error":"disabled"}});
     assert_eq!(s.line(&refusal.to_string()), [Said::Event(Event::Warning("disabled".into()))]);
     assert_eq!(response(&s.command(Command::Prompt("After refusal".into())))["message"]["content"], "After refusal");
+}
+
+#[test]
+fn both_drivers_can_skip_optional_mcp_fields_and_submit_enum_values_by_label() {
+    let mut s = Stream::new("MCP");
+    let a = ask(
+        &mut s,
+        "form",
+        &json!({"subtype":"elicitation","mcp_server_name":"docs","mode":"form","message":"Where?",
+        "requested_schema":{"type":"object","required":["place"],"properties":{
+            "place":{"type":"string","oneOf":[{"const":"a","title":"Alpha"},{"const":"b","title":"Beta"}]},
+            "extra":{"type":"string"}
+        }}}),
+    );
+    let answer = Answer::Submit([("place".into(), vec!["Beta".into()])].into());
+    assert!(a.accepts(&answer));
+    let sent = response(&s.command(Command::Answer(a.id, answer)));
+    assert_eq!(sent["response"]["response"]["content"], json!({"place":"b"}));
 }

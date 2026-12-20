@@ -4,6 +4,7 @@
 mod claude;
 mod codex;
 mod event;
+mod form;
 mod interaction;
 mod probe;
 mod process;

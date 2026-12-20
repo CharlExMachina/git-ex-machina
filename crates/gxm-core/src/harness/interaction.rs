@@ -110,6 +110,8 @@ pub struct Question {
     pub options: Vec<Choice>,
     pub multiple: bool,
     pub free_text: bool,
+    pub required: bool,
+    pub secret: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -141,9 +143,9 @@ impl Ask {
             (Request::Approval { allow_session, .. }, Answer::AllowSession) => *allow_session,
             (Request::Questions(qs), Answer::Submit(values)) => {
                 !qs.is_empty()
-                    && qs.len() == values.len()
+                    && values.keys().all(|id| qs.iter().any(|q| &q.id == id))
                     && qs.iter().all(|q| {
-                        values.get(&q.id).is_some_and(|items| {
+                        values.get(&q.id).map_or(!q.required, |items| {
                             !items.is_empty()
                                 && (q.multiple || items.len() == 1)
                                 && items.iter().all(|item| {
