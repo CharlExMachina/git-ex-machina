@@ -4,6 +4,7 @@
 mod capabilities;
 mod claude;
 mod codex;
+pub mod display;
 mod event;
 mod form;
 mod history;

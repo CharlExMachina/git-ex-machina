@@ -194,3 +194,13 @@ done
     );
     w.install_tool("codex", &script);
 }
+
+/// Codex working across turns in the repository at the top of the demo workspace.
+pub fn codex_chat(w: &World) {
+    w.install_tool("codex", include_str!("agents/codex.sh"));
+}
+
+/// Installs a signed-in Claude Code with interactive questions and decisions.
+pub fn claude_chat(w: &World) {
+    w.install_tool("claude", include_str!("agents/claude.sh"));
+}

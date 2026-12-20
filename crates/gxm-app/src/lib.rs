@@ -5,6 +5,7 @@
 //! (journeys live in `gxm-journeys`, so this crate never links test scaffolding).
 
 pub mod account;
+pub mod chat;
 pub mod icons;
 pub mod keys;
 pub mod load;
@@ -61,12 +62,13 @@ fn poll(s: &mut App, t: f64, tx: &mut Tx) -> bool {
         // A pull request's index can arrive after its commit was selected: read it now.
         s.prefetch_pull();
     }
+    let chats = s.land_chats(tx);
     let sheet = s.land_sheet(tx) | s.land_tagged(tx);
     let account = s.land_account(tx);
     let update = s.land_update(tx);
     let settings = s.land_settings();
     let toasts = s.toasts.tick(t, tx);
-    s.land() | landed | pulled | sheet | account | update | settings | toasts
+    s.land() | landed | chats | pulled | sheet | account | update | settings | toasts
 }
 
 fn on_key(s: &mut App, ev: &KeyEvent, tx: &mut Tx) -> bool {
@@ -74,6 +76,13 @@ fn on_key(s: &mut App, ev: &KeyEvent, tx: &mut Tx) -> bool {
     // dismisses.
     if !matches!(s.sheet, sheet::Sheet::Closed) || s.add_menu || s.settings.open {
         return false;
+    }
+    if s.chats.current.is_some() {
+        return s.chat_key(ev, tx);
+    }
+    if ev.is_command('a') && ev.mods.shift {
+        s.open_chat();
+        return true;
     }
     if shell::is_sidebar_toggle(ev) {
         s.sidebar_open = !s.sidebar_open;
@@ -141,6 +150,7 @@ pub fn main_app() -> rune::App<App> {
             s.ops.set_waker(waker.clone());
             s.pulls.set_waker(&waker);
             s.sheet_jobs.set_waker(waker.clone());
+            s.chats.set_waker(waker.clone());
             s.tag_link.done.set_waker(waker.clone());
             s.account_jobs.set_waker(waker.clone());
             s.update_jobs.set_waker(waker.clone());

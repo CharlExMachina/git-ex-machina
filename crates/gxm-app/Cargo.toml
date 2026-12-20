@@ -22,7 +22,7 @@ tooling = ["rune/keys-overlay"]
 gxm-cli = { path = "../gxm-cli" }
 gxm-core.workspace = true
 rune = { workspace = true, features = ["native-file-dialog"] }
-rune-kit.workspace = true
+rune-kit = { workspace = true, features = ["markdown"] }
 serde.workspace = true
 
 [dev-dependencies]

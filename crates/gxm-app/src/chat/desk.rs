@@ -1,0 +1,142 @@
+use std::collections::BTreeMap;
+use std::path::{Path, PathBuf};
+
+use rune::{Key, KeyEvent, TextEdit, Tx, Waker};
+
+use super::{Chat, Input, Panel, Phase};
+use crate::state::App;
+
+#[derive(Default)]
+pub struct Desk {
+    pub current: Option<PathBuf>,
+    chats: BTreeMap<PathBuf, Chat>,
+    waker: Option<Waker>,
+}
+
+impl Desk {
+    pub fn set_waker(&mut self, waker: Waker) {
+        for chat in self.chats.values_mut() {
+            chat.jobs.set_waker(&waker);
+            chat.waker = Some(waker.clone());
+        }
+        self.waker = Some(waker);
+    }
+
+    pub fn active(&self) -> Option<&Chat> {
+        self.chats.get(self.current.as_ref()?)
+    }
+
+    pub fn active_mut(&mut self) -> Option<&mut Chat> {
+        self.chats.get_mut(self.current.as_ref()?)
+    }
+
+    pub fn running(&self) -> impl Iterator<Item = &Chat> {
+        self.chats.values().filter(|chat| chat.flow.phase.busy())
+    }
+
+    pub fn busy(&self) -> bool {
+        self.chats.values().any(|chat| chat.jobs.busy())
+    }
+
+    pub fn owns(&self, dir: &Path) -> bool {
+        self.chats.get(dir).is_some_and(|c| c.flow.phase.busy())
+    }
+}
+
+pub trait Host: 'static {
+    fn chat(&mut self) -> Option<&mut Chat>;
+    fn edit(&mut self, field: impl FnOnce(&mut Chat) -> &mut TextEdit) -> &mut TextEdit;
+
+    fn act(&mut self, f: impl FnOnce(&mut Chat)) {
+        if let Some(chat) = self.chat() {
+            f(chat);
+        }
+    }
+}
+
+impl Host for App {
+    fn chat(&mut self) -> Option<&mut Chat> {
+        self.chats.active_mut()
+    }
+    fn edit(&mut self, field: impl FnOnce(&mut Chat) -> &mut TextEdit) -> &mut TextEdit {
+        self.chats.active_mut().map_or(&mut self.scratch, field)
+    }
+}
+
+impl App {
+    pub fn open_chat(&mut self) {
+        if let Some(r) = self.repo() {
+            self.chat_in(r.summary.path.clone());
+        }
+    }
+
+    pub fn chat_in(&mut self, dir: PathBuf) {
+        self.add_menu = false;
+        self.chats.current = Some(dir.clone());
+        if let Some(chat) = self.chats.chats.get_mut(&dir) {
+            if chat.flow.phase == Phase::Draft {
+                chat.refresh();
+            }
+        } else {
+            let chat = Chat::new(self.env.clone(), dir.clone(), self.chats.waker.clone());
+            self.chats.chats.insert(dir, chat);
+        }
+    }
+
+    pub fn back_from_chat(&mut self) {
+        if let Some(chat) = self.chats.active_mut() {
+            chat.panel = Panel::None;
+            if chat.flow.phase == Phase::Idle {
+                chat.input(Input::Close);
+            }
+        }
+        self.chats.current = None;
+    }
+
+    pub fn chat_key(&mut self, key: &KeyEvent, tx: &mut Tx) -> bool {
+        let Some(chat) = self.chats.active_mut() else { return false };
+        if key.key == Key::Escape {
+            if chat.panel != Panel::None {
+                chat.panel = Panel::None;
+            } else {
+                self.back_from_chat();
+            }
+            return true;
+        }
+        if key.key == Key::Enter && key.mods.cmd && chat.panel == Panel::None && chat.flow.can_send() {
+            chat.input(Input::Send);
+            tx.scroll_to_bottom("agent-transcript");
+            return true;
+        }
+        false
+    }
+
+    pub fn land_chats(&mut self, tx: &mut Tx) -> bool {
+        let mut changed = false;
+        let mut reread = false;
+        let selected = self.repo().map(|r| r.summary.path.clone());
+        for (dir, chat) in &mut self.chats.chats {
+            let was_busy = chat.flow.phase.busy();
+            let waiting = chat.flow.asks.is_empty();
+            if !chat.poll() {
+                continue;
+            }
+            changed = true;
+            if was_busy && !chat.flow.phase.busy() && selected.as_ref() == Some(dir) {
+                reread = true;
+            }
+            if self.chats.current.as_ref() != Some(dir) {
+                if waiting && !chat.flow.asks.is_empty() {
+                    self.toasts.show(&format!("Agent needs your answer in {}", self.env.tilde(dir)), tx);
+                }
+                if chat.flow.phase == Phase::Idle {
+                    chat.input(Input::Close);
+                }
+            }
+        }
+        if reread {
+            self.reload_repo();
+        }
+        changed
+    }
+}
