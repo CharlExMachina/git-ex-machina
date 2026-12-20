@@ -42,6 +42,14 @@ impl Driver for ClaudeCode {
         "claude"
     }
 
+    fn login_args(&self) -> &'static [&'static str] {
+        &["auth", "login"]
+    }
+
+    fn config_var(&self) -> &'static str {
+        "CLAUDE_CONFIG_DIR"
+    }
+
     fn install_hint(&self) -> &'static str {
         "Install it with `npm install -g @anthropic-ai/claude-code`, then sign in with `claude auth login`."
     }

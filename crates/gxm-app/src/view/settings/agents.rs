@@ -2,7 +2,7 @@
 //! with its version and sign-in (or why it can't be used yet), the one to use, and how to add
 //! one when there's none.
 
-use gxm_core::harness::{Auth, DRIVERS, HarnessStatus};
+use gxm_core::harness::{Auth, Harness, HarnessStatus};
 use rune::{El, col, icon, row, text};
 
 use super::parts;
@@ -57,7 +57,7 @@ fn empty(t: &Theme) -> El {
                 .child(text("No coding agent found").font(ty::BODY_STRONG).color(t.ink)),
         )
         .child(parts::note(t, "Install one from a terminal and sign in with its CLI, then check again here."));
-    for d in DRIVERS {
+    for d in Harness::ALL.map(Harness::driver) {
         let install = d.install_hint().split('`').nth(1).unwrap_or_default().to_owned();
         card = card.child(
             row()

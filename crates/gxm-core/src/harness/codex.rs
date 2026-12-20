@@ -42,6 +42,14 @@ impl Driver for Codex {
         "codex"
     }
 
+    fn login_args(&self) -> &'static [&'static str] {
+        &["login"]
+    }
+
+    fn config_var(&self) -> &'static str {
+        "CODEX_HOME"
+    }
+
     fn install_hint(&self) -> &'static str {
         "Install it with `npm install -g @openai/codex`, then sign in with `codex login`."
     }

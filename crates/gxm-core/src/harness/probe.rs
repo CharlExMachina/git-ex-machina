@@ -42,6 +42,15 @@ pub fn child_env(env: &Env, cmd: &mut Command) {
     if matches!(env.install.bundle, Some(crate::env::Bundle::AppImage(_))) {
         cmd.env_remove("LD_LIBRARY_PATH").env_remove("LD_PRELOAD");
     }
+    if let Some((name, dir)) = &env.agent_config {
+        // A profile that points at another login must not inherit a key for the default account.
+        for key in
+            ["OPENAI_API_KEY", "CODEX_API_KEY", "ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN", "CLAUDE_CODE_OAUTH_TOKEN"]
+        {
+            cmd.env_remove(key);
+        }
+        cmd.env(name, dir);
+    }
     cmd.env("HOME", &env.home);
     if let Ok(path) = std::env::join_paths(&env.path) {
         cmd.env("PATH", path);

@@ -185,3 +185,84 @@ if [ "$1" = --version ]; then echo '2.1.353'; else echo '{}'; fi
     assert_eq!(unknown.auth, Auth::Unknown);
     assert!(unknown.problem.is_some() && !unknown.usable());
 }
+
+#[test]
+fn an_unreadable_preference_cannot_route_prompts_or_be_overwritten() {
+    let w = World::new();
+    agents::claude(&w, true, Agent::Works);
+    let path = w.env().config_dir.join("agents.json");
+    std::fs::create_dir_all(&w.env().config_dir).unwrap();
+    let broken = r#"{"preferred":"codex","#;
+    std::fs::write(&path, broken).unwrap();
+    assert_eq!(harness::preferred(w.env()), None);
+    assert!(harness::prefer(w.env(), Harness::ClaudeCode).is_err());
+    assert_eq!(std::fs::read_to_string(path).unwrap(), broken);
+}
+
+#[test]
+fn two_writers_preserve_profiles_and_the_selected_provider() {
+    let w = World::new();
+    let env = w.env();
+    std::thread::scope(|scope| {
+        for i in 0..8 {
+            scope.spawn(move || {
+                let h = if i % 2 == 0 { Harness::Codex } else { Harness::ClaudeCode };
+                let mut profile = harness::Profile::default_for(h);
+                profile.name = format!("Account {i}");
+                profile.config_dir = Some(format!("~/profile-{i}").into());
+                harness::configure(env, profile).unwrap();
+            });
+        }
+        scope.spawn(|| harness::prefer(env, Harness::Codex).unwrap());
+    });
+    let saved = harness::settings(env).unwrap();
+    assert_eq!(saved.preferred, Some(Harness::Codex));
+    for h in Harness::ALL {
+        assert_eq!(saved.profiles(h).len(), 5);
+        assert!(saved.active(h).config_dir.unwrap().starts_with(&env.home));
+    }
+}
+
+#[test]
+fn a_custom_install_and_config_apply_to_status_login_and_sessions_together() {
+    let w = World::new();
+    let program = w.install_tool("my-agent", r#"#!/bin/sh
+[ "$CLAUDE_CONFIG_DIR" = "$HOME/Work account" ] || exit 43
+case "$1 $2" in
+  "auth status") echo '{"loggedIn":true,"email":"work@example.com"}'; exit ;;
+  "auth login") echo ok > "$HOME/login"; exit ;;
+  "--version ") echo '2.1.353'; exit ;;
+esac
+printf '%s\n' "$@" > "$HOME/args"
+while IFS= read -r line; do
+    case "$line" in
+        *'"subtype":"initialize"'*) echo '{"type":"control_response","response":{"subtype":"success","request_id":"gxm-initialize","response":{}}}' ;;
+        *'"type":"user"'*) echo '{"type":"system","subtype":"init","session_id":"session"}'
+            echo '{"type":"result","subtype":"success","is_error":false,"session_id":"session"}'; exit ;;
+    esac
+done
+"#);
+    let mut profile = harness::Profile::default_for(Harness::ClaudeCode);
+    profile.name = "Work".into();
+    profile.config_dir = Some("~/Work account".into());
+    profile.binary = Some(program.clone());
+    profile.model = Some("custom-1".into());
+    profile.effort = Some("high".into());
+    harness::configure(w.env(), profile).unwrap();
+    let status = &harness::available(w.env())[0];
+    assert_eq!(status.path, Some(program));
+    assert_eq!(status.auth, Auth::SignedIn(Some("work@example.com".into())));
+    let active = harness::settings(w.env()).unwrap().active(Harness::ClaudeCode);
+    active.login(w.env()).unwrap();
+    assert!(w.env().home.join("login").exists());
+    let events = drain(&start(&w, Harness::ClaudeCode));
+    assert_eq!(events.last(), Some(&Event::Ended(Ending::Completed)));
+    let args = std::fs::read_to_string(w.env().home.join("args")).unwrap();
+    assert!(args.contains("--model\ncustom-1\n") && args.contains("--effort\nhigh\n"), "{args}");
+    let mut missing = active;
+    missing.binary = Some(w.env().home.join("missing"));
+    harness::configure(w.env(), missing).unwrap();
+    agents::claude(&w, true, Agent::Works);
+    assert!(!harness::available(w.env())[0].usable(), "never substitute a different installation");
+    assert!(harness::settings(w.env()).unwrap().profiles(Harness::ClaudeCode).iter().any(|p| p.name == "Default"));
+}
