@@ -329,7 +329,7 @@ pub fn step(m: &mut Machine, input: Input) -> Vec<Effect> {
             m.end(Ending::Failed("Timed out waiting for the agent to confirm the request.".into()), &mut out);
         }
         Input::Deadline => m.end(Ending::Failed("Timed out waiting for the agent to start.".into()), &mut out),
-        Input::Failed(why) => m.end(Ending::Failed(why), &mut out),
+        Input::Failed(why) => m.end(Ending::Failed(why.into()), &mut out),
         Input::Exited { code, stderr } => {
             let ending = if m.state == State::Idle && code == Some(0) {
                 Ending::Completed
@@ -339,7 +339,7 @@ pub fn step(m: &mut Machine, input: Input) -> Vec<Effect> {
                     Some(c) => format!("the agent exited with {c}"),
                     None => "the agent was killed".into(),
                 });
-                Ending::Failed(why)
+                Ending::Failed(why.into())
             };
             m.end(ending, &mut out);
         }
@@ -409,7 +409,7 @@ mod tests {
             [Effect::Emit(Event::PromptRejected(_))]
         ));
         assert!(
-            matches!(&step(&mut m, Input::Deadline)[..], [Effect::Finish(Ending::Failed(why))] if why.contains("confirm"))
+            matches!(&step(&mut m, Input::Deadline)[..], [Effect::Finish(Ending::Failed(why))] if why.why().contains("confirm"))
         );
     }
 

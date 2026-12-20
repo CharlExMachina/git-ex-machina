@@ -47,7 +47,7 @@ impl Limit {
             line.push_str(&format!(" · {percent}% used"));
         }
         if let Some(at) = self.reset {
-            line.push_str(&format!(" · resets {}", at.strftime("%Y-%m-%d %H:%M UTC")));
+            line.push_str(&format!(" · resets {}", when(at)));
         }
         line
     }
@@ -75,6 +75,11 @@ impl Report {
             format!("{title}\n  {}", items.join("\n  "))
         }
     }
+}
+
+/// A reset as every report and failure prints it: `2026-12-20 18:00 UTC`.
+pub(super) fn when(at: Timestamp) -> String {
+    at.strftime("%Y-%m-%d %H:%M UTC").to_string()
 }
 
 pub(super) fn reset(seconds: Option<i64>) -> Option<Timestamp> {

@@ -286,7 +286,8 @@ fn result(v: &Value, calls: &results::Calls) -> Vec<Said> {
             .filter(|r| !r.is_empty())
             .or_else(|| (!errors.is_empty()).then(|| errors.join("; ")));
         Ending::Failed(
-            why.unwrap_or_else(|| format!("Claude Code ended with {}", v["subtype"].as_str().unwrap_or("an error"))),
+            why.unwrap_or_else(|| format!("Claude Code ended with {}", v["subtype"].as_str().unwrap_or("an error")))
+                .into(),
         )
     } else {
         Ending::Completed

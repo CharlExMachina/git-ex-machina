@@ -303,7 +303,7 @@ impl Flow {
 
     fn finish(&mut self, ending: Ending, phase: Phase) {
         if let Ending::Failed(why) = &ending {
-            self.error = Some(why.clone());
+            self.error = Some(why.to_string());
         }
         if ending != Ending::Completed {
             self.unsent();

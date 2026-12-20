@@ -218,7 +218,10 @@ fn a_resumed_thread_must_be_the_one_asked_for_in_this_folder() {
     other.p.open();
     assert_eq!(sent(&other.feed(INITIALIZED))[1]["params"]["sandbox"], "danger-full-access");
     let failed = other.feed(OPENED);
-    assert_eq!(failed, [Said::TurnEnded(Ending::Failed(format!("Codex opened thread {THREAD}, not {resumed}")))]);
+    assert_eq!(
+        failed,
+        [Said::TurnEnded(Ending::Failed(format!("Codex opened thread {THREAD}, not {resumed}").into()))]
+    );
 }
 
 #[test]
@@ -230,7 +233,7 @@ fn a_thread_codex_opens_elsewhere_or_not_at_all_fails_the_opening_turn_once() {
     let failed = s.feed(&moved);
     assert_eq!(
         failed,
-        [Said::TurnEnded(Ending::Failed(format!("Codex opened the thread in /somewhere/else, not {}", s.cwd)))]
+        [Said::TurnEnded(Ending::Failed(format!("Codex opened the thread in /somewhere/else, not {}", s.cwd).into()))]
     );
     assert!(s.feed(TURN_ANSWER).is_empty(), "nothing more happens");
     assert_eq!(s.prompt("again"), [warning("Codex's session didn't start.")]);
@@ -239,12 +242,12 @@ fn a_thread_codex_opens_elsewhere_or_not_at_all_fails_the_opening_turn_once() {
     nameless.p.open();
     nameless.feed(INITIALIZED);
     let failed = nameless.feed(r#"{"id":2,"result":{"thread":{"cwd":"<cwd>"},"cwd":"<cwd>"}}"#);
-    assert_eq!(failed, [Said::TurnEnded(Ending::Failed("Codex opened no thread".to_owned()))]);
+    assert_eq!(failed, [Said::TurnEnded(Ending::Failed("Codex opened no thread".into()))]);
 
     let mut refused = session(RuntimeMode::ApprovalRequired, |_| {});
     refused.p.open();
     let failed = refused.feed(r#"{"id":1,"error":{"code":-32603,"message":"failed to load config.toml"}}"#);
-    assert_eq!(failed, [Said::TurnEnded(Ending::Failed("failed to load config.toml".to_owned()))]);
+    assert_eq!(failed, [Said::TurnEnded(Ending::Failed("failed to load config.toml".into()))]);
 }
 
 #[test]
@@ -334,7 +337,7 @@ fn tools_edits_usage_and_errors_become_events() {
     assert_eq!(s.feed(&error(true, "Reconnecting 1/5")), [warning("Reconnecting 1/5")]);
     assert!(s.feed(&error(false, "You have hit your usage limit.")).is_empty());
     let failed = s.feed(&COMPLETED.replace(r#""status":"completed""#, r#""status":"failed""#));
-    assert_eq!(failed, [Said::TurnEnded(Ending::Failed("You have hit your usage limit.".to_owned()))]);
+    assert_eq!(failed, [Said::TurnEnded(Ending::Failed("You have hit your usage limit.".into()))]);
 }
 
 #[test]
@@ -416,7 +419,7 @@ fn an_idle_conversation_takes_prompts_and_compactions_and_a_live_one_is_steered(
     let retry = sent(&s.prompt("once more"));
     let refused =
         format!(r#"{{"id":{},"error":{{"code":-32600,"message":"model gpt-0 is not supported"}}}}"#, retry[0]["id"]);
-    assert_eq!(s.feed(&refused), [Said::TurnEnded(Ending::Failed("model gpt-0 is not supported".to_owned()))]);
+    assert_eq!(s.feed(&refused), [Said::TurnEnded(Ending::Failed("model gpt-0 is not supported".into()))]);
     assert_eq!(sent(&s.prompt("and again"))[0]["method"], "turn/start");
 }
 

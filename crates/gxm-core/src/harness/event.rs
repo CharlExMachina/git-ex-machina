@@ -2,6 +2,7 @@
 //! Code's stream-json, Codex's JSON-RPC notifications) into these, as T3 Code normalizes its
 //! providers' output into one runtime event stream.
 
+use super::failure::{Cause, Failure};
 use super::notice::Notice;
 use super::outcome::ToolEnd;
 use super::{Ask, AskId, RuntimeMode};
@@ -194,7 +195,7 @@ pub enum Ending {
     /// The person stopped it.
     Stopped,
     /// It failed, and why.
-    Failed(String),
+    Failed(Failure),
 }
 
 impl Event {
@@ -240,7 +241,11 @@ impl Event {
             Event::SteerRejected { reason, .. } => format!("! Instruction not sent. {reason}"),
             Event::TurnEnded(Ending::Completed) | Event::Ended(Ending::Completed) => "✓ done".to_owned(),
             Event::TurnEnded(Ending::Stopped) | Event::Ended(Ending::Stopped) => "■ stopped".to_owned(),
-            Event::TurnEnded(Ending::Failed(why)) | Event::Ended(Ending::Failed(why)) => format!("✗ failed: {why}"),
+            Event::TurnEnded(Ending::Failed(f)) | Event::Ended(Ending::Failed(f)) => match f.cause {
+                Cause::Limit { .. } => format!("✗ limit reached: {f}"),
+                Cause::SignIn => format!("✗ sign-in rejected: {f}"),
+                Cause::Other => format!("✗ failed: {f}"),
+            },
         }
     }
 }

@@ -243,7 +243,7 @@ impl Conversation {
     fn fail(&mut self, why: String) -> Vec<Said> {
         self.phase = Phase::Closed;
         self.opening = None;
-        vec![Said::TurnEnded(if std::mem::take(&mut self.stop) { Ending::Stopped } else { Ending::Failed(why) })]
+        vec![Said::TurnEnded(if std::mem::take(&mut self.stop) { Ending::Stopped } else { Ending::Failed(why.into()) })]
     }
 
     fn permissions(&self) -> RuntimeMode {
@@ -308,7 +308,7 @@ impl Conversation {
             return Vec::new();
         }
         self.phase = Phase::Idle;
-        vec![Said::TurnEnded(if std::mem::take(&mut self.stop) { Ending::Stopped } else { Ending::Failed(why) })]
+        vec![Said::TurnEnded(if std::mem::take(&mut self.stop) { Ending::Stopped } else { Ending::Failed(why.into()) })]
     }
 
     fn interrupt_turn(&mut self, turn: &str) -> Said {
@@ -325,7 +325,8 @@ impl Conversation {
                     .as_str()
                     .map(str::to_owned)
                     .or_else(|| self.turn.error.take())
-                    .unwrap_or_else(|| "Codex's turn failed".to_owned()),
+                    .unwrap_or_else(|| "Codex's turn failed".to_owned())
+                    .into(),
             ),
         };
         let Phase::Live(id) = std::mem::replace(&mut self.phase, Phase::Idle) else { return Vec::new() };

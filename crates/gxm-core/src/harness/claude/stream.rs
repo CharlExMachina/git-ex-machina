@@ -76,7 +76,7 @@ impl Stream {
             for path in std::mem::take(&mut self.images) {
                 match image(&path) {
                     Ok(block) => blocks.push(block),
-                    Err(why) => return vec![Said::TurnEnded(Ending::Failed(why))],
+                    Err(why) => return vec![Said::TurnEnded(Ending::Failed(why.into()))],
                 }
             }
             Value::Array(blocks)
@@ -125,10 +125,10 @@ impl Stream {
             Some(INIT_ID) => {
                 let Some(prompt) = self.prompt.take() else { return Vec::new() };
                 if reply["subtype"] != "success" {
-                    return vec![Said::TurnEnded(Ending::Failed(reason()))];
+                    return vec![Said::TurnEnded(Ending::Failed(reason().into()))];
                 }
                 if let Err(why) = self.validate(&reply["response"]) {
-                    return vec![Said::TurnEnded(Ending::Failed(why))];
+                    return vec![Said::TurnEnded(Ending::Failed(why.into()))];
                 }
                 self.message(prompt, false)
             }

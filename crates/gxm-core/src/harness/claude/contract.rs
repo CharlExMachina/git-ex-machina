@@ -198,7 +198,7 @@ fn a_managed_permission_downgrade_is_reported_before_any_prompt() {
     let (_, mut s) = ClaudeCode.launch(&start);
     s.open();
     let events=s.line(r#"{"type":"control_response","response":{"subtype":"success","request_id":"gxm-initialize","response":{"current_permission_mode":"default","bypass_permissions_disabled":true}}}"#);
-    assert!(matches!(&events[..], [Said::TurnEnded(Ending::Failed(why))] if why.contains("Full access")));
+    assert!(matches!(&events[..], [Said::TurnEnded(Ending::Failed(why))] if why.why().contains("Full access")));
 }
 
 #[test]

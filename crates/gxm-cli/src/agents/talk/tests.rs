@@ -360,7 +360,7 @@ fn a_chat_starts_with_the_first_message_typed() {
 #[test]
 fn failures_end_the_command_with_their_reason() {
     let mut failed = talk(Harness::Codex, true, false, true);
-    let (text, acts) = feed(&mut failed, vec![ev(Event::Ended(Ending::Failed("the agent exited with 1".to_owned())))]);
+    let (text, acts) = feed(&mut failed, vec![ev(Event::Ended(Ending::Failed("the agent exited with 1".into())))]);
     assert_eq!(text, "✗ failed: the agent exited with 1\n");
     assert_eq!(acts, [Out::Exit(Err("Codex didn't finish".to_owned()))]);
 

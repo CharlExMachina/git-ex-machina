@@ -6,6 +6,7 @@ mod claude;
 mod codex;
 pub mod display;
 mod event;
+mod failure;
 mod form;
 mod history;
 mod inspection;
@@ -25,6 +26,7 @@ use serde::{Deserialize, Serialize};
 
 pub use capabilities::{Capabilities, Capability};
 pub use event::{Change, Ending, Event, FileEdit, Step, StepStatus, TaskUpdate, Tool, Usage};
+pub use failure::{Cause, Failure};
 pub use history::{Archive, Exchange, PastSession, Transcript};
 pub use inspection::{Inspection, Limit, Report, Server};
 pub use interaction::{
