@@ -28,16 +28,6 @@ impl Phase {
     pub fn busy(self) -> bool {
         !matches!(self, Self::Draft | Self::Idle)
     }
-    pub fn label(self) -> &'static str {
-        match self {
-            Self::Draft => "Ready",
-            Self::Starting => "Starting…",
-            Self::Working => "Working…",
-            Self::Idle => "Up to date",
-            Self::Updating => "Updating…",
-            Self::Interrupting | Self::Closing => "Stopping…",
-        }
-    }
 }
 
 #[derive(Default)]
@@ -85,6 +75,21 @@ pub enum Effect {
 }
 
 impl Flow {
+    pub fn status(&self) -> &'static str {
+        match self.phase {
+            Phase::Draft => "Ready",
+            Phase::Starting => match self.history {
+                History::New => "Starting…",
+                History::Resume(_) => "Resuming…",
+                History::Fork { .. } => "Forking…",
+            },
+            Phase::Working => "Working…",
+            Phase::Idle => "Up to date",
+            Phase::Updating => "Updating…",
+            Phase::Interrupting | Phase::Closing => "Stopping…",
+        }
+    }
+
     pub fn start(&self, dir: PathBuf, prompt: Prompt) -> Start {
         Start {
             dir,

@@ -124,7 +124,7 @@ pub fn status(chat: &Chat, t: &Theme) -> El {
     let (state, color) = if !f.asks.is_empty() {
         ("Needs your answer", t.accent)
     } else if f.phase.busy() {
-        (f.phase.label(), t.accent)
+        (f.status(), t.accent)
     } else if !f.tasks.is_empty() {
         ("Running in background", t.accent)
     } else if chat.jobs.opening() {

@@ -129,7 +129,7 @@ fn drive(chat: &mut super::Chat, until: impl Fn(&super::Chat) -> bool) {
         if until(chat) {
             return;
         }
-        assert!(start.elapsed().as_secs() < 10, "stalled in {} with {:?}", chat.flow.phase.label(), chat.flow.error);
+        assert!(start.elapsed().as_secs() < 10, "stalled in {} with {:?}", chat.flow.status(), chat.flow.error);
         std::thread::sleep(std::time::Duration::from_millis(5));
     }
 }
@@ -304,5 +304,24 @@ fn a_failed_turn_explains_what_to_fix_in_chat() {
         f.step(Input::Received(Event::TurnEnded(Ending::Failed(failure))));
         let message = f.error.as_deref().unwrap_or_default();
         assert!(message.contains("Request refused") && message.contains(hint), "{message}");
+    }
+}
+
+#[test]
+fn startup_names_the_requested_operation_only_until_the_provider_answers() {
+    use gxm_core::harness::History;
+    for (history, expected) in [
+        (History::New, "Starting…"),
+        (History::Resume("old".into()), "Resuming…"),
+        (History::Fork { session: "old".into(), through: Some("answer".into()) }, "Forking…"),
+    ] {
+        let mut f = Flow { history, ..Flow::default() };
+        f.prompt.text = "Go".into();
+        f.step(Input::Send);
+        assert_eq!(f.status(), expected);
+        f.step(Input::Received(Event::Started { session: "other".into() }));
+        assert_eq!(f.status(), "Working…");
+        f.step(Input::Interrupt);
+        assert_eq!(f.status(), "Stopping…");
     }
 }
