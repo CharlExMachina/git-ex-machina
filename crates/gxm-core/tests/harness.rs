@@ -149,6 +149,56 @@ done
 }
 
 #[test]
+fn closing_a_session_stops_its_separate_tool_groups_and_leaves_other_sessions_alone() {
+    use std::os::unix::process::CommandExt as _;
+
+    if std::env::var_os("GXM_IN_TOOL_FIXTURE").is_some() {
+        // Claude Code starts a shell in a new process group. The shell can in turn run a tool.
+        std::process::Command::new("/bin/sh")
+            .args(["-c", "echo ready > running; /bin/sleep 0.8; echo done > finished"])
+            .process_group(0)
+            .status()
+            .unwrap_or_else(|e| panic!("launch nested tool: {e}"));
+        return;
+    }
+
+    let launch = || {
+        let w = World::new();
+        let this = std::env::current_exe().unwrap_or_else(|e| panic!("test executable: {e}"));
+        std::os::unix::fs::symlink(this, w.env().home.join("tool")).unwrap_or_else(|e| panic!("link tool: {e}"));
+        w.install_tool("claude", r#"#!/bin/sh
+while IFS= read -r line; do
+    case "$line" in
+        *'"subtype":"initialize"'*)
+            id=${line#*\"request_id\":\"}; id=${id%%\"*}
+            printf '%s%s%s\n' '{"type":"control_response","response":{"subtype":"success","request_id":"' "$id" '","response":{}}}' ;;
+        *'"type":"user"'*)
+            GXM_IN_TOOL_FIXTURE=1 "$HOME/tool" closing_a_session_stops_its_separate_tool_groups > /dev/null &
+            while [ ! -f running ]; do /bin/sleep 0.01; done
+            echo '{"type":"system","subtype":"init","session_id":"separate","permissionMode":"default"}' ;;
+        *'"subtype":"interrupt"'*)
+            # Exit before reporting the interruption. Our tools will have a new parent.
+            exit 0 ;;
+    esac
+done
+"#);
+        let s = start(&w, Harness::ClaudeCode);
+        assert!(matches!(s.next_event(Duration::from_secs(5)), Some(Event::Started { .. })));
+        (w, s)
+    };
+    let (other, _active) = launch();
+    let (first, dropped) = launch();
+    drop(dropped);
+    let (second, stopped) = launch();
+    stopped.stop();
+    assert_eq!(drain(&stopped).last(), Some(&Event::Ended(Ending::Stopped)));
+    std::thread::sleep(Duration::from_secs(1));
+    assert!(other.code().join("site/finished").exists(), "another session was affected");
+    assert!(!first.code().join("site/finished").exists(), "a tool outlived the window");
+    assert!(!second.code().join("site/finished").exists(), "a tool outlived Stop");
+}
+
+#[test]
 fn stop_during_an_unresponsive_handshake_is_bounded_even_when_the_pipe_fills() {
     let w = World::new();
     w.install_tool("claude", "#!/bin/sh\ntrap '' TERM\n/bin/sleep 30\n");

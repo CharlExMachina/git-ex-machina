@@ -136,6 +136,11 @@ impl Worker {
             } else {
                 session::step(&mut self.machine, input)
             };
+            if matches!(self.machine.state, State::Stopping { close: true, .. })
+                && !matches!(before, State::Stopping { close: true, .. })
+            {
+                self.process.group.closing();
+            }
             for effect in effects {
                 match effect {
                     Effect::Write(line) => {
@@ -153,6 +158,9 @@ impl Worker {
                     }
                     Effect::Alarm(after, key) => self.alarms.push((Instant::now() + after, key)),
                     Effect::Finish(ending) => {
+                        if !matches!(before, State::Stopping { close: true, .. }) {
+                            self.process.group.closing();
+                        }
                         self.write = None;
                         let grace = if ending == Ending::Completed { DRAIN } else { Duration::ZERO };
                         self.process.finish(grace);
