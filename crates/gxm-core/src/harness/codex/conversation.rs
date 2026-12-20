@@ -81,8 +81,7 @@ struct Turn {
 
 impl Conversation {
     pub(super) fn new(start: &Start, cwd: PathBuf, catalog: Option<Catalog>) -> Conversation {
-        let mut input = vec![words(&start.prompt)];
-        input.extend(start.images.iter().map(|i| json!({ "type": "localImage", "path": i.to_string_lossy() })));
+        let input = message(&start.prompt, &start.images);
         Conversation {
             cwd,
             history: start.history.clone(),
@@ -440,8 +439,8 @@ impl Protocol for Conversation {
 
     fn command(&mut self, command: Command) -> Vec<Said> {
         match command {
-            Command::Prompt(text) => match self.ready() {
-                Ok(()) => vec![self.start(vec![words(&text)])],
+            Command::Prompt(prompt) => match self.ready() {
+                Ok(()) => vec![self.start(message(&prompt.text, &prompt.images))],
                 Err(why) => vec![warn(why)],
             },
             Command::Compact => match self.ready() {
@@ -504,6 +503,12 @@ impl Protocol for Conversation {
             Phase::Idle | Phase::Closed => Vec::new(),
         }
     }
+}
+
+fn message(text: &str, images: &[PathBuf]) -> Vec<Value> {
+    let mut input = vec![words(text)];
+    input.extend(images.iter().map(|i| json!({ "type": "localImage", "path": i.to_string_lossy() })));
+    input
 }
 
 fn words(text: &str) -> Value {

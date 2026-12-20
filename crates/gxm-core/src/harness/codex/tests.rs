@@ -218,7 +218,7 @@ fn a_thread_codex_opens_elsewhere_or_not_at_all_fails_the_opening_turn_once() {
         [Said::TurnEnded(Ending::Failed(format!("Codex opened the thread in /somewhere/else, not {}", s.cwd)))]
     );
     assert!(s.feed(TURN_ANSWER).is_empty(), "nothing more happens");
-    assert_eq!(s.p.command(Command::Prompt("again".to_owned())), [warning("Codex's session didn't start.")]);
+    assert_eq!(s.p.command(Command::Prompt("again".into())), [warning("Codex's session didn't start.")]);
 
     let mut nameless = session(RuntimeMode::ApprovalRequired, |_| {});
     nameless.p.open();
@@ -338,7 +338,7 @@ fn a_subagents_traffic_and_a_finished_turns_late_words_are_not_this_turns() {
 fn an_idle_conversation_takes_prompts_and_compactions_and_a_live_one_is_steered() {
     let mut s = live(RuntimeMode::ApprovalRequired);
     let busy = warning("Codex is working on a turn: steer it, or wait for it to end.");
-    assert_eq!(s.p.command(Command::Prompt("and another".to_owned())), std::slice::from_ref(&busy));
+    assert_eq!(s.p.command(Command::Prompt("and another".into())), std::slice::from_ref(&busy));
     assert_eq!(s.p.command(Command::Compact), std::slice::from_ref(&busy));
     let steer = sent(&s.p.command(Command::Steer("Actually, use rebase".to_owned())));
     assert_eq!(steer[0]["method"], "turn/steer");
@@ -354,11 +354,11 @@ fn an_idle_conversation_takes_prompts_and_compactions_and_a_live_one_is_steered(
     assert_eq!(s.p.command(Command::Steer("late".to_owned())), [warning("No turn is running to steer.")]);
 
     // The next prompt is a turn of its own, in the mode now chosen.
-    let next = sent(&s.p.command(Command::Prompt("Now run the tests".to_owned())));
+    let next = sent(&s.p.command(Command::Prompt("Now run the tests".into())));
     assert_eq!(next[0]["method"], "turn/start");
     assert_eq!(next[0]["params"]["sandboxPolicy"]["type"], "dangerFullAccess");
     assert_eq!(next[0]["params"]["input"], json!([{ "type": "text", "text": "Now run the tests" }]));
-    assert_eq!(s.p.command(Command::Prompt("twice".to_owned())), [busy]);
+    assert_eq!(s.p.command(Command::Prompt("twice".into())), [busy]);
     let second = "01a0d5ed-7777-7032-9a87-707c736491a6";
     let answer = format!(
         r#"{{"id":{},"result":{{"turn":{{"id":"{second}","items":[],"status":"inProgress"}}}}}}"#,
@@ -390,11 +390,11 @@ fn an_idle_conversation_takes_prompts_and_compactions_and_a_live_one_is_steered(
     assert_eq!(s.feed(&elsewhere(INTERRUPTED, THREAD, own)), [Said::TurnEnded(Ending::Stopped)]);
 
     // A turn Codex won't start ends failed, and the conversation carries on.
-    let retry = sent(&s.p.command(Command::Prompt("once more".to_owned())));
+    let retry = sent(&s.p.command(Command::Prompt("once more".into())));
     let refused =
         format!(r#"{{"id":{},"error":{{"code":-32600,"message":"model gpt-0 is not supported"}}}}"#, retry[0]["id"]);
     assert_eq!(s.feed(&refused), [Said::TurnEnded(Ending::Failed("model gpt-0 is not supported".to_owned()))]);
-    assert_eq!(sent(&s.p.command(Command::Prompt("and again".to_owned())))[0]["method"], "turn/start");
+    assert_eq!(sent(&s.p.command(Command::Prompt("and again".into())))[0]["method"], "turn/start");
 }
 
 #[test]

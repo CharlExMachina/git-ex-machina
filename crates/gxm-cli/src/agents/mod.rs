@@ -78,7 +78,7 @@ fn work(env: &Env, args: &[String], chat: bool, out: &mut impl Write) -> Result<
     if let Some(image) = o.images.iter().find(|i| !i.is_file()) {
         return Err(format!("{} isn't a file", env.tilde(image)));
     }
-    live::converse(env, o, chat, out)
+    live::converse(env, &cwd, o, chat, out)
 }
 
 /// The harness named, or else the preferred one. Never another in its place.

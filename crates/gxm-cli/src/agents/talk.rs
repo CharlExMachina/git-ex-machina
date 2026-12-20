@@ -3,9 +3,12 @@
 //! effects it returns, so every path here runs in tests without a terminal or an agent.
 
 use std::collections::VecDeque;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
-use gxm_core::harness::{Answer, Ask, AskId, Command, Ending, Event, Harness, Profile, Usage};
+use gxm_core::harness::{Answer, Ask, AskId, Command, Ending, Event, Harness, Profile, Prompt, Usage};
+
+mod command;
+use command::Typed;
 
 use super::args;
 use super::ask::{self, Asking, Taken};
@@ -30,7 +33,7 @@ pub enum Input {
 pub enum Out {
     Print(String),
     /// Start the session with this first prompt.
-    Open(String),
+    Open(Prompt),
     Send(Command),
     Interrupt,
     Stop,
@@ -56,6 +59,8 @@ enum Phase {
 const HELP: &str = "\
   Type a message and press Enter. While the agent works, messages wait for its turn to end.
   /steer TEXT   Add TEXT to the running turn
+  /attach FILE  Attach an image to your next message (repeat for more)
+  /detach       Remove pending images
   /interrupt    Stop the running turn (or Ctrl-C)
   /mode MODE    Change permissions between turns: supervised, auto-accept-edits, auto, full-access
   /model NAME   Switch to a listed model between turns, or use default
@@ -87,7 +92,8 @@ pub struct Talk {
     /// Requests for the person, the one being answered first.
     asks: VecDeque<Asking>,
     /// Messages typed while the agent worked, each sent when it's next idle.
-    queue: VecDeque<String>,
+    queue: VecDeque<Prompt>,
+    images: Vec<PathBuf>,
     /// Nothing more will be typed: end once idle.
     closed: bool,
     /// Ctrl-C presses since the last turn ended.
@@ -112,6 +118,7 @@ impl Talk {
             phase: if opened { Phase::Sent } else { Phase::Opening },
             asks: VecDeque::new(),
             queue: VecDeque::new(),
+            images: Vec::new(),
             closed: false,
             presses: 0,
             marked: false,
@@ -221,6 +228,9 @@ impl Talk {
             Event::Ended(ending) => self.ended(&ending),
             Event::Warning(_) => self.say(&e.line()),
             Event::PromptRejected(_) => {
+                if !self.interactive {
+                    return self.over(&e.line(), false);
+                }
                 self.say(&e.line());
                 if self.phase == Phase::Sent {
                     self.phase = Phase::Idle;
@@ -302,6 +312,15 @@ impl Talk {
         self.asks.clear();
         self.presses = 0;
         let line = self.ending(Event::TurnEnded(ending.clone()).line());
+        if matches!(ending, Ending::Failed(_)) {
+            if !self.interactive {
+                return self.over(&line, false);
+            }
+            if !self.queue.is_empty() {
+                self.queue.clear();
+                self.say("  This turn failed. Queued messages were not sent.");
+            }
+        }
         self.say(&line);
         if matches!(self.phase, Phase::Sent | Phase::Working | Phase::Idle) {
             self.phase = Phase::Idle;
@@ -359,11 +378,11 @@ impl Talk {
         }
     }
 
-    fn prompt(&mut self, text: String, echo: bool) {
+    fn prompt(&mut self, prompt: Prompt, echo: bool) {
         if echo {
-            self.say(&format!("› {text}"));
+            self.say(&format!("› {}", prompt.text));
         }
-        let act = if self.phase == Phase::Opening { Out::Open(text) } else { Out::Send(Command::Prompt(text)) };
+        let act = if self.phase == Phase::Opening { Out::Open(prompt) } else { Out::Send(Command::Prompt(prompt)) };
         self.acts.push(act);
         self.phase = Phase::Sent;
     }
@@ -394,10 +413,13 @@ impl Talk {
         }
         if !self.chat {
             self.say("  This run takes no messages: Ctrl-C stops it, and gxm agents chat holds a conversation.");
-        } else if matches!(self.phase, Phase::Opening | Phase::Idle) {
-            self.prompt(text, !self.interactive);
+            return;
+        }
+        let prompt = Prompt { text, images: std::mem::take(&mut self.images) };
+        if matches!(self.phase, Phase::Opening | Phase::Idle) {
+            self.prompt(prompt, !self.interactive);
         } else {
-            self.queue.push_back(text);
+            self.queue.push_back(prompt);
             if self.phase == Phase::Changing && self.interactive {
                 self.say("  queued until the agent confirms the change");
             } else if self.interactive {
@@ -422,6 +444,15 @@ impl Talk {
             _ if !self.chat => self.say("  Commands are for gxm agents chat: here Ctrl-C stops the agent."),
             Typed::Help => self.say(HELP),
             Typed::Quit => self.quit(),
+            Typed::Attach(path) if path.is_empty() => self.invalid_command("/attach takes an image path."),
+            Typed::Attach(path) => {
+                self.say(&format!("  Attached {path} to the next message."));
+                self.images.push(path.into());
+            }
+            Typed::Detach => {
+                self.images.clear();
+                self.say("  Cleared pending images.");
+            }
             _ if phase == Phase::Opening => self.invalid_command("Send a message first."),
             Typed::Interrupt if matches!(phase, Phase::Sent | Phase::Working) => self.interrupt(),
             Typed::Interrupt => self.say("  Nothing is running."),
@@ -545,359 +576,5 @@ impl Talk {
     }
 }
 
-/// A line that's a command to this terminal rather than words for the agent. Anything else
-/// starting with `/` goes to the agent, which has slash commands of its own.
-enum Typed {
-    Help,
-    Quit,
-    Interrupt,
-    Steer(String),
-    Mode(String),
-    Model(String),
-    Compact,
-    Checkpoints,
-    Cancel,
-}
-
-impl Typed {
-    fn read(line: &str) -> Option<Typed> {
-        let line = line.trim();
-        let (word, rest) = line.split_once(char::is_whitespace).map_or((line, ""), |(w, r)| (w, r.trim()));
-        Some(match word {
-            "/help" => Typed::Help,
-            "/quit" | "/exit" => Typed::Quit,
-            "/interrupt" => Typed::Interrupt,
-            "/steer" => Typed::Steer(rest.to_owned()),
-            "/mode" => Typed::Mode(rest.to_owned()),
-            "/model" => Typed::Model(rest.to_owned()),
-            "/checkpoints" => Typed::Checkpoints,
-            "/compact" => Typed::Compact,
-            "/cancel" => Typed::Cancel,
-            _ => return None,
-        })
-    }
-}
-
 #[cfg(test)]
-mod tests {
-    use gxm_core::harness::{ApprovalKind, Choice, Question, Request, RuntimeMode, Tool};
-
-    use super::*;
-
-    /// What the inputs print, and what else they do.
-    fn feed(t: &mut Talk, inputs: Vec<Input>) -> (String, Vec<Out>) {
-        let (mut text, mut acts) = (String::new(), Vec::new());
-        for out in inputs.into_iter().flat_map(|i| t.step(i)) {
-            match out {
-                Out::Print(p) => text.push_str(&p),
-                other => acts.push(other),
-            }
-        }
-        (text, acts)
-    }
-
-    fn talk(agent: Harness, chat: bool, interactive: bool, opened: bool) -> Talk {
-        Talk::new(&Profile::default_for(agent), Path::new("/work"), chat, interactive, opened)
-    }
-
-    fn ev(e: Event) -> Input {
-        Input::Event(e)
-    }
-
-    fn typed(line: &str) -> Input {
-        Input::Line(line.to_owned())
-    }
-
-    fn approval(detail: &str, allow_session: bool) -> Ask {
-        let request = Request::Approval { kind: ApprovalKind::Command, detail: detail.to_owned(), allow_session };
-        Ask { id: AskId::fresh(), request }
-    }
-
-    fn started() -> Input {
-        ev(Event::Started { session: "s-1".to_owned() })
-    }
-
-    #[test]
-    fn a_retry_warning_does_not_send_the_next_prompt_early() {
-        let mut t = talk(Harness::Codex, true, false, true);
-        let (_, acts) = feed(&mut t, vec![typed("next"), ev(Event::Warning("Retrying…".into()))]);
-        assert!(acts.is_empty(), "the agent is still working");
-        let (_, acts) = feed(&mut t, vec![ev(Event::TurnEnded(Ending::Completed))]);
-        assert_eq!(acts, [Out::Send(Command::Prompt("next".into()))]);
-    }
-
-    #[test]
-    fn a_run_streams_its_messages_once_and_ends() {
-        let mut t = talk(Harness::Codex, false, true, true);
-        let delta = |text: &str| ev(Event::Delta { item: "m1".to_owned(), text: text.to_owned() });
-        let (text, acts) = feed(
-            &mut t,
-            vec![
-                started(),
-                delta("Resolv"),
-                delta("ed:"),
-                ev(Event::Tool(Tool { name: "command".to_owned(), detail: "git status".to_owned() })),
-                ev(Event::Message { item: "m1".to_owned(), text: "Resolved: README.md says so.".to_owned() }),
-                ev(Event::Usage(Usage { input: 1200, output: 80, cached: 1000, window: None })),
-                ev(Event::Ended(Ending::Completed)),
-                ev(Event::Text("too late".to_owned())),
-            ],
-        );
-        assert_eq!(
-            text,
-            "● started session s-1\nResolved:\n→ command: git status\n README.md says so.\n✓ done · 1200 input · 80 output · 1000 cached tokens\n"
-        );
-        assert_eq!(acts, [Out::Exit(Ok(()))]);
-    }
-
-    #[test]
-    fn with_no_one_at_the_terminal_every_request_is_refused_at_once() {
-        let mut t = talk(Harness::ClaudeCode, false, false, true);
-        let push = approval("git push --force\n\u{1b}]0;owned\u{7}", true);
-        let question = Question {
-            id: "q".to_owned(),
-            prompt: "Which branch?".to_owned(),
-            options: vec![Choice { label: "main".to_owned(), description: String::new() }],
-            multiple: false,
-            free_text: false,
-            secret: false,
-            required: true,
-        };
-        let asked = Ask { id: AskId::fresh(), request: Request::Questions(vec![question]) };
-        let (text, acts) = feed(&mut t, vec![ev(Event::Ask(push.clone())), ev(Event::Ask(asked.clone()))]);
-        assert_eq!(
-            text,
-            "✋ Claude Code asks to run a command:\n    git push --force\n    \\u{1b}]0;owned\\u{7}\n  denied: no one is at the terminal to answer\n? Which branch?\n  dismissed: no one is at the terminal to answer\n"
-        );
-        assert_eq!(
-            acts,
-            [Out::Send(Command::Answer(push.id, Answer::Deny)), Out::Send(Command::Answer(asked.id, Answer::Cancel))]
-        );
-    }
-
-    #[test]
-    fn a_request_waits_for_an_explicit_choice_and_can_be_settled_elsewhere() {
-        let mut t = talk(Harness::Codex, false, true, true);
-        let (first, second) = (approval("rm -rf target", false), approval("cargo publish", true));
-        let (text, acts) = feed(&mut t, vec![started(), ev(Event::Ask(first.clone())), ev(Event::Ask(second.clone()))]);
-        assert_eq!(
-            text,
-            "● started session s-1\n✋ Codex asks to run a command:\n    rm -rf target\n  a  allow once\n  d  deny\na or d › \n  (another request is waiting for you)\na or d › "
-        );
-        assert!(acts.is_empty());
-        assert!(!t.awaits_agent(), "while someone is asked, the agent's silence is no fault");
-
-        let (text, acts) = feed(&mut t, vec![typed(""), typed("s")]);
-        assert_eq!(
-            text,
-            "  Type a to allow once, or d to deny\na or d ›   This can't be allowed for the whole session: a or d\na or d › "
-        );
-        assert!(acts.is_empty(), "nothing is answered without a valid choice: {acts:?}");
-
-        let (text, acts) = feed(&mut t, vec![ev(Event::Resolved(first.id))]);
-        assert!(
-            text.starts_with("\n  closed without your answer\n✋ Codex asks to run a command:\n    cargo publish\n"),
-            "{text}"
-        );
-        assert!(text.ends_with("  s  allow for the rest of this session\n  d  deny\na, s or d › "), "{text}");
-        assert!(acts.is_empty());
-
-        let (text, acts) = feed(&mut t, vec![typed("s"), ev(Event::Resolved(second.id))]);
-        assert_eq!(text, "  allowed for the rest of this session\n");
-        assert_eq!(acts, [Out::Send(Command::Answer(second.id, Answer::AllowSession))]);
-        let (text, _) = feed(&mut t, vec![typed("thanks")]);
-        assert!(text.starts_with("  This run takes no messages"), "{text}");
-    }
-
-    #[test]
-    fn a_message_waits_until_the_agent_confirms_the_new_permissions() {
-        let mut t = talk(Harness::ClaudeCode, true, true, true);
-        let (_, acts) = feed(
-            &mut t,
-            vec![
-                started(),
-                ev(Event::TurnEnded(Ending::Completed)),
-                typed("/mode supervised"),
-                typed("Review this"),
-                ev(Event::Warning("Retrying".into())),
-            ],
-        );
-        assert_eq!(acts, [Out::Send(Command::SetMode(RuntimeMode::ApprovalRequired))]);
-        let (_, acts) = feed(&mut t, vec![ev(Event::ModeChanged(RuntimeMode::ApprovalRequired))]);
-        assert_eq!(acts, [Out::Send(Command::Prompt("Review this".into()))]);
-    }
-
-    #[test]
-    fn rejection_never_sends_a_prompt_under_the_previous_settings() {
-        let mut t = talk(Harness::ClaudeCode, true, true, true);
-        let (shown, acts) = feed(
-            &mut t,
-            vec![
-                started(),
-                ev(Event::TurnEnded(Ending::Completed)),
-                typed("/model sonnet"),
-                typed("Apply this"),
-                ev(Event::SettingRejected("refused".into())),
-            ],
-        );
-        assert!(shown.contains("refused") && shown.contains("were not sent"));
-        assert_eq!(acts, [Out::Send(Command::SetModel("sonnet".into()))]);
-        let (_, acts) = feed(&mut t, vec![typed("different")]);
-        assert_eq!(acts, [Out::Send(Command::Prompt("different".into()))]);
-    }
-
-    #[test]
-    fn a_script_cannot_carry_on_under_stale_permissions() {
-        for (after, command) in [(false, "/mode supervised"), (true, "/mode typo"), (true, "/model")] {
-            let mut t = talk(Harness::ClaudeCode, true, false, true);
-            feed(&mut t, vec![started()]);
-            if after {
-                feed(&mut t, vec![ev(Event::TurnEnded(Ending::Completed))]);
-            }
-            let (_, acts) = feed(&mut t, vec![typed(command), typed("Apply these changes")]);
-            assert!(matches!(&acts[..], [Out::Exit(Err(_))]), "{command} {acts:?}");
-        }
-    }
-
-    #[test]
-    fn a_chat_queues_follow_ups_steers_and_changes_mode_between_turns() {
-        let mut t = talk(Harness::ClaudeCode, true, true, true);
-        let (text, acts) =
-            feed(&mut t, vec![started(), typed("also add tests"), typed("/steer use the v2 API"), typed("/mode auto")]);
-        assert_eq!(
-            text,
-            "● started session s-1\n  queued until this turn ends (/steer adds it to the turn now)\n  Wait for this turn to end first.\n"
-        );
-        assert_eq!(acts, [Out::Send(Command::Steer("use the v2 API".to_owned()))]);
-
-        let (text, acts) = feed(&mut t, vec![ev(Event::TurnEnded(Ending::Completed))]);
-        assert_eq!(text, "✓ done\n› also add tests\n");
-        assert_eq!(acts, [Out::Send(Command::Prompt("also add tests".to_owned()))]);
-
-        // A harness that can't take the message says so, and the chat is ready for another.
-        let refused = ev(Event::PromptRejected("The requested action is unavailable in this session.".to_owned()));
-        let (text, _) = feed(&mut t, vec![refused]);
-        assert_eq!(text, "! The requested action is unavailable in this session.\n› ");
-
-        let (text, acts) = feed(
-            &mut t,
-            vec![typed("/mode yolo"), typed("/mode full-access"), ev(Event::ModeChanged(RuntimeMode::FullAccess))],
-        );
-        assert_eq!(
-            text,
-            "  no mode named \"yolo\" (supervised, auto-accept-edits, auto, full-access)\n› Permissions changed to Full access\n› "
-        );
-        assert_eq!(acts, [Out::Send(Command::SetMode(RuntimeMode::FullAccess))]);
-
-        let (_, acts) =
-            feed(&mut t, vec![typed("/compact"), ev(Event::TurnEnded(Ending::Completed)), typed("/run-tests")]);
-        assert_eq!(acts, [Out::Send(Command::Compact), Out::Send(Command::Prompt("/run-tests".to_owned()))]);
-
-        let (text, acts) = feed(&mut t, vec![typed("one more"), Input::Closed]);
-        assert_eq!(
-            text,
-            "  queued until this turn ends (/steer adds it to the turn now)\n  The session ends when this turn does.\n"
-        );
-        assert!(acts.is_empty());
-        let (text, acts) = feed(&mut t, vec![ev(Event::TurnEnded(Ending::Completed))]);
-        assert_eq!(text, "✓ done\n› one more\n");
-        assert_eq!(acts, [Out::Send(Command::Prompt("one more".to_owned()))]);
-        let (text, acts) =
-            feed(&mut t, vec![ev(Event::TurnEnded(Ending::Completed)), ev(Event::Ended(Ending::Completed))]);
-        assert_eq!(
-            text,
-            "✓ done\n● session ended\n  continue with: gxm agents chat --agent claude-code --profile 'Default' --in '/work' --resume s-1\n"
-        );
-        assert_eq!(acts, [Out::Stop, Out::Exit(Ok(()))]);
-    }
-
-    #[test]
-    fn ctrl_c_interrupts_the_turn_then_ends_the_session_then_quits() {
-        let mut t = talk(Harness::Codex, true, true, true);
-        let ask = approval("git push", false);
-        let (_, acts) = feed(&mut t, vec![started(), ev(Event::Ask(ask.clone())), Input::Interrupt]);
-        assert_eq!(acts, [Out::Interrupt]);
-        let (text, _) =
-            feed(&mut t, vec![ev(Event::Resolved(ask.id)), ev(Event::TurnEnded(Ending::Stopped)), Input::Interrupt]);
-        assert_eq!(
-            text,
-            "\n  closed without your answer\n■ stopped\n› \n  Ctrl-C again, or /quit, ends the session\n› "
-        );
-        let (text, acts) = feed(&mut t, vec![Input::Interrupt]);
-        assert_eq!(text, "\n■ ending the session… Ctrl-C again quits at once\n");
-        assert_eq!(acts, [Out::Stop]);
-        let (text, acts) = feed(&mut t, vec![Input::Interrupt, ev(Event::Ended(Ending::Stopped))]);
-        // The terminal echoed ^C on the line, so what follows starts on the next.
-        assert_eq!(text, "\n■ quit without waiting for the agent to stop\n");
-        assert_eq!(acts, [Out::Exit(Err("Codex didn't finish".to_owned()))]);
-    }
-
-    #[test]
-    fn a_run_stops_on_ctrl_c_and_says_it_did_not_finish() {
-        let mut t = talk(Harness::ClaudeCode, false, false, true);
-        let (text, acts) = feed(&mut t, vec![started(), Input::Interrupt, ev(Event::Ended(Ending::Stopped))]);
-        assert_eq!(text, "● started session s-1\n■ stopping… Ctrl-C again quits at once\n■ stopped\n");
-        assert_eq!(acts, [Out::Stop, Out::Exit(Err("Claude Code didn't finish".to_owned()))]);
-    }
-
-    #[test]
-    fn a_chat_starts_with_the_first_message_typed() {
-        let mut t = talk(Harness::Codex, true, true, false);
-        let mut text = String::new();
-        for out in t.greet("~/code/site") {
-            if let Out::Print(p) = out {
-                text.push_str(&p);
-            }
-        }
-        assert_eq!(text, "Codex in ~/code/site · /help lists commands · Ctrl-C interrupts\n› ");
-        let (text, acts) = feed(&mut t, vec![typed("/steer now"), typed(" "), typed("Fix the build")]);
-        // Each Enter moves the terminal to a fresh line, where the marker shows again.
-        assert_eq!(text, "  Send a message first.\n› › ");
-        assert_eq!(acts, [Out::Open("Fix the build".to_owned())]);
-
-        // Piped in, the first line is the prompt and the transcript shows it.
-        let mut piped = talk(Harness::Codex, true, false, false);
-        let (text, acts) = feed(&mut piped, vec![typed("Fix it"), started(), ev(Event::TurnEnded(Ending::Completed))]);
-        assert_eq!(text, "› Fix it\n● started session s-1\n✓ done\n");
-        assert_eq!(acts, [Out::Open("Fix it".to_owned())]);
-        let mut empty = talk(Harness::Codex, true, false, false);
-        assert_eq!(feed(&mut empty, vec![Input::Closed]).1, [Out::Exit(Ok(()))]);
-    }
-
-    #[test]
-    fn failures_end_the_command_with_their_reason() {
-        let mut failed = talk(Harness::Codex, true, false, true);
-        let (text, acts) =
-            feed(&mut failed, vec![ev(Event::Ended(Ending::Failed("the agent exited with 1".to_owned())))]);
-        assert_eq!(text, "✗ failed: the agent exited with 1\n");
-        assert_eq!(acts, [Out::Exit(Err("Codex didn't finish".to_owned()))]);
-
-        let mut gone = talk(Harness::Codex, false, false, true);
-        let (text, acts) = feed(&mut gone, vec![Input::Gone, Input::Gone]);
-        assert_eq!(text, "✗ Codex stopped without saying why\n");
-        assert_eq!(acts, [Out::Exit(Err("Codex didn't finish".to_owned()))]);
-
-        let mut quiet = talk(Harness::Codex, true, false, true);
-        let (_, acts) = feed(&mut quiet, vec![started(), ev(Event::TurnEnded(Ending::Completed)), Input::Silence]);
-        assert!(acts.is_empty(), "an idle chat may be quiet: {acts:?}");
-        let (text, acts) = feed(&mut quiet, vec![typed("next"), Input::Silence]);
-        assert_eq!(text, "› next\n✗ no word from Codex in an hour\n");
-        assert_eq!(
-            acts,
-            [Out::Send(Command::Prompt("next".to_owned())), Out::Exit(Err("Codex didn't finish".to_owned()))]
-        );
-    }
-
-    #[test]
-    fn closing_input_declines_what_is_still_asked() {
-        let mut t = talk(Harness::Codex, true, true, true);
-        let ask = approval("make deploy", false);
-        let (_, acts) = feed(&mut t, vec![ev(Event::Ask(ask.clone())), Input::Closed]);
-        assert_eq!(acts, [Out::Send(Command::Answer(ask.id, Answer::Deny))]);
-        let (_, acts) = feed(&mut t, vec![ev(Event::Ask(approval("make deploy", false)))]);
-        assert!(matches!(&acts[..], [Out::Send(Command::Answer(_, Answer::Deny))]), "{acts:?}");
-        let (_, acts) =
-            feed(&mut t, vec![ev(Event::TurnEnded(Ending::Completed)), ev(Event::Ended(Ending::Completed))]);
-        assert_eq!(acts, [Out::Stop, Out::Exit(Ok(()))]);
-    }
-}
+mod tests;

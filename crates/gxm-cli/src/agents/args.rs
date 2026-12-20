@@ -135,7 +135,7 @@ fn word(name: &str, value: String) -> Result<String, String> {
     Ok(value)
 }
 
-fn resolve(home: &Path, cwd: &Path, typed: &str) -> PathBuf {
+pub(super) fn resolve(home: &Path, cwd: &Path, typed: &str) -> PathBuf {
     match typed.strip_prefix('~') {
         Some("") => home.to_owned(),
         Some(rest) if rest.starts_with('/') => home.join(rest.trim_start_matches('/')),

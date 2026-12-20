@@ -23,7 +23,7 @@ fn main() -> Result<(), String> {
     let session = harness::connect(&env, h, &start, Box::new(|| {}))?;
     let id = check(&session, "READY")?.ok_or("agent reported no session id")?;
     let again = "Without tools, repeat only the original marker.".to_owned();
-    session.send(Command::Prompt(again.clone()))?;
+    session.send(Command::Prompt(again.clone().into()))?;
     check(&session, &marker)?;
     session.stop();
     if session.next_event(Duration::from_secs(10)) != Some(Event::Ended(Ending::Completed)) {

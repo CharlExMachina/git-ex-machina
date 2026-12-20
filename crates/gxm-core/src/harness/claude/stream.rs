@@ -298,7 +298,10 @@ impl Protocol for Stream {
         }
         match command {
             Command::Answer(id, answer) => self.pending.answer(id, answer),
-            Command::Prompt(prompt) => self.message(prompt, false),
+            Command::Prompt(prompt) => {
+                self.images = prompt.images;
+                self.message(prompt.text, false)
+            }
             Command::Steer(prompt) => self.message(prompt, true),
             Command::Compact => self.message("/compact".to_owned(), false),
             Command::SetMode(requested) => {

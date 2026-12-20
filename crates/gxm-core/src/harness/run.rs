@@ -124,9 +124,16 @@ impl Worker {
         let mut deadline = Some(Instant::now() + STARTUP);
         let mut next = Some(Input::Spawned);
         loop {
-            let input = next.take().unwrap_or_else(|| self.read(deadline));
+            let mut input = next.take().unwrap_or_else(|| self.read(deadline));
             let before = self.machine.state.clone();
-            for effect in session::step(&mut self.machine, input) {
+            let effects = if let Input::Command(Command::Prompt(prompt)) = &mut input
+                && let Err(why) = super::interaction::check_images(&mut prompt.images)
+            {
+                vec![Effect::Emit(Event::PromptRejected(why))]
+            } else {
+                session::step(&mut self.machine, input)
+            };
+            for effect in effects {
                 match effect {
                     Effect::Write(line) => {
                         if let Some(stdin) = &self.write

@@ -148,12 +148,7 @@ impl Profile {
             return Err(format!("{} isn't a folder", dir.display()));
         }
         request.dir = dir;
-        for path in &mut request.images {
-            *path = path.canonicalize().map_err(|e| format!("{}: {e}", path.display()))?;
-            if !path.is_file() {
-                return Err(format!("{} isn't an image file.", path.display()));
-            }
-        }
+        super::interaction::check_images(&mut request.images)?;
         Ok(request)
     }
 }

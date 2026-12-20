@@ -4,6 +4,7 @@
 
 use std::collections::VecDeque;
 use std::io::{self, BufRead as _, IsTerminal as _, Write};
+use std::path::Path;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::mpsc::{self, RecvTimeoutError, Sender};
 use std::sync::{Arc, Mutex, PoisonError};
@@ -12,7 +13,7 @@ use std::time::{Duration, Instant};
 use async_signal::Signal;
 use futures_lite::{StreamExt as _, future};
 use gxm_core::env::Env;
-use gxm_core::harness::{Profile, Session, Start, Startup};
+use gxm_core::harness::{Command, Profile, Session, Start, Startup};
 use nix::sys::termios::{self, LocalFlags, SetArg, Termios};
 
 use super::args::Options;
@@ -31,7 +32,7 @@ enum Msg {
     Signal(Signal),
 }
 
-pub fn converse(env: &Env, o: Options, chat: bool, out: &mut impl Write) -> Result<(), String> {
+pub fn converse(env: &Env, cwd: &Path, o: Options, chat: bool, out: &mut impl Write) -> Result<(), String> {
     let (signals, scoped) = Signals::catch(env)?;
     let env = &scoped;
     let agent = super::agent(env, o.agent, o.profile.as_deref())?;
@@ -42,6 +43,11 @@ pub fn converse(env: &Env, o: Options, chat: bool, out: &mut impl Write) -> Resu
         read_lines(tx.clone(), echo.request.clone());
     }
     let place = env.tilde(&o.dir);
+    let resolve = |images: &mut Vec<std::path::PathBuf>| {
+        for image in images {
+            *image = super::args::resolve(&env.home, cwd, &image.to_string_lossy());
+        }
+    };
     let mut start = Start {
         dir: o.dir,
         prompt: o.prompt,
@@ -66,12 +72,17 @@ pub fn converse(env: &Env, o: Options, chat: bool, out: &mut impl Write) -> Resu
                 Out::Print(text) => {
                     out.write_all(text.as_bytes()).and_then(|()| out.flush()).map_err(|e| e.to_string())?;
                 }
-                Out::Open(prompt) => {
-                    start.prompt = prompt;
+                Out::Open(mut prompt) => {
+                    start.prompt = prompt.text;
+                    resolve(&mut prompt.images);
+                    start.images.append(&mut prompt.images);
                     session = Some(signals.open(env, &agent, &start, chat, &tx)?);
                 }
                 // An ended session says so with its last event.
-                Out::Send(command) => {
+                Out::Send(mut command) => {
+                    if let Command::Prompt(prompt) = &mut command {
+                        resolve(&mut prompt.images);
+                    }
                     if let Some(s) = &session {
                         s.send(command).ok();
                     }

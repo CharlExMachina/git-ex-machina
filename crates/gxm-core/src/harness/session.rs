@@ -146,7 +146,7 @@ impl Machine {
                 }
                 return;
             }
-            Command::Prompt(text) | Command::Steer(text) if text.trim().is_empty() => {
+            Command::Prompt(super::Prompt { text, .. }) | Command::Steer(text) if text.trim().is_empty() => {
                 out.push(warning("Enter a message first."));
                 return;
             }

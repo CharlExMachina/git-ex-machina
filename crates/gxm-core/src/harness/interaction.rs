@@ -89,8 +89,36 @@ pub struct Start {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Prompt {
+    pub text: String,
+    pub images: Vec<PathBuf>,
+}
+
+impl From<String> for Prompt {
+    fn from(text: String) -> Self {
+        Self { text, images: Vec::new() }
+    }
+}
+
+impl From<&str> for Prompt {
+    fn from(text: &str) -> Self {
+        text.to_owned().into()
+    }
+}
+
+pub(super) fn check_images(images: &mut [PathBuf]) -> Result<(), String> {
+    for path in images {
+        *path = path.canonicalize().map_err(|e| format!("{}: {e}", path.display()))?;
+        if !path.is_file() {
+            return Err(format!("{} isn't an image file.", path.display()));
+        }
+    }
+    Ok(())
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Command {
-    Prompt(String),
+    Prompt(Prompt),
     Steer(String),
     Answer(AskId, Answer),
     SetMode(RuntimeMode),
