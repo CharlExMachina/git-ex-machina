@@ -17,6 +17,10 @@ On a Mac with Apple silicon, download `git-ex-machina-aarch64.dmg` from the same
 
 Releases come from a `vX.Y.Z` tag: `.github/workflows/release.yml` builds the AppImage with `cargo xtask appimage` and the disk image with `cargo xtask macapp`, then publishes both with the tag's message as their notes (Tag a release in the app writes them), which the app shows when it offers the update.
 
+## Coding agents
+
+Choose your installed Codex or Claude Code in **Settings → Agents**. The [agent guide](docs/agents.md) covers sign-in, separate accounts, permissions and using `gxm agents chat` from the desktop download.
+
 ## Contributions
 
 I'm not accepting contributions right now, except from people I've specifically authorized to contribute to this project. If you're thinking of contributing, don't, unless you're someone I've told is free to contribute. You know who you are.
