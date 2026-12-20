@@ -27,12 +27,13 @@ pub(super) fn entry(s: &App, t: &Theme) -> El {
     .key("agent-chat")
     .w_full()
     .help("Open agent chat for this repository (⇧⌘A)");
-    let mut area = col()
-        .px(12.0)
-        .pb(12.0)
-        .gap(6.0)
-        .w_full()
-        .child(when(button, s.repo().is_some()).on_press(|s: &mut App| s.open_chat()));
+    let mut area =
+        col()
+            .px(12.0)
+            .pb(12.0)
+            .gap(6.0)
+            .w_full()
+            .child(when(button, s.repo().is_some(), |s: &mut App, _| s.open_chat()));
     for chat in s.chats.running().take(3) {
         let dir = chat.dir.clone();
         let name = dir.file_name().unwrap_or_default().to_string_lossy();
@@ -96,7 +97,7 @@ pub(super) fn workspace(s: &App, chat: &Chat, t: &Theme) -> El {
             s.open_settings();
             s.settings_event(crate::settings::Event::Pick(crate::settings::Section::Agents));
         });
-    let check = when(refresh, !chat.jobs.busy() && !chat.flow.active()).on_press(|s: &mut App| s.act(Chat::refresh));
+    let check = when(refresh, !chat.jobs.busy() && !chat.flow.active(), |s: &mut App, _| s.act(Chat::refresh));
     side = side
         .child(col().w_full().grow(1.).min_h(0.).scroll(ScrollSpec { stick_bottom: false }).child(details))
         .child(row().padding(12.).w_full().gap(6.).center_y().child(settings).child(check));
@@ -205,10 +206,11 @@ pub fn controls<S: Host>(chat: &Chat, t: &Theme) -> El {
             Panel::Modes,
         ));
     if chat.supports(Capability::Plan) {
-        list = list.child(
-            when(ui::check(t, f.planning, "Plan first").key("agent-plan"), can_change && chat.ready())
-                .on_press(|s: &mut S| s.act(|c| c.input(Input::Plan(!c.flow.planning)))),
-        );
+        list = list.child(when(
+            ui::check(t, f.planning, "Plan first").key("agent-plan"),
+            can_change && chat.ready(),
+            |s: &mut S, _| s.act(|c| c.input(Input::Plan(!c.flow.planning))),
+        ));
     }
     if f.session.is_some() {
         let mut actions = row().gap(6.).w_full();
@@ -255,7 +257,7 @@ fn option<S: Host>(t: &Theme, key: &str, label: &str, detail: &str, enabled: boo
         )
         .child(icon(&icons::CHEVRON, 14.).color(t.ink_muted))
         .help(format!("{} · {}", display::exact(label), display::exact(detail)));
-    when(control, enabled).on_press(move |s: &mut S| s.act(|c| c.toggle(panel)))
+    when(control, enabled, move |s: &mut S, _| s.act(|c| c.toggle(panel)))
 }
 
 pub fn body<S: Host>(chat: &Chat, t: &Theme) -> El {
@@ -293,9 +295,10 @@ fn button<S: Host>(
     action: impl Fn(&mut Chat) + 'static,
 ) -> El {
     let b = ui::button(t, variant, None, label, None).key(key);
-    when(b, enabled).on_press(move |s: &mut S| s.act(&action))
+    when(b, enabled, move |s: &mut S, _| s.act(&action))
 }
 
-fn when(b: El, enabled: bool) -> El {
-    if enabled { b } else { b.disabled(true).opacity(0.5) }
+// Rune's disabled flag controls focus and accessibility. A press handler still receives clicks.
+fn when<S: 'static>(b: El, enabled: bool, press: impl Fn(&mut S, &mut rune::Tx) + 'static) -> El {
+    if enabled { b.on_press_tx(press) } else { b.disabled(true).opacity(0.5) }
 }

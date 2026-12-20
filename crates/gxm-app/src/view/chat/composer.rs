@@ -91,7 +91,7 @@ pub(super) fn compose<S: Host>(c: &Chat, t: &Theme) -> El {
     let send = ui::button(t, Variant::Primary, None, action, None)
         .key("agent-send")
         .help("Enter to send · Shift Enter for a new line");
-    controls = controls.child(when(send, c.ready() && f.can_send()).on_press_tx(submit::<S>));
+    controls = controls.child(when(send, c.ready() && f.can_send(), submit::<S>));
     let placeholder = if f.phase.busy() {
         "Add a follow-up or steer the current turn…"
     } else if f.planning {
