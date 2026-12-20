@@ -8,7 +8,7 @@ use super::super::{Catalog, Command, Ending, Event, Inspection, RuntimeMode, Usa
 use super::control::Controls;
 use super::notices::{self, Notices};
 use super::results::Calls;
-use super::{INIT_ID, initialize, inspect, mode, result};
+use super::{INIT_ID, initialize, inspect, mode};
 
 enum Control {
     Plan(bool),
@@ -27,6 +27,8 @@ pub(super) struct Stream {
     pub planning: bool,
     uncertain: bool,
     pub calls: Calls,
+    /// What the turn said about limits and sign-in, for its result.
+    seen: super::failure::Seen,
     notices: Notices,
     pending: Controls,
     tasks: super::tasks::Tasks,
@@ -53,6 +55,7 @@ impl Stream {
             planning: false,
             uncertain: false,
             calls: Calls::default(),
+            seen: Default::default(),
             notices: Notices::default(),
             pending: Controls::default(),
             tasks: Default::default(),
@@ -203,6 +206,7 @@ impl Stream {
             self.session = Some(id.to_owned());
             said.push(Said::Event(Event::Started { session: id.to_owned() }));
         }
+        self.seen = Default::default();
         said.push(Said::TurnStarted);
         said
     }
@@ -235,8 +239,9 @@ impl Stream {
             return Vec::new();
         }
         let mut said = Vec::new();
+        let ending = std::mem::take(&mut self.seen).ending(frame);
         if !self.wrote_text
-            && frame["is_error"] != true
+            && ending == Ending::Completed
             && let Some(text) = frame["result"].as_str().filter(|s| !s.trim().is_empty())
         {
             said.push(self.text(text));
@@ -257,7 +262,9 @@ impl Stream {
         self.current = None;
         self.preview = None;
         self.wrote_text = false;
-        said.extend(result(frame, &self.calls));
+        // What was refused for want of approval comes first, unless the result already said so.
+        said.extend(self.calls.refused(frame));
+        said.push(Said::TurnEnded(ending));
         self.calls = Calls::default();
         self.delivery.hold_if_queued(&mut said);
         said
@@ -299,9 +306,7 @@ impl Protocol for Stream {
                 said.extend(self.notices.servers(&v));
                 said
             }
-            (Some("system"), Some("api_retry")) => {
-                vec![Said::Event(Event::Warning("Claude Code is retrying a request.".into()))]
-            }
+            (Some("system"), Some("api_retry")) => vec![Said::Event(Event::Warning(self.seen.retry(&v)))],
             (Some("system"), Some("compact_boundary")) => {
                 vec![Said::Event(Event::Progress("Conversation compacted".into()))]
             }
@@ -314,12 +319,13 @@ impl Protocol for Stream {
             }
             (Some("system"), Some("model_refusal_fallback" | "informational" | "status")) => notices::system(&v),
             (Some("rate_limit_event"), _) => {
+                self.seen.rate_limit(&v["rate_limit_info"]);
                 inspect::warning(&v["rate_limit_info"]).into_iter().map(|w| Said::Event(Event::Warning(w))).collect()
             }
             (Some("stream_event"), _) if root => self.partial(&v["event"]),
             (Some("assistant"), _) if root => {
                 self.checkpoint = v["uuid"].as_str().map(str::to_owned);
-                self.assistant(&v["message"])
+                if self.seen.reply(&v) { Vec::new() } else { self.assistant(&v["message"]) }
             }
             (Some("assistant"), _) => self.calls.child(&v),
             (Some("user"), _) => self.calls.results(&v["message"]["content"]),

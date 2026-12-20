@@ -8,7 +8,7 @@ use std::path::Path;
 
 use serde_json::{Value, json};
 
-use super::event::{Ending, Event};
+use super::event::Event;
 use super::probe::{self, Fault};
 use super::session::{Protocol, Said};
 use super::{Auth, Driver, Harness, HarnessStatus, RuntimeMode, Start};
@@ -18,6 +18,9 @@ use crate::env::Env;
 mod contract;
 mod control;
 mod delivery;
+mod failure;
+#[cfg(test)]
+mod failure_tests;
 mod history;
 mod inspect;
 mod notices;
@@ -270,36 +273,10 @@ impl Stream {
     }
 }
 
-/// The turn's end, as T3 Code's `terminalStatusFromResult` reads it; with what was refused for
-/// want of approval first, unless a result already said so.
-fn result(v: &Value, calls: &results::Calls) -> Vec<Said> {
-    let mut out = calls.refused(v);
-    let aborted = v["terminal_reason"].as_str().is_some_and(|r| r.starts_with("aborted"));
-    let failed = v["is_error"].as_bool() == Some(true) || v["subtype"].as_str().is_some_and(|s| s != "success");
-    let ending = if aborted {
-        Ending::Stopped
-    } else if failed {
-        let errors: Vec<&str> = v["errors"].as_array().into_iter().flatten().filter_map(Value::as_str).collect();
-        let why = v["result"]
-            .as_str()
-            .map(str::to_owned)
-            .filter(|r| !r.is_empty())
-            .or_else(|| (!errors.is_empty()).then(|| errors.join("; ")));
-        Ending::Failed(
-            why.unwrap_or_else(|| format!("Claude Code ended with {}", v["subtype"].as_str().unwrap_or("an error")))
-                .into(),
-        )
-    } else {
-        Ending::Completed
-    };
-    out.push(Said::TurnEnded(ending));
-    out
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::harness::{Change, FileEdit, Tool};
+    use crate::harness::{Cause, Change, Ending, Failure, FileEdit, Tool};
 
     /// Lines as Claude Code prints them, from T3 Code's recorded fixtures (`tool_call_read_only`,
     /// `tool_call_denied_write`, `claude_result_is_error`), trimmed.
@@ -385,7 +362,8 @@ mod tests {
 
     #[test]
     fn errors_and_aborts_end_the_turn_as_they_should() {
-        let failed = Ending::Failed("Failed to authenticate. API Error: 401 Invalid authentication credentials".into());
+        let why = "Failed to authenticate. API Error: 401 Invalid authentication credentials";
+        let failed = Ending::Failed(Failure::new(Cause::SignIn, why));
         assert_eq!(events(&[UNAUTHORIZED]), [Said::TurnEnded(failed)]);
         assert_eq!(events(&[ABORTED]), [Said::TurnEnded(Ending::Stopped)]);
     }

@@ -1,5 +1,5 @@
 use super::*;
-use crate::harness::{Answer, Command, Grants, Request};
+use crate::harness::{Answer, Command, Ending, Grants, Request};
 
 fn ask(stream: &mut Stream, id: &str, request: &Value) -> crate::harness::Ask {
     let frame = json!({"type":"control_request","request_id":id,"request":request});

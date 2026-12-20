@@ -2,7 +2,7 @@
 //! the SDK's `sdk.d.ts` describes; ids and text are made up.
 
 use super::*;
-use crate::harness::{Answer, Command, Notice, ToolStatus};
+use crate::harness::{Answer, Command, Ending, Notice, ToolStatus};
 
 fn feed(s: &mut Stream, frame: &Value) -> Vec<Said> {
     s.line(&frame.to_string())

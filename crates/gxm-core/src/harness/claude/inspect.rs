@@ -63,7 +63,7 @@ pub(super) fn report(topic: Inspection, reply: &Value) -> Report {
     }
 }
 
-fn label(kind: &str) -> String {
+pub(super) fn label(kind: &str) -> String {
     match kind {
         "five_hour" => "5 hours",
         "seven_day" => "7 days",
