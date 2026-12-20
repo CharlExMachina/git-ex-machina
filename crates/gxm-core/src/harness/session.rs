@@ -61,11 +61,19 @@ pub struct Machine {
     ongoing: bool,
     started: bool,
     pending: BTreeMap<AskId, Ask>,
+    steers: Vec<String>,
 }
 
 impl Machine {
     pub fn new(protocol: Box<dyn Protocol>, ongoing: bool) -> Machine {
-        Machine { state: State::Starting, protocol, ongoing, started: false, pending: BTreeMap::new() }
+        Machine {
+            state: State::Starting,
+            protocol,
+            ongoing,
+            started: false,
+            pending: BTreeMap::new(),
+            steers: Vec::new(),
+        }
     }
 
     fn resolve(&mut self, id: AskId, out: &mut Vec<Effect>) {
@@ -95,6 +103,7 @@ impl Machine {
     }
 
     fn stop(&mut self, close: bool, out: &mut Vec<Effect>) {
+        self.steers.clear();
         match &mut self.state {
             State::Stopping { close: closing, .. } => *closing |= close,
             State::Idle if close => self.end(Ending::Completed, out),
@@ -130,6 +139,10 @@ impl Machine {
                 out.push(warning("A turn is still running. Wait for it or steer it."));
                 return;
             }
+            Command::Steer(text) if self.state == State::Starting => {
+                self.steers.push(text.clone());
+                return;
+            }
             Command::Steer(_) if self.state != State::Working => {
                 out.push(warning("The turn is no longer running. Your message was not sent."));
                 return;
@@ -156,10 +169,19 @@ impl Machine {
                         *sent = true;
                         self.interrupt(out);
                     }
-                    State::Starting => self.state = State::Working,
+                    State::Starting | State::Idle => {
+                        self.state = State::Working;
+                        for text in std::mem::take(&mut self.steers) {
+                            self.command(Command::Steer(text), out);
+                        }
+                    }
                     _ => {}
                 },
                 Said::TurnEnded(ending) => {
+                    if !self.steers.is_empty() {
+                        self.steers.clear();
+                        out.push(warning("The turn ended before the new instruction could be sent."));
+                    }
                     self.resolve_all(out);
                     let interrupted = matches!(self.state, State::Stopping { .. });
                     if !self.ongoing || !self.started || matches!(self.state, State::Stopping { close: true, .. }) {
@@ -281,6 +303,34 @@ mod tests {
         assert_eq!(step(&mut m, Input::Line("hi".into())), [Effect::Emit(Event::Text("hi".into()))]);
         assert_eq!(step(&mut m, Input::Line("done".into())), [Effect::Finish(Ending::Completed)]);
         assert!(step(&mut m, Input::Exited { code: None, stderr: String::new() }).is_empty());
+    }
+
+    #[test]
+    fn a_steer_during_the_handshake_waits_for_the_right_turn_and_stop_discards_it() {
+        let mut m = begin(true);
+        let steer = || Input::Command(Command::Steer("focus on tests".into()));
+        let go = || Input::Line("go".into());
+        let done = || Input::Line("done".into());
+        assert!(step(&mut m, steer()).is_empty());
+        assert_eq!(step(&mut m, go()), [Effect::Write(r#"Steer("focus on tests")"#.into())]);
+        assert!(step(&mut m, go()).is_empty());
+        step(&mut m, done());
+        step(&mut m, Input::Command(Command::Prompt("next".into())));
+        step(&mut m, steer());
+        step(&mut m, Input::Interrupt);
+        assert_eq!(step(&mut m, go()), [Effect::Write("interrupt".into())]);
+        step(&mut m, done());
+        step(&mut m, Input::Command(Command::Prompt("after interrupt".into())));
+        assert!(step(&mut m, go()).is_empty());
+    }
+
+    #[test]
+    fn an_idle_session_can_interrupt_a_provider_initiated_turn() {
+        let mut m = begin(true);
+        step(&mut m, Input::Line("go".into()));
+        step(&mut m, Input::Line("done".into()));
+        step(&mut m, Input::Line("go".into()));
+        assert_eq!(step(&mut m, Input::Interrupt), [Effect::Write("interrupt".into())]);
     }
 
     #[test]

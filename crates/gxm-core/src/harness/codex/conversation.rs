@@ -72,7 +72,7 @@ struct Turn {
     /// Messages that streamed, so each ends with its final text even when that's empty.
     streamed: HashSet<String>,
     /// The files each change item touches, which its approval doesn't repeat.
-    changes: HashMap<String, Vec<FileEdit>>,
+    changes: HashMap<String, String>,
 }
 
 impl Conversation {
@@ -341,7 +341,11 @@ impl Conversation {
             "dynamicToolCall" => tool(text("tool"), ""),
             "subAgentActivity" if text("kind") == "started" => tool("subagent", text("agentPath")),
             "fileChange" => {
-                self.turn.changes.insert(text("id").to_owned(), edits(item, &self.cwd));
+                let preview = changes(item, &self.cwd)
+                    .map(|(file, patch)| format!("Change files: {} {}\n{patch}", file.change.word(), file.path))
+                    .collect::<Vec<_>>()
+                    .join("\n");
+                self.turn.changes.insert(text("id").to_owned(), preview);
                 Vec::new()
             }
             _ => Vec::new(),
@@ -361,7 +365,7 @@ impl Conversation {
             }
             "fileChange" => {
                 self.turn.changes.remove(id);
-                let done = edits(item, &self.cwd);
+                let done: Vec<_> = changes(item, &self.cwd).map(|(file, _)| file).collect();
                 if item["status"] != "completed" || done.is_empty() {
                     Vec::new()
                 } else {
@@ -462,19 +466,16 @@ fn tool(name: &str, detail: &str) -> Vec<Said> {
 }
 
 /// The files a change item touches, as the session's folder names them.
-fn edits(item: &Value, cwd: &Path) -> Vec<FileEdit> {
-    let changes = item["changes"].as_array().into_iter().flatten();
-    changes
-        .filter_map(|c| {
-            let change = match c["kind"]["type"].as_str()? {
-                "add" => Change::Added,
-                "delete" => Change::Deleted,
-                _ => Change::Modified,
-            };
-            // A move is where the file is now.
-            let path = c["kind"]["move_path"].as_str().or(c["path"].as_str())?;
-            let path = Path::new(path).strip_prefix(cwd).map_or_else(|_| path.to_owned(), |p| p.display().to_string());
-            Some(FileEdit { path, change })
-        })
-        .collect()
+fn changes<'a>(item: &'a Value, cwd: &'a Path) -> impl Iterator<Item = (FileEdit, &'a str)> {
+    item["changes"].as_array().into_iter().flatten().filter_map(move |c| {
+        let change = match c["kind"]["type"].as_str()? {
+            "add" => Change::Added,
+            "delete" => Change::Deleted,
+            _ => Change::Modified,
+        };
+        // A move is where the file is now.
+        let path = c["kind"]["move_path"].as_str().or(c["path"].as_str())?;
+        let path = Path::new(path).strip_prefix(cwd).map_or_else(|_| path.to_owned(), |p| p.display().to_string());
+        Some((FileEdit { path, change }, c["diff"].as_str().unwrap_or_default()))
+    })
 }

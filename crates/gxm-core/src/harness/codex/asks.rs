@@ -10,7 +10,7 @@ use std::path::Path;
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
 
-use crate::harness::event::{Event, FileEdit};
+use crate::harness::event::Event;
 use crate::harness::session::Said;
 use crate::harness::{Answer, ApprovalKind, Ask, AskId, Choice, Question, Request};
 
@@ -70,12 +70,7 @@ impl Asked {
 }
 
 /// Reads a request of `kind`. An error says why it can't be asked; it's refused with [`refuse`].
-pub(super) fn read(
-    kind: Kind,
-    p: &Value,
-    cwd: &Path,
-    changes: &HashMap<String, Vec<FileEdit>>,
-) -> Result<Asked, String> {
+pub(super) fn read(kind: Kind, p: &Value, cwd: &Path, changes: &HashMap<String, String>) -> Result<Asked, String> {
     let unreadable = |what: &str| format!("Declined a request from Codex that git-ex-machina can't read ({what})");
     let thread = p["threadId"].as_str().ok_or_else(|| unreadable("no thread"))?.to_owned();
     let turn = p["turnId"].as_str().map(str::to_owned);
@@ -139,15 +134,13 @@ fn command(p: &Value) -> Request {
 }
 
 /// A file change names only its item, so the files are the ones that item said it changes.
-fn file_change(p: &Value, cwd: &Path, changes: &HashMap<String, Vec<FileEdit>>) -> Request {
-    let files = p["itemId"].as_str().and_then(|item| changes.get(item)).filter(|f| !f.is_empty());
-    let mut detail = match files {
-        Some(files) => {
-            let each: Vec<String> = files.iter().map(|f| format!("{} {}", f.change.word(), f.path)).collect();
-            format!("Change files: {}", each.join(", "))
-        }
-        None => "Change files".to_owned(),
-    };
+fn file_change(p: &Value, cwd: &Path, changes: &HashMap<String, String>) -> Request {
+    let mut detail = p["itemId"]
+        .as_str()
+        .and_then(|item| changes.get(item))
+        .filter(|detail| !detail.is_empty())
+        .cloned()
+        .unwrap_or_else(|| "Change files".to_owned());
     if let Some(root) = p["grantRoot"].as_str() {
         let root = Path::new(root).strip_prefix(cwd).map_or_else(|_| root.to_owned(), |r| r.display().to_string());
         detail = format!("{detail}\nWrite access to {}", if root.is_empty() { "this folder" } else { &root });

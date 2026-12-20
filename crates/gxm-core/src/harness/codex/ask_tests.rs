@@ -93,7 +93,8 @@ fn file_change_approvals_name_the_files_the_change_touches() {
         ask.request,
         Request::Approval {
             kind: ApprovalKind::Edit,
-            detail: "Change files: added .codex-probe-write-action.txt".to_owned(),
+            detail: "Change files: added .codex-probe-write-action.txt\ncodex app-server approval fixture.\n"
+                .to_owned(),
             allow_session: true
         }
     );
