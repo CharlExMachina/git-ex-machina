@@ -160,7 +160,7 @@ impl Forge for GitHub {
         if pr.is_null() {
             return Err(ForgeError::Api(format!("there's no pull request #{number}")));
         }
-        self.full(pr)
+        pull(pr, Ok(self.checks(pr)?))
     }
 
     fn open_pulls(&self) -> Result<Vec<Pull>, ForgeError> {
@@ -185,7 +185,7 @@ impl Forge for GitHub {
             let data = self.run("OpenPulls", &query, &vars)?;
             let page = &data["repository"]["pullRequests"];
             for p in nodes(page) {
-                out.push(self.full(&p)?);
+                out.push(pull(&p, self.checks(&p))?);
             }
             let Some(after) = pages.after(page)? else { return Ok(out) };
             vars["after"] = json!(after);
@@ -255,10 +255,21 @@ impl Forge for GitHub {
         if runs.is_empty() {
             return Err(ForgeError::Api("none of its failed checks can be run again from here".to_owned()));
         }
-        for run in runs {
-            self.repo_rest("POST", &format!("/actions/runs/{run}/rerun-failed-jobs"))?;
+        let mut refused = Vec::new();
+        for run in &runs {
+            if let Err(error) = self.repo_rest("POST", &format!("/actions/runs/{run}/rerun-failed-jobs")) {
+                refused.push(format!("run {run} ({error})"));
+            }
         }
-        Ok(())
+        if refused.is_empty() {
+            return Ok(());
+        }
+        Err(ForgeError::Api(format!(
+            "Queued {} of {} workflow runs. Couldn't re-run {}",
+            runs.len() - refused.len(),
+            runs.len(),
+            refused.join(", ")
+        )))
     }
 
     fn squash_merge(&self, pull: &Pull, headline: &str) -> Result<(), ForgeError> {
@@ -305,17 +316,16 @@ impl Forge for GitHub {
 }
 
 impl GitHub {
-    /// A pull request in full from its answer to [`FULL`], with every check on its newest commit.
-    fn full(&self, v: &Value) -> Result<Pull, ForgeError> {
-        pull(v, self.checks(v)?)
-    }
-
     /// Every check on `pr`'s newest commit. The first page came with it; the rest are asked of
     /// that commit's rollup by its id, so a push between pages can't mix two commits' checks.
     fn checks(&self, pr: &Value) -> Result<Vec<Check>, ForgeError> {
         let rollup = &pr["lastCommit"]["nodes"][0]["commit"]["statusCheckRollup"];
+        if rollup.is_null() {
+            return Ok(Vec::new());
+        }
         let first = &rollup["contexts"];
-        let mut out: Vec<Check> = first["nodes"].as_array().into_iter().flatten().map(check).collect();
+        let nodes = first["nodes"].as_array().ok_or_else(|| bad("page of checks"))?;
+        let mut out: Vec<Check> = nodes.iter().map(check).collect();
         let mut pages = Pages::default();
         let mut after = pages.after(first)?;
         while let Some(cursor) = after {
@@ -329,6 +339,9 @@ impl GitHub {
     }
 
     pub(super) fn merge(&self, pull: &Pull, headline: &str) -> Result<(), ForgeError> {
+        if pull.checks_error.is_some() {
+            return Err(ForgeError::Api("Refresh the checks before merging".to_owned()));
+        }
         self.run(
             "MergePull",
             "mutation MergePull($pullRequestId: ID!, $expectedHeadOid: GitObjectID!, $commitHeadline: String) {
@@ -359,8 +372,10 @@ struct Pages(HashSet<String>);
 impl Pages {
     /// Where the page after `page` starts, or None when `page` is the last.
     fn after(&mut self, page: &Value) -> Result<Option<String>, ForgeError> {
-        if page["pageInfo"]["hasNextPage"] != true {
-            return Ok(None);
+        match page["pageInfo"]["hasNextPage"].as_bool() {
+            Some(false) => return Ok(None),
+            Some(true) => {}
+            None => return Err(bad("page information")),
         }
         let cursor = text(&page["pageInfo"]["endCursor"])?;
         let empty = page["nodes"].as_array().is_none_or(Vec::is_empty);
@@ -434,7 +449,11 @@ fn status(state: &str) -> Option<ReviewStatus> {
     })
 }
 
-fn pull(v: &Value, checks: Vec<Check>) -> Result<Pull, ForgeError> {
+fn pull(v: &Value, checks: Result<Vec<Check>, ForgeError>) -> Result<Pull, ForgeError> {
+    let (checks, checks_error) = match checks {
+        Ok(checks) => (checks, None),
+        Err(error) => (Vec::new(), Some(error.to_string())),
+    };
     let author = user(&v["author"])?;
     let mut reviewers = Vec::new();
     for r in nodes(&v["latestReviews"]) {
@@ -509,6 +528,7 @@ fn pull(v: &Value, checks: Vec<Check>) -> Result<Pull, ForgeError> {
         },
         reviewers,
         checks,
+        checks_error,
         threads,
         conversation,
     })
@@ -571,7 +591,7 @@ mod tests {
         assert_eq!(pages.after(&page(true, Some("b"), 1)), Ok(Some("b".to_owned())));
         assert!(matches!(pages.after(&page(true, Some("a"), 1)), Err(ForgeError::Parse(_))), "back to a page");
         assert_eq!(Pages::default().after(&page(false, None, 1)), Ok(None));
-        assert_eq!(Pages::default().after(&Value::Null), Ok(None), "no rollup: a commit with no checks");
+        assert!(Pages::default().after(&Value::Null).is_err(), "a missing page cannot end a list");
         for broken in [page(true, None, 1), page(true, Some(""), 1), page(true, Some("c"), 0)] {
             assert!(matches!(Pages::default().after(&broken), Err(ForgeError::Parse(_))), "{broken}");
         }

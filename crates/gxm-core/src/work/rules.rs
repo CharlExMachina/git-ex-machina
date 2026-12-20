@@ -177,6 +177,8 @@ pub fn next(pull: &Pull) -> Next {
         Next::Wait("Draft")
     } else if reviewed(ReviewStatus::ChangesRequested) {
         Next::Wait("Changes asked")
+    } else if pull.checks_error.is_some() {
+        Next::Wait("Checks unavailable")
     } else if pull.failing().next().is_some() {
         Next::Wait("Checks failing")
     } else if pull.checks.iter().any(|c| c.state == CheckState::Pending) {
@@ -338,6 +340,7 @@ pub fn checks(pull: &Pull) -> Option<Checks<'_>> {
 pub enum Reason {
     Conflicts(Conflict),
     Failing(usize),
+    ChecksUnavailable,
     /// Threads that need the viewer: how many, whose (when one person's), and since when.
     Unanswered {
         count: usize,
@@ -362,7 +365,7 @@ pub enum Reason {
 impl Reason {
     pub fn tone(&self) -> Tone {
         match self {
-            Reason::Conflicts(_) | Reason::Failing(_) => Tone::Bad,
+            Reason::Conflicts(_) | Reason::Failing(_) | Reason::ChecksUnavailable => Tone::Bad,
             Reason::Unanswered { .. } | Reason::ChangesAsked(_) | Reason::Asked(_) | Reason::NoReviewers => Tone::Warn,
             Reason::Running(_) | Reason::Draft | Reason::WaitingOn { .. } => Tone::Quiet,
             Reason::Ready => Tone::Good,
@@ -374,6 +377,7 @@ impl Reason {
         match self {
             Reason::Conflicts(c) => c.sentence(),
             Reason::Failing(n) => format!("{} failing", plural(*n, "check is", "checks are")),
+            Reason::ChecksUnavailable => "Some checks unavailable. Refresh to try again.".to_owned(),
             Reason::Running(n) => format!("{} still running", plural(*n, "check is", "checks are")),
             Reason::Unanswered { count, from, since } => {
                 let what = match (count, from) {
@@ -410,6 +414,9 @@ pub fn stuck(pull: &Pull, viewer: &str, conflict: Option<&Conflict>) -> Vec<Reas
     if pull.mergeable == Mergeable::Conflicts {
         let base = pull.summary.base_ref.clone();
         out.push(Reason::Conflicts(conflict.cloned().unwrap_or(Conflict { base, files: Vec::new(), since: None })));
+    }
+    if pull.checks_error.is_some() {
+        out.push(Reason::ChecksUnavailable);
     }
     let failing = pull.failing().count();
     if failing > 0 {

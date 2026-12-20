@@ -370,16 +370,35 @@ fn ana_reads_stacked_pull_requests_against_their_own_bases_past_githubs_first_pa
 
     // Re-running #202's failed checks asks each workflow run once, for its own failed jobs, and
     // never the app's check.
-    gh.rerun_failed(&p202).unwrap_or_else(|e| panic!("rerun #202's failed checks: {e}"));
+    // The first run has disappeared on GitHub. The others must still be asked.
+    let mut stale = p202.clone();
+    let mut gone = labelled(&p202, "lint");
+    gone.run = Some("123456".to_owned());
+    stale.checks.insert(0, gone);
+    let err = gh.rerun_failed(&stale).err().unwrap_or_else(|| panic!("a missing run was reported as queued"));
     let runs = [ci, e2e, docs, nightly].map(|(n, _)| format!("runs/{}", hub::run_id(202, n)));
-    assert_eq!(Hub::of(&w).actions_asked("studio", "calc"), [&[format!("jobs/{late_build}")][..], &runs].concat());
+    assert_eq!(
+        Hub::of(&w).actions_asked("studio", "calc"),
+        [&[format!("jobs/{late_build}"), "runs/123456".to_owned()][..], &runs].concat()
+    );
+    let message = err.to_string();
+    assert!(message.contains("123456") && message.contains("4 of 5"), "{message}");
     assert_eq!(Hub::of(&w).reruns("studio", "calc", 202), ["build", "lint", "test", "build", "e2e", "build", "flaky"]);
 
     // A GitHub that answers the next page of checks with the cursor it was asked with: reading
     // stops with an error, rather than going round forever.
     Hub::of(&w).loop_check_pages("studio", "calc", 202);
     assert!(matches!(gh.pull(202), Err(ForgeError::Parse(_))), "a looping cursor ends the read");
-    assert!(Work::read(w.env(), r.path(), Some(&*gh)).is_err(), "and the list's");
+    // Losing part of a PR's checks doesn't hide other PRs or turn a partial page green.
+    let incomplete = read();
+    assert_eq!(incomplete.local.worktrees, work.local.worktrees);
+    assert_eq!(incomplete.pull(201), work.pull(201));
+    let pr = incomplete.pull(202).unwrap_or_else(|| panic!("still show #202"));
+    assert!(pr.checks.is_empty());
+    assert!(
+        rules::stuck(pr, "ana-ruiz", None).iter().any(|r| r.sentence(w.env().now()).contains("checks unavailable"))
+    );
+    assert!(gh.squash_merge(pr, "incomplete").is_err());
 }
 
 #[test]

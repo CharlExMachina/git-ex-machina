@@ -86,7 +86,10 @@ pub struct Pull {
     pub mergeable: Mergeable,
     /// Who reviewed it, in the order they did, then who's still asked to.
     pub reviewers: Vec<Reviewer>,
+    /// All checks on this head. A failed page leaves this empty and records the error.
     pub checks: Vec<Check>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub checks_error: Option<String>,
     pub threads: Vec<Thread>,
     /// Reviews and comments, oldest first: what the Conversation tab lists and counts.
     pub conversation: Vec<Event>,

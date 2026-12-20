@@ -52,6 +52,7 @@ fn pull(number: u64, author: User, created: Timestamp) -> Pull {
         mergeable: Mergeable::Clean,
         reviewers: Vec::new(),
         checks: Vec::new(),
+        checks_error: None,
         threads: Vec::new(),
         conversation: Vec::new(),
     }
@@ -254,6 +255,11 @@ fn stuck_says_why_worst_first() {
     assert_eq!(stuck(&ready, "ana-ruiz", None), [Reason::Ready]);
     assert_eq!(next(&ready), Next::Merge);
     assert_eq!(review_state(&ready), ("Kenji approved".to_owned(), Tone::Good));
+
+    ready.checks.clear();
+    ready.checks_error = Some("Missing page".to_owned());
+    assert_eq!(next(&ready), Next::Wait("Checks unavailable"));
+    assert_eq!(stuck(&ready, "ana-ruiz", None), [Reason::ChecksUnavailable]);
 
     // Waiting on reviewers, still running, changes asked, a draft.
     let mut waiting = pull(140, ana(), ago(4));
