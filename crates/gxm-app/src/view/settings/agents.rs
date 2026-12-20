@@ -19,12 +19,12 @@ pub fn agents(s: &App, t: &Theme) -> Vec<El> {
     let checking = m.reading.contains(&What::Agents);
     let mut out = vec![parts::note(
         t,
-        "git-ex-machina isn't an agent itself: it drives the coding agent you already use, in a pull request's worktree. It finds each one on your PATH; you sign in from its own CLI.",
+        "Run your installed coding agent in a pull request’s worktree. Sign in through the agent’s own CLI. Your choice applies to every repository.",
     )];
     if a.statuses.iter().all(|h| !h.installed()) {
         out.push(empty(t));
     } else {
-        let preferred = a.preferred();
+        let preferred = a.chosen.or_else(|| a.preferred());
         let rows = a.statuses.iter().map(|h| agent_row(t, h, preferred == Some(h.harness))).collect();
         out.push(parts::group(t, "On this computer", vec![parts::list(t, rows)]));
     }
@@ -94,7 +94,11 @@ fn agent_row(t: &Theme, h: &HarnessStatus, preferred: bool) -> El {
     }
     let mut r = parts::item("agent", id).child(row().size(16.0, 16.0).center().child(status_icon(t, h))).child(words);
     if preferred {
-        r = r.child(ui::signal(&icons::CHECK, t.added, "Preferred"));
+        r = if h.usable() {
+            r.child(ui::signal(&icons::CHECK, t.added, "Preferred"))
+        } else {
+            r.child(text("Preferred · unavailable").font(ty::HINT).color(t.ink_muted))
+        };
     } else if h.usable() {
         let harness = h.harness;
         r = r.child(parts::button(

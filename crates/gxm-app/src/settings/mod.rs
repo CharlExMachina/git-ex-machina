@@ -168,7 +168,7 @@ pub struct Agents {
 }
 
 impl Agents {
-    /// The one a session would use: the chosen one while it's usable, else the first usable.
+    /// A saved choice keeps prompts on the selected account, even when it signs out.
     pub fn preferred(&self) -> Option<Harness> {
         gxm_core::harness::pick(self.chosen, &self.statuses)
     }

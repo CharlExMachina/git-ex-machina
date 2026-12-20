@@ -111,7 +111,7 @@ pub enum Auth {
 impl HarnessStatus {
     /// Installed and signed in: it can run a prompt.
     pub fn usable(&self) -> bool {
-        self.path.is_some() && self.problem.is_none()
+        self.path.is_some() && self.problem.is_none() && matches!(self.auth, Auth::SignedIn(_))
     }
 
     pub fn installed(&self) -> bool {
@@ -161,7 +161,10 @@ pub fn preferred(env: &Env) -> Option<Harness> {
 /// [`preferred`] over statuses already in hand.
 pub fn pick(chosen: Option<Harness>, statuses: &[HarnessStatus]) -> Option<Harness> {
     let usable = |h: Harness| statuses.iter().any(|s| s.harness == h && s.usable());
-    chosen.filter(|h| usable(*h)).or_else(|| statuses.iter().find(|s| s.usable()).map(|s| s.harness))
+    match chosen {
+        Some(h) => usable(h).then_some(h),
+        None => statuses.iter().find(|s| s.usable()).map(|s| s.harness),
+    }
 }
 
 /// What's saved in `agents.json`.

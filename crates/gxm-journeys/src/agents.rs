@@ -80,6 +80,19 @@ pub fn agents_settings() -> Journey {
     .tap(agents_page())
     .wait_for(agent("codex"), "Preferred")
     .mark("codex-preferred")
+    .outside("signs out of the preferred account", |w| agents::codex(w, false))
+    .tap(setting("check-agents"))
+    .wait_for(agent("codex"), "Run `codex login`")
+    .see_in(agent("codex"), "Preferred · unavailable")
+    .see_in(setting("prefer-claude-code"), "Use Claude Code")
+    .world_check("a prompt never silently switches to a different account", |w| {
+        if harness::preferred(w.env()).is_none() { Ok(()) } else { Err("another agent took over".to_owned()) }
+    })
+    .mark("preferred-signed-out")
+    .outside("signs back in to Codex", |w| agents::codex(w, true))
+    .tap(setting("check-agents"))
+    .wait_for(agent("codex"), agents::AGENT_EMAIL)
+    .see_in(agent("codex"), "Preferred")
     // From the terminal, the preferred agent runs a prompt in a folder, streaming to its end.
     .world_check("`gxm agents run` streams Codex's session in atlas-web to its end", |w| {
         let lines = run_lines(w)?;
