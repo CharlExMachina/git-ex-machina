@@ -32,7 +32,7 @@ enum Msg {
     Signal(Signal),
 }
 
-pub fn converse(env: &Env, cwd: &Path, o: Options, chat: bool, out: &mut impl Write) -> Result<(), String> {
+pub fn converse(env: &Env, cwd: &Path, o: Options, chat: bool, out: &mut impl Write) -> Result<(), super::Failed> {
     let (signals, scoped) = Signals::catch(env)?;
     let env = &scoped;
     let agent = super::agent(env, o.agent, o.profile.as_deref())?;

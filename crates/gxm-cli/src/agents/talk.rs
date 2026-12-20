@@ -6,13 +6,14 @@ use std::collections::{BTreeMap, VecDeque};
 use std::path::{Path, PathBuf};
 
 use gxm_core::harness::{
-    Answer, Ask, AskId, Capability, Command, Ending, Event, Harness, Inspection, Profile, Prompt, Usage,
+    Answer, Ask, AskId, Capability, Cause, Command, Ending, Event, Failure, Harness, Inspection, Profile, Prompt, Usage,
 };
 
 mod command;
 mod history;
 use command::{Typed, argument, quote};
 
+use super::Failed;
 use super::ask::{Asking, Taken};
 use super::screen::Screen;
 
@@ -39,7 +40,7 @@ pub enum Out {
     Send(Command),
     Interrupt,
     Stop,
-    Exit(Result<(), String>),
+    Exit(Result<(), Failed>),
 }
 
 /// Where the conversation is, as far as the terminal can tell.
@@ -65,6 +66,8 @@ enum Queued {
 
 pub struct Talk {
     location: String,
+    /// How to sign in to this profile again.
+    login: String,
     agent: Harness,
     /// An ongoing conversation that takes messages, not a one-shot run.
     chat: bool,
@@ -97,6 +100,7 @@ impl Talk {
         Talk {
             agent: profile.harness,
             location: format!("--profile {} --in {}", quote(&profile.name), quote(&dir.to_string_lossy())),
+            login: format!("gxm agents login {} --profile {}", profile.harness.id(), quote(&profile.name)),
             chat,
             interactive,
             phase: if opened { Phase::Sent } else { Phase::Opening },
@@ -320,9 +324,9 @@ impl Talk {
         self.asks.clear();
         self.presses = 0;
         let line = self.ending(Event::TurnEnded(ending.clone()).line());
-        if matches!(ending, Ending::Failed(_)) {
+        if let Ending::Failed(failure) = ending {
             if !self.interactive {
-                return self.over(&line, false);
+                return self.failed(&line, failure);
             }
             if !self.queue.is_empty() {
                 self.queue.clear();
@@ -330,6 +334,9 @@ impl Talk {
             }
         }
         self.say(&line);
+        if let Ending::Failed(failure) = ending {
+            self.advise(failure);
+        }
         if matches!(self.phase, Phase::Sent | Phase::Working | Phase::Idle) {
             self.phase = Phase::Idle;
             self.next();
@@ -342,12 +349,11 @@ impl Talk {
             Ending::Completed if self.chat => self.ending("● session ended".to_owned()),
             _ => self.ending(Event::Ended(ending.clone()).line()),
         };
-        let fine = match ending {
-            Ending::Completed => true,
-            Ending::Stopped => self.chat && asked_to,
-            Ending::Failed(_) => false,
-        };
-        self.over(&line, fine);
+        match ending {
+            Ending::Completed => self.over(&line, true),
+            Ending::Stopped => self.over(&line, self.chat && asked_to),
+            Ending::Failed(failure) => self.failed(&line, failure),
+        }
         if self.chat
             && self.supports(Capability::Resume)
             && let Some(session) = &self.session
@@ -370,10 +376,34 @@ impl Talk {
     }
 
     fn over(&mut self, line: &str, fine: bool) {
+        let result = if fine { Ok(()) } else { Err(format!("{} didn't finish", self.agent.name()).into()) };
+        self.close(line, result);
+    }
+
+    /// The agent failed: a limit and a rejected sign-in each end with a status of their own.
+    fn failed(&mut self, line: &str, failure: &Failure) {
+        let name = self.agent.name();
+        let (message, status) = match failure.cause {
+            Cause::Limit { .. } => (format!("{name} reached a usage limit"), Failed::LIMIT),
+            Cause::SignIn => (format!("{name} needs you to sign in again"), Failed::SIGN_IN),
+            Cause::Other => (format!("{name} didn't finish"), Failed::OTHER),
+        };
+        self.close(line, Err(Failed { message, status }));
+        self.advise(failure);
+    }
+
+    /// What the person can do that the agent can't.
+    fn advise(&mut self, failure: &Failure) {
+        if failure.cause == Cause::SignIn {
+            let login = format!("  sign in again with: {}", self.login);
+            self.say(&login);
+        }
+    }
+
+    fn close(&mut self, line: &str, result: Result<(), Failed>) {
         self.asks.clear();
         self.say(line);
         self.phase = Phase::Over;
-        let result = if fine { Ok(()) } else { Err(format!("{} didn't finish", self.agent.name())) };
         self.acts.push(Out::Exit(result));
     }
 

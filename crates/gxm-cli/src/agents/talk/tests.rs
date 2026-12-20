@@ -1,5 +1,6 @@
 use gxm_core::harness::{
-    ApprovalKind, Choice, Grants, Notice, Question, Request, RuntimeMode, TaskUpdate, Tool, ToolEnd, ToolStatus,
+    ApprovalKind, Cause, Choice, Failure, Grants, Notice, Question, Request, RuntimeMode, TaskUpdate, Tool, ToolEnd,
+    ToolStatus,
 };
 
 use super::*;
@@ -35,6 +36,10 @@ fn approval(detail: &str, allow_session: bool) -> Ask {
         grants: Grants::with_session(allow_session),
     };
     Ask { id: AskId::fresh(), request }
+}
+
+fn exited(message: &str, status: u8) -> Failed {
+    Failed { message: message.to_owned(), status }
 }
 
 fn started() -> Input {
@@ -322,7 +327,7 @@ fn ctrl_c_interrupts_the_turn_then_ends_the_session_then_quits() {
     let (text, acts) = feed(&mut t, vec![Input::Interrupt, ev(Event::Ended(Ending::Stopped))]);
     // The terminal echoed ^C on the line, so what follows starts on the next.
     assert_eq!(text, "\n■ quit without waiting for the agent to stop\n");
-    assert_eq!(acts, [Out::Exit(Err("Codex didn't finish".to_owned()))]);
+    assert_eq!(acts, [Out::Exit(Err(exited("Codex didn't finish", Failed::OTHER)))]);
 }
 
 #[test]
@@ -330,7 +335,7 @@ fn a_run_stops_on_ctrl_c_and_says_it_did_not_finish() {
     let mut t = talk(Harness::ClaudeCode, false, false, true);
     let (text, acts) = feed(&mut t, vec![started(), Input::Interrupt, ev(Event::Ended(Ending::Stopped))]);
     assert_eq!(text, "● started session s-1\n■ stopping… Ctrl-C again quits at once\n■ stopped\n");
-    assert_eq!(acts, [Out::Stop, Out::Exit(Err("Claude Code didn't finish".to_owned()))]);
+    assert_eq!(acts, [Out::Stop, Out::Exit(Err(exited("Claude Code didn't finish", Failed::OTHER)))]);
 }
 
 #[test]
@@ -362,19 +367,22 @@ fn failures_end_the_command_with_their_reason() {
     let mut failed = talk(Harness::Codex, true, false, true);
     let (text, acts) = feed(&mut failed, vec![ev(Event::Ended(Ending::Failed("the agent exited with 1".into())))]);
     assert_eq!(text, "✗ failed: the agent exited with 1\n");
-    assert_eq!(acts, [Out::Exit(Err("Codex didn't finish".to_owned()))]);
+    assert_eq!(acts, [Out::Exit(Err(exited("Codex didn't finish", Failed::OTHER)))]);
 
     let mut gone = talk(Harness::Codex, false, false, true);
     let (text, acts) = feed(&mut gone, vec![Input::Gone, Input::Gone]);
     assert_eq!(text, "✗ Codex stopped without saying why\n");
-    assert_eq!(acts, [Out::Exit(Err("Codex didn't finish".to_owned()))]);
+    assert_eq!(acts, [Out::Exit(Err(exited("Codex didn't finish", Failed::OTHER)))]);
 
     let mut quiet = talk(Harness::Codex, true, false, true);
     let (_, acts) = feed(&mut quiet, vec![started(), ev(Event::TurnEnded(Ending::Completed)), Input::Silence]);
     assert!(acts.is_empty(), "an idle chat may be quiet: {acts:?}");
     let (text, acts) = feed(&mut quiet, vec![typed("next"), Input::Silence]);
     assert_eq!(text, "› next\n✗ no word from Codex in an hour\n");
-    assert_eq!(acts, [Out::Send(Command::Prompt("next".into())), Out::Exit(Err("Codex didn't finish".to_owned()))]);
+    assert_eq!(
+        acts,
+        [Out::Send(Command::Prompt("next".into())), Out::Exit(Err(exited("Codex didn't finish", Failed::OTHER)))]
+    );
 }
 
 #[test]
@@ -472,4 +480,42 @@ fn codex_is_never_sent_a_reason_or_a_stop_it_cannot_take() {
         "  This agent can't hear a reason: type d to deny\na or d ›   Codex can't stop background tasks.\na or d ›   denied\n"
     );
     assert_eq!(acts, [Out::Send(Command::Answer(ask.id, Answer::Deny))]);
+}
+
+#[test]
+fn a_limit_and_a_rejected_sign_in_end_a_script_with_statuses_of_their_own() {
+    let limit =
+        || Failure::new(Cause::Limit { reset: "2030-01-01T00:00:00Z".parse().ok() }, "You've hit your usage limit.");
+    let mut run = talk(Harness::Codex, false, false, true);
+    let (text, acts) = feed(&mut run, vec![started(), ev(Event::Ended(Ending::Failed(limit())))]);
+    assert_eq!(
+        text,
+        "● started session s-1\n✗ limit reached: You've hit your usage limit. · resets 2030-01-01 00:00 UTC\n"
+    );
+    assert_eq!(acts, [Out::Exit(Err(exited("Codex reached a usage limit", Failed::LIMIT)))]);
+
+    let mut script = talk(Harness::ClaudeCode, true, false, true);
+    let signed_out = Failure::new(Cause::SignIn, "Failed to authenticate. API Error: 401");
+    let (text, acts) = feed(
+        &mut script,
+        vec![started(), typed("must not run"), Input::Closed, ev(Event::TurnEnded(Ending::Failed(signed_out)))],
+    );
+    assert_eq!(
+        text,
+        "● started session s-1\n✗ sign-in rejected: Failed to authenticate. API Error: 401\n  sign in again with: gxm agents login claude-code --profile 'Default'\n"
+    );
+    assert_eq!(acts, [Out::Exit(Err(exited("Claude Code needs you to sign in again", Failed::SIGN_IN)))]);
+}
+
+#[test]
+fn a_person_at_the_terminal_reads_the_limit_and_follows_up_once_it_lifts() {
+    let mut t = talk(Harness::Codex, true, true, true);
+    let limit = Failure::new(Cause::Limit { reset: None }, "You've hit your usage limit.");
+    let (text, acts) = feed(&mut t, vec![started(), ev(Event::TurnEnded(Ending::Failed(limit)))]);
+    assert!(text.contains("✗ limit reached: You've hit your usage limit.\n"), "{text}");
+    assert!(acts.is_empty(), "the chat goes on: {acts:?}");
+    let (_, acts) = feed(&mut t, vec![typed("Try again"), ev(Event::TurnEnded(Ending::Completed))]);
+    assert_eq!(acts, [Out::Send(Command::Prompt("Try again".into()))]);
+    let (_, acts) = feed(&mut t, vec![typed("/quit"), ev(Event::Ended(Ending::Completed))]);
+    assert_eq!(acts, [Out::Stop, Out::Exit(Ok(()))]);
 }

@@ -50,27 +50,34 @@ pub fn run(args: &[String]) -> ExitCode {
     let env = Env::from_process();
     let mut out = io::stdout().lock();
     let result = match args.first().map(String::as_str) {
-        Some("repos") => repos(&env, &args[1..], &mut out),
-        Some("log") => log(&env, &args[1..], &mut out),
-        Some("prs") => prs::prs(&env, &args[1..], &mut out),
-        Some("settings") => settings::settings(&env, &args[1..], &mut out),
-        Some("tidy") => settings::tidy(&env, &args[1..], &mut out),
-        Some("tags") => tags::tags(&env, &args[1..], &mut out),
-        Some("tag") => tags::tag(&env, &args[1..], &mut out),
-        Some("add") => add(&env, &args[1..], &mut out),
-        Some("clone") => clone(&env, &args[1..], &mut out),
-        Some("auth") => auth(&env, &args[1..], &mut out),
         Some("agents") => agents::agents(&env, &args[1..], &mut out),
-        Some("help" | "--help" | "-h") | None => out.write_all(USAGE.as_bytes()).map_err(|e| e.to_string()),
-        Some(other) => Err(format!("unknown command {other:?}\n\n{USAGE}")),
+        command => other(&env, command, args, &mut out).map_err(agents::Failed::from),
     };
     match result {
         Ok(()) => ExitCode::SUCCESS,
-        Err(message) => {
+        Err(failed) => {
             // Nothing more to do if even stderr is gone.
-            writeln!(io::stderr().lock(), "gxm: {message}").ok();
-            ExitCode::FAILURE
+            writeln!(io::stderr().lock(), "gxm: {}", failed.message).ok();
+            ExitCode::from(failed.status)
         }
+    }
+}
+
+/// Every command but `agents`, which can end with a status of its own.
+fn other(env: &Env, command: Option<&str>, args: &[String], out: &mut impl Write) -> Result<(), String> {
+    match command {
+        Some("repos") => repos(env, &args[1..], out),
+        Some("log") => log(env, &args[1..], out),
+        Some("prs") => prs::prs(env, &args[1..], out),
+        Some("settings") => settings::settings(env, &args[1..], out),
+        Some("tidy") => settings::tidy(env, &args[1..], out),
+        Some("tags") => tags::tags(env, &args[1..], out),
+        Some("tag") => tags::tag(env, &args[1..], out),
+        Some("add") => add(env, &args[1..], out),
+        Some("clone") => clone(env, &args[1..], out),
+        Some("auth") => auth(env, &args[1..], out),
+        Some("help" | "--help" | "-h") | None => out.write_all(USAGE.as_bytes()).map_err(|e| e.to_string()),
+        Some(other) => Err(format!("unknown command {other:?}\n\n{USAGE}")),
     }
 }
 

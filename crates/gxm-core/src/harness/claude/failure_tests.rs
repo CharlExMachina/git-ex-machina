@@ -25,7 +25,7 @@ fn refused(error: &str, text: &str) -> Value {
     json!({"type":"assistant","message":{"id":"msg_x","model":"<synthetic>","role":"assistant","content":[{"type":"text","text":text}]},"parent_tool_use_id":null,"error":error,"session_id":SESSION})
 }
 
-fn result(status: Value, reason: Value, text: &str) -> Value {
+fn result(status: Option<u64>, reason: &str, text: &str) -> Value {
     json!({"type":"result","subtype":"success","is_error":true,"api_error_status":status,"terminal_reason":reason,"result":text,"session_id":SESSION})
 }
 
@@ -62,7 +62,7 @@ fn a_blocked_account_ends_the_turn_as_a_limit_once_with_when_it_lifts() {
             init(),
             blocked("five_hour", "rejected"),
             refused("rate_limit", LIMITED),
-            result(json!(429), json!("api_error"), LIMITED),
+            result(Some(429), "api_error", LIMITED),
         ],
     );
     assert!(texts(&said).is_empty(), "the refusal is the failure, not the agent's words: {said:?}");
@@ -102,27 +102,25 @@ fn claude_code_names_the_cause_and_its_words_never_do() {
     let limit = Cause::Limit { reset: None };
     let unrated = || refused("rate_limit", LIMITED);
     let signed_out = || refused("authentication_failed", "Please run /login");
-    let null = || json!(null);
-    let api = || json!("api_error");
     let cases: [(&str, Vec<Value>, Cause); 10] = [
-        ("429", vec![result(json!(429), api(), "API Error: 429")], limit),
-        ("a refused request", vec![unrated(), result(null(), api(), LIMITED)], limit),
+        ("429", vec![result(Some(429), "api_error", "API Error: 429")], limit),
+        ("a refused request", vec![unrated(), result(None, "api_error", LIMITED)], limit),
         (
             "a blocked window",
-            vec![blocked("seven_day", "rejected"), result(null(), json!("blocking_limit"), "x")],
+            vec![blocked("seven_day", "rejected"), result(None, "blocking_limit", "x")],
             Cause::Limit { reset: reset() },
         ),
-        ("401", vec![result(json!(401), api(), "Failed to authenticate. API Error: 401")], Cause::SignIn),
-        ("a refused sign-in", vec![signed_out(), result(null(), api(), "Please run /login")], Cause::SignIn),
-        ("403 is no sign-in", vec![signed_out(), result(json!(403), api(), "Forbidden")], Cause::Other),
-        ("prose", vec![result(null(), api(), "Claude AI usage limit reached|1893456000")], Cause::Other),
-        ("another stop", vec![unrated(), result(null(), json!("max_turns"), "Reached max turns")], Cause::Other),
+        ("401", vec![result(Some(401), "api_error", "Failed to authenticate. API Error: 401")], Cause::SignIn),
+        ("a refused sign-in", vec![signed_out(), result(None, "api_error", "Please run /login")], Cause::SignIn),
+        ("403 is no sign-in", vec![signed_out(), result(Some(403), "api_error", "Forbidden")], Cause::Other),
+        ("prose", vec![result(None, "api_error", "Claude AI usage limit reached|1893456000")], Cause::Other),
+        ("another stop", vec![unrated(), result(None, "max_turns", "Reached max turns")], Cause::Other),
         (
             "extra usage",
-            vec![blocked("five_hour", "allowed"), result(null(), api(), "API Error: Connection error.")],
+            vec![blocked("five_hour", "allowed"), result(None, "api_error", "API Error: Connection error.")],
             Cause::Other,
         ),
-        ("overloaded", vec![result(json!(529), api(), "API Error: 529 Overloaded")], Cause::Other),
+        ("overloaded", vec![result(Some(529), "api_error", "API Error: 529 Overloaded")], Cause::Other),
     ];
     for (case, frames, cause) in cases {
         let mut s = Stream::new("Resolve the conflicts");
@@ -140,13 +138,13 @@ fn claude_code_names_the_cause_and_its_words_never_do() {
 #[test]
 fn a_finished_turns_limit_never_reaches_the_follow_up() {
     let mut s = Stream::new("Resolve the conflicts");
-    let first = feed(&mut s, &[init(), blocked("five_hour", "rejected"), result(json!(429), api_error(), LIMITED)]);
+    let first = feed(&mut s, &[init(), blocked("five_hour", "rejected"), result(Some(429), "api_error", LIMITED)]);
     assert!(matches!(ending(&first).cause, Cause::Limit { .. }));
     // Late news about the allowance, between turns, is the finished turn's.
     feed(&mut s, &[blocked("five_hour", "rejected")]);
 
     assert!(matches!(&s.command(Command::Prompt("Try again".into()))[..], [Said::Reply(_), ..]));
-    let next = feed(&mut s, &[init(), result(json!(null), api_error(), "API Error: Connection error. token=abc123")]);
+    let next = feed(&mut s, &[init(), result(None, "api_error", "API Error: Connection error. token=abc123")]);
     let f = ending(&next);
     assert_eq!((f.cause, f.why()), (Cause::Other, "API Error: Connection error. token=[redacted]"));
 
@@ -158,12 +156,8 @@ fn a_finished_turns_limit_never_reaches_the_follow_up() {
             init(),
             refused("rate_limit", LIMITED),
             json!({"type":"assistant","message":{"id":"msg_y","content":[{"type":"text","text":"Back."}]},"session_id":SESSION}),
-            result(json!(null), api_error(), "API Error: 500"),
+            result(None, "api_error", "API Error: 500"),
         ],
     );
     assert_eq!(ending(&recovered).cause, Cause::Other);
-}
-
-fn api_error() -> Value {
-    json!("api_error")
 }
