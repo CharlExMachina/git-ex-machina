@@ -1,0 +1,85 @@
+# Bring your own coding agent
+
+Git Ex Machina uses the Codex or Claude Code executable on your computer. The agent signs you in, sends prompts to its service, runs its own tools and keeps its own conversation history. Your account's usage limits, billing and policies apply. Only work in folders you trust. The agent may load instructions, hooks and tools from that folder.
+
+## Start here
+
+1. Open **Settings → Agents**. Use **Copy install command** if you need an agent. Review the command and run it in a terminal.
+2. Use **Copy sign-in command** or run `gxm agents login codex` or `gxm agents login claude-code`. Complete sign-in with the provider. Codex also offers `--device-auth`. Claude Code offers `--claudeai`, `--console` and `--sso`.
+3. Click **Check again**. Choose **Use Codex** or **Use Claude Code**. A preference applies to every repository. If that account signs out, the next run stops and tells you why.
+4. In a repository, try `gxm agents chat --plan "How would you test this change?"` and review the plan. To start work, send `/plan off` and then a new message.
+
+The desktop download includes the CLI. Use the example for your system in a Bash or Zsh terminal. Adjust the install path if you moved the app.
+
+```sh
+# Linux
+alias gxm='"$HOME/Applications/git-ex-machina-x86_64.AppImage" --cli'
+
+# macOS
+alias gxm='/Applications/git-ex-machina.app/Contents/MacOS/git-ex-machina --cli'
+```
+
+On Linux without FUSE, extract the AppImage once in an empty folder with `~/Applications/git-ex-machina-x86_64.AppImage --appimage-extract`. Use the resulting `squashfs-root/AppRun --cli` by its full path. For interactive chats, avoid the temporary `--appimage-extract-and-run` wrapper. Ctrl-C can end that wrapper before the CLI has finished stopping.
+
+From source, build with `cargo build -p gxm-cli` and run `target/debug/gxm`.
+
+## Accounts, models and effort
+
+Under **Profiles**, choose **Add profile**. Give each account its own config folder. Codex uses `CODEX_HOME`, Claude Code uses `CLAUDE_CONFIG_DIR`. Leave the executable blank for automatic discovery, or choose a trusted executable by absolute path. You can use `~/` for your home folder.
+
+**Save profile** lets you check sign-in and load models before switching. **Use profile** changes the active profile for that agent. Profiles can share a config folder if you just want different model presets. Forgetting a profile leaves the agent's own files and sign-in intact.
+
+```sh
+gxm agents
+gxm agents profiles
+gxm agents models codex --profile Work
+gxm agents run --agent codex --profile Work --in ~/code/site "Summarize the pending diff"
+gxm agents chat --agent claude-code --image ./layout.png "What differs from this layout?"
+```
+
+The first three commands also take `--json`. Use model IDs and effort levels from the selected profile's list with `--model` and `--effort`. Options go before the prompt. Use `--` before a prompt that starts with a dash. Relative folders and images resolve from your terminal's working directory.
+
+## Choose how much the agent can do
+
+The provider enforces the mode. Its organization and project settings can restrict what is available. **Full access can change files outside the project and run commands without asking.** Only enable it for a task and environment you trust.
+
+| `--mode` | Codex | Claude Code |
+| --- | --- | --- |
+| `supervised` (default) | Read-only sandbox, ask about untrusted commands | Normal permission prompts |
+| `auto-accept-edits` | Workspace writes, ask on request | Accept edits |
+| `auto` | Workspace writes, automatic approval review | Native Auto mode |
+| `full-access` | Full filesystem access, MCP requests still possible | Bypass permissions |
+
+Read the entire request, including the folder and any additional access. Answer with the keys shown. Enter alone never grants approval. A session grant lasts beyond this one request. To dismiss a question, use `/cancel`. For scripts, if either input or output is a pipe, Git Ex Machina declines approval prompts and dismisses questions. The agent can still use permissions it already has.
+
+## Continue a conversation
+
+`run` sends one prompt. In `chat`, a message typed while the agent is working waits for its next turn. Use `/steer TEXT` for the current turn. A provider may have to finish a running tool first.
+
+| In chat | What happens |
+| --- | --- |
+| `/attach PATH`, `/detach` | Add an image to the next message or clear pending images. |
+| `/plan on`, `/plan off` | Ask for a plan or return to the selected permissions. |
+| `/mode MODE`, `/model ID` | Change between turns. To enable full access in Claude Code, start a new session with that mode. |
+| `/usage`, `/skills`, `/mcp` | Ask the provider for limits, available skills or MCP server status. |
+| `/compact` | Ask the agent to summarize its context. |
+| `/checkpoints` | List completed turns available to copy. |
+| `/interrupt`, Ctrl-C | Interrupt this turn. A second Ctrl-C closes the session. |
+| `/help`, `/quit` | List commands or finish the chat. |
+
+Use the resume command printed when you exit. To branch without changing the original conversation, use `--fork SESSION`, optionally with `--through CHECKPOINT`. Use the same provider, account and folder. The provider must still have that history. A fork copies conversation context. It leaves files on disk as they are.
+
+## How it connects
+
+Codex speaks the [app-server protocol](https://developers.openai.com/codex/app-server/). The Claude Code driver uses the installed binary's bidirectional stream-json protocol, including live tool decisions. Git Ex Machina ships neither CLI. It stores profile settings in `agents.json` in its app config folder. Provider credentials stay with the provider.
+
+The integration was exercised on Linux with Codex 0.178.0 and Claude Code 2.1.353. Protocols and supported options can change with CLI updates. If startup fails, check the account and executable in Settings, run the provider's own status command and check `gxm agents models NAME` again.
+
+For contributors, [Driver](../crates/gxm-core/src/harness/mod.rs) owns discovery, configuration, the model catalog and launch. [Protocol](../crates/gxm-core/src/harness/session.rs) translates native messages. [Capabilities](../crates/gxm-core/src/harness/capabilities.rs) gate operations before dispatch. A future ACP driver can bind a config folder through a launch argument, implement the protocol and advertise only the operations it supports. Antigravity is not included.
+
+`cargo xtask verify` runs the offline fixture tests. The optional live checks below each send **three metered prompts** to a signed-in agent in a disposable Git repository. They check a follow-up, resume and a clean working tree.
+
+```sh
+cargo run -p gxm-core --example agent_check -- --live codex
+cargo run -p gxm-core --example agent_check -- --live claude-code
+```

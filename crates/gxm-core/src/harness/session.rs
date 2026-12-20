@@ -1,219 +1,460 @@
-//! A session with a harness, as a machine: [`State`], and one [`step`] that turns what happened
-//! (a line the harness printed, a stop, the process ending) into [`Effect`]s, which the runner
-//! (`run.rs`) carries out: lines written to the harness, events handed to whoever listens, the
-//! process killed.
-//!
-//! What each harness says is its own [`Protocol`]'s business: Claude Code prints stream-json,
-//! Codex speaks JSON-RPC. The machine only knows the phases they share.
+//! Each session owns its protocol, its native thread and the outstanding requests on that thread.
 
-use super::event::{Ending, Event};
+use std::collections::BTreeMap;
 
-/// Where a session is.
+use super::{Ask, AskId, Command, Ending, Event};
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum State {
-    /// The harness is starting up: handshake, then the prompt.
     Starting,
-    /// The agent is at work on the prompt.
     Working,
-    /// Asked to stop: waiting for the process to end.
-    Stopping,
-    /// Over, and how.
+    Waiting,
+    Idle,
+    Stopping { close: bool, sent: bool },
     Ended(Ending),
 }
 
-/// What happens to a session.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Input {
-    /// The process is up: say hello and give it the prompt.
     Spawned,
-    /// A line the harness printed on stdout.
     Line(String),
-    /// The person stops the agent.
+    Command(Command),
+    Interrupt,
     Stop,
-    /// The process ended, with its exit code (None for a signal) and the tail of its stderr.
+    Close,
+    Deadline,
+    Failed(String),
     Exited { code: Option<i32>, stderr: String },
 }
 
-/// What the runner does for the machine.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Effect {
-    /// Writes this line (a newline follows) to the harness's stdin.
     Write(String),
-    /// Hands this event to whoever is listening.
     Emit(Event),
-    /// Kills the process.
-    Kill,
+    /// The runner reaps the process group before publishing the final event.
+    Finish(Ending),
 }
 
-/// What a protocol makes of the harness's output.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Said {
-    /// A line to send back (a handshake step, the prompt, an answer to a request).
     Reply(String),
     Event(Event),
-    /// The turn is over: the agent finished, or failed.
+    /// The provider has registered this turn and can now receive an interrupt.
+    TurnStarted,
+    AwaitTurn,
     TurnEnded(Ending),
 }
 
-/// One harness's wire format: what to say first, and what its lines mean.
 pub trait Protocol: Send {
-    /// What to write once the process is up.
     fn open(&mut self) -> Vec<Said>;
-    /// What a line from its stdout means. A line it can't read is ignored, not an error:
-    /// harnesses add message types faster than clients learn them.
+    fn checkpoint(&self) -> Option<&str> {
+        None
+    }
     fn line(&mut self, line: &str) -> Vec<Said>;
-    /// What to write to stop the turn politely before the process is killed.
+    fn command(&mut self, _command: Command) -> Vec<Said> {
+        vec![Said::Event(Event::Warning("The requested action is unavailable in this session.".to_owned()))]
+    }
     fn interrupt(&mut self) -> Vec<Said> {
         Vec::new()
     }
 }
 
-/// A session's machine: its state, and the protocol that reads its harness.
 pub struct Machine {
     pub state: State,
     protocol: Box<dyn Protocol>,
-}
-
-impl std::fmt::Debug for Machine {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct("Machine").field("state", &self.state).finish_non_exhaustive()
-    }
+    ongoing: bool,
+    started: bool,
+    pending: BTreeMap<AskId, Ask>,
+    steers: Vec<String>,
 }
 
 impl Machine {
-    pub fn new(protocol: Box<dyn Protocol>) -> Machine {
-        Machine { state: State::Starting, protocol }
+    pub fn new(protocol: Box<dyn Protocol>, ongoing: bool) -> Machine {
+        Machine {
+            state: State::Starting,
+            protocol,
+            ongoing,
+            started: false,
+            pending: BTreeMap::new(),
+            steers: Vec::new(),
+        }
+    }
+
+    fn resolve(&mut self, id: AskId, out: &mut Vec<Effect>) {
+        if self.pending.remove(&id).is_some() {
+            out.push(Effect::Emit(Event::Resolved(id)));
+        }
+    }
+
+    fn resolve_all(&mut self, out: &mut Vec<Effect>) {
+        out.extend(std::mem::take(&mut self.pending).into_keys().map(|id| Effect::Emit(Event::Resolved(id))));
+    }
+
+    fn end(&mut self, ending: Ending, out: &mut Vec<Effect>) {
+        self.resolve_all(out);
+        let ending = if matches!(self.state, State::Stopping { .. }) { Ending::Stopped } else { ending };
+        self.state = State::Ended(ending.clone());
+        out.push(Effect::Finish(ending));
+    }
+
+    fn interrupt(&mut self, out: &mut Vec<Effect>) {
+        self.resolve_all(out);
+        for said in self.protocol.interrupt() {
+            if let Said::Reply(line) = said {
+                out.push(Effect::Write(line));
+            }
+        }
+    }
+
+    fn stop(&mut self, close: bool, out: &mut Vec<Effect>) {
+        self.steers.clear();
+        match &mut self.state {
+            State::Stopping { close: closing, .. } => *closing |= close,
+            State::Waiting => self.end(Ending::Stopped, out),
+            State::Idle if close => self.end(Ending::Completed, out),
+            State::Idle | State::Ended(_) => {}
+            State::Starting | State::Working => {
+                let sent = self.state == State::Working;
+                self.state = State::Stopping { close, sent };
+                if sent {
+                    self.interrupt(out);
+                }
+            }
+        }
+    }
+
+    fn command(&mut self, command: Command, out: &mut Vec<Effect>) {
+        if matches!(self.state, State::Stopping { .. }) {
+            return;
+        }
+        match &command {
+            Command::Answer(id, answer) => {
+                let Some(ask) = self.pending.get(id) else { return };
+                if !ask.accepts(answer) {
+                    out.push(warning("That answer was not offered for this request."));
+                    return;
+                }
+                let id = *id;
+                let said = self.protocol.command(command);
+                let answered = said.iter().any(|s| matches!(s, Said::Reply(_)));
+                if answered {
+                    self.resolve(id, out);
+                }
+                self.settle(said, out);
+                if !answered && let Some(ask) = self.pending.get(&id) {
+                    out.push(Effect::Emit(Event::Ask(ask.clone())));
+                }
+                return;
+            }
+            Command::Prompt(super::Prompt { text, .. }) | Command::Steer(text) if text.trim().is_empty() => {
+                out.push(warning("Enter a message first."));
+                return;
+            }
+            Command::Prompt(_) | Command::Compact if self.state != State::Idle => {
+                out.push(Effect::Emit(Event::PromptRejected("Wait for the current operation to finish.".into())));
+                return;
+            }
+            Command::Steer(text) if self.state == State::Starting => {
+                self.steers.push(text.clone());
+                return;
+            }
+            Command::Steer(_) if self.state != State::Working => {
+                out.push(warning("The turn is no longer running. Your message was not sent."));
+                return;
+            }
+            Command::Inspect(_) if self.state != State::Idle => {
+                out.push(Effect::Emit(Event::ReportFailed("Wait for this turn to finish first.".into())));
+                return;
+            }
+            Command::SetMode(_) | Command::SetModel(_) | Command::SetPlanning(_) if self.state != State::Idle => {
+                out.push(Effect::Emit(Event::SettingRejected(
+                    "Wait for this turn to finish before changing settings.".into(),
+                )));
+                return;
+            }
+            _ => {}
+        }
+        let begins_turn = matches!(command, Command::Prompt(_) | Command::Compact);
+        let inspecting = matches!(command, Command::Inspect(_));
+        let waiting =
+            inspecting || matches!(command, Command::SetMode(_) | Command::SetModel(_) | Command::SetPlanning(_));
+        let said = self.protocol.command(command);
+        if waiting {
+            if let [Said::Event(Event::Warning(why))] = &said[..] {
+                let rejected = if inspecting { Event::ReportFailed } else { Event::SettingRejected };
+                out.push(Effect::Emit(rejected(why.clone())));
+                return;
+            }
+            self.state = State::Waiting;
+        }
+        if begins_turn {
+            if let [Said::Event(Event::Warning(why))] = &said[..] {
+                out.push(Effect::Emit(Event::PromptRejected(why.clone())));
+                return;
+            }
+            self.state = State::Starting;
+        }
+        self.settle(said, out);
+    }
+
+    fn settle(&mut self, said: Vec<Said>, out: &mut Vec<Effect>) {
+        for response in said {
+            match response {
+                Said::TurnStarted => match &mut self.state {
+                    State::Stopping { sent, .. } if !*sent => {
+                        *sent = true;
+                        self.interrupt(out);
+                    }
+                    State::Waiting => {
+                        self.end(Ending::Failed("The provider started a turn during a control request.".into()), out);
+                        break;
+                    }
+                    State::Starting | State::Idle => {
+                        self.state = State::Working;
+                        for text in std::mem::take(&mut self.steers) {
+                            self.command(Command::Steer(text), out);
+                        }
+                    }
+                    _ => {}
+                },
+                Said::TurnEnded(ending) => {
+                    if !self.steers.is_empty() {
+                        self.steers.clear();
+                        out.push(warning("The turn ended before the new instruction could be sent."));
+                    }
+                    self.resolve_all(out);
+                    let interrupted = matches!(self.state, State::Stopping { .. });
+                    if !interrupted
+                        && ending == Ending::Completed
+                        && self.state != State::Idle
+                        && let Some(cursor) = self.protocol.checkpoint()
+                    {
+                        out.push(Effect::Emit(Event::Checkpoint(cursor.to_owned())));
+                    }
+                    if !self.ongoing || !self.started || matches!(self.state, State::Stopping { close: true, .. }) {
+                        self.end(ending, out);
+                    } else if self.state != State::Idle {
+                        self.state = State::Idle;
+                        out.push(Effect::Emit(Event::TurnEnded(if interrupted { Ending::Stopped } else { ending })));
+                    }
+                    break;
+                }
+                // A late handshake must not send the first prompt after Stop.
+                _ if matches!(self.state, State::Stopping { .. }) => {}
+                Said::AwaitTurn => {
+                    self.resolve_all(out);
+                    self.state = State::Starting;
+                }
+                Said::Reply(line) => out.push(Effect::Write(line)),
+                Said::Event(Event::Resolved(id)) => self.resolve(id, out),
+                Said::Event(e) => {
+                    match &e {
+                        Event::Started { .. } => self.started = true,
+                        Event::ModeChanged(_)
+                        | Event::PlanningChanged(_)
+                        | Event::ModelChanged(_)
+                        | Event::SettingRejected(_)
+                        | Event::Report(_)
+                        | Event::ReportFailed(_)
+                            if self.state == State::Waiting =>
+                        {
+                            self.state = State::Idle;
+                        }
+                        Event::Ask(ask) if self.pending.insert(ask.id, ask.clone()).is_some() => {
+                            self.end(Ending::Failed("Duplicate agent request.".into()), out);
+                            break;
+                        }
+                        _ => {}
+                    }
+                    out.push(Effect::Emit(e));
+                }
+            }
+        }
     }
 }
 
-/// One transition.
 pub fn step(m: &mut Machine, input: Input) -> Vec<Effect> {
+    let mut out = Vec::new();
     if matches!(m.state, State::Ended(_)) {
-        return Vec::new();
+        return out;
     }
     match input {
         Input::Spawned => {
             let said = m.protocol.open();
-            settle(m, said)
+            m.settle(said, &mut out);
         }
         Input::Line(line) => {
             let said = m.protocol.line(&line);
-            settle(m, said)
+            m.settle(said, &mut out);
         }
-        Input::Stop if m.state == State::Stopping => Vec::new(),
-        Input::Stop => {
-            m.state = State::Stopping;
-            let said = m.protocol.interrupt();
-            let mut out: Vec<Effect> = said
-                .into_iter()
-                .filter_map(|s| if let Said::Reply(l) = s { Some(Effect::Write(l)) } else { None })
-                .collect();
-            out.push(Effect::Kill);
-            out
+        Input::Command(command) => m.command(command, &mut out),
+        Input::Interrupt => m.stop(!m.ongoing, &mut out),
+        Input::Stop | Input::Close => m.stop(true, &mut out),
+        Input::Deadline if m.state == State::Waiting => {
+            m.end(Ending::Failed("Timed out waiting for the agent to confirm the request.".into()), &mut out);
         }
+        Input::Deadline => m.end(Ending::Failed("Timed out waiting for the agent to start.".into()), &mut out),
+        Input::Failed(why) => m.end(Ending::Failed(why), &mut out),
         Input::Exited { code, stderr } => {
-            let ending = match (&m.state, code) {
-                (State::Stopping, _) => Ending::Stopped,
-                (_, Some(0)) => Ending::Failed("the agent stopped before finishing its turn".to_owned()),
-                (_, code) => Ending::Failed(exited(code, &stderr)),
+            let ending = if m.state == State::Idle && code == Some(0) {
+                Ending::Completed
+            } else {
+                let why = super::probe::last_words(&stderr).unwrap_or_else(|| match code {
+                    Some(0) => "the agent stopped before finishing its turn".into(),
+                    Some(c) => format!("the agent exited with {c}"),
+                    None => "the agent was killed".into(),
+                });
+                Ending::Failed(why)
             };
-            end(m, ending)
-        }
-    }
-}
-
-/// Carries out what the protocol said: replies go out, events go on, an ended turn ends the
-/// session (one prompt, one turn).
-fn settle(m: &mut Machine, said: Vec<Said>) -> Vec<Effect> {
-    let mut out = Vec::new();
-    for s in said {
-        match s {
-            Said::Reply(line) => out.push(Effect::Write(line)),
-            Said::Event(e) => {
-                if m.state == State::Starting && matches!(e, Event::Started { .. }) {
-                    m.state = State::Working;
-                }
-                out.push(Effect::Emit(e));
-            }
-            Said::TurnEnded(ending) => {
-                // A turn the person stopped is stopped, whatever the harness calls it.
-                let ending = if m.state == State::Stopping { Ending::Stopped } else { ending };
-                out.extend(end(m, ending));
-                // Its process has nothing more to do.
-                out.push(Effect::Kill);
-                break;
-            }
+            m.end(ending, &mut out);
         }
     }
     out
 }
 
-fn end(m: &mut Machine, ending: Ending) -> Vec<Effect> {
-    m.state = State::Ended(ending.clone());
-    vec![Effect::Emit(Event::Ended(ending))]
-}
-
-/// Why a harness that exited on its own failed, in its own words when it left any.
-fn exited(code: Option<i32>, stderr: &str) -> String {
-    let said = stderr.lines().rev().find(|l| !l.trim().is_empty()).map(str::trim);
-    match (code, said) {
-        (_, Some(said)) => said.to_owned(),
-        (Some(c), None) => format!("the agent exited with {c}"),
-        (None, None) => "the agent was killed".to_owned(),
-    }
+fn warning(message: &str) -> Effect {
+    Effect::Emit(Event::Warning(message.into()))
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::harness::event::Event;
+    use crate::harness::{Answer, ApprovalKind, Grants, Request};
 
-    /// A protocol that echoes: each line is assistant text, `done` ends the turn.
     struct Echo;
-
     impl Protocol for Echo {
         fn open(&mut self) -> Vec<Said> {
-            vec![Said::Reply("hello".to_owned()), Said::Event(Event::Started { session: "s1".to_owned() })]
+            vec![Said::Reply("hello".into()), Said::Event(Event::Started { session: "s1".into() })]
         }
         fn line(&mut self, line: &str) -> Vec<Said> {
-            if line == "done" {
-                vec![Said::TurnEnded(Ending::Completed)]
-            } else {
-                vec![Said::Event(Event::Text(line.to_owned()))]
+            match line {
+                "go" => vec![Said::TurnStarted],
+                "done" => vec![Said::TurnEnded(Ending::Completed)],
+                "ask" => vec![Said::Event(Event::Ask(Ask {
+                    id: AskId::fresh(),
+                    request: Request::Approval {
+                        kind: ApprovalKind::Command,
+                        detail: "git status".into(),
+                        grants: Grants::Once,
+                    },
+                }))],
+                _ => vec![Said::Event(Event::Text(line.to_owned()))],
             }
+        }
+        fn command(&mut self, command: Command) -> Vec<Said> {
+            if matches!(command, Command::Answer(_, Answer::Cancel)) {
+                return vec![Said::Event(Event::Warning("Retry".into()))];
+            }
+            vec![Said::Reply(format!("{command:?}"))]
         }
         fn interrupt(&mut self) -> Vec<Said> {
             vec![Said::Reply("interrupt".to_owned())]
         }
     }
 
-    #[test]
-    fn a_session_starts_works_and_ends_once() {
-        let mut m = Machine::new(Box::new(Echo));
-        let opened = step(&mut m, Input::Spawned);
-        assert_eq!(opened[0], Effect::Write("hello".to_owned()));
-        assert_eq!(m.state, State::Working);
-        assert_eq!(step(&mut m, Input::Line("hi".to_owned())), [Effect::Emit(Event::Text("hi".to_owned()))]);
-        let done = step(&mut m, Input::Line("done".to_owned()));
-        assert_eq!(done, [Effect::Emit(Event::Ended(Ending::Completed)), Effect::Kill]);
-        assert!(step(&mut m, Input::Exited { code: None, stderr: String::new() }).is_empty(), "ended once");
+    fn begin(ongoing: bool) -> Machine {
+        let mut m = Machine::new(Box::new(Echo), ongoing);
+        assert_eq!(step(&mut m, Input::Spawned)[0], Effect::Write("hello".into()));
+        m
     }
 
     #[test]
-    fn a_stop_interrupts_then_kills_and_the_end_says_stopped() {
-        let mut m = Machine::new(Box::new(Echo));
-        step(&mut m, Input::Spawned);
-        assert_eq!(step(&mut m, Input::Stop), [Effect::Write("interrupt".to_owned()), Effect::Kill]);
-        assert!(step(&mut m, Input::Stop).is_empty(), "a second stop changes nothing");
-        let ended = step(&mut m, Input::Exited { code: None, stderr: String::new() });
-        assert_eq!(ended, [Effect::Emit(Event::Ended(Ending::Stopped))]);
+    fn changing_settings_does_not_allow_another_prompt_and_has_a_deadline() {
+        let mut m = begin(true);
+        step(&mut m, Input::Line("go".into()));
+        step(&mut m, Input::Line("done".into()));
+        let send = |c| Input::Command(c);
+        step(&mut m, send(Command::SetModel("next".into())));
+        assert!(matches!(
+            &step(&mut m, send(Command::Prompt("Hold".into())))[..],
+            [Effect::Emit(Event::PromptRejected(_))]
+        ));
+        assert!(
+            matches!(&step(&mut m, Input::Deadline)[..], [Effect::Finish(Ending::Failed(why))] if why.contains("confirm"))
+        );
+    }
+
+    #[test]
+    fn one_shot_settles_once() {
+        let mut m = begin(false);
+        step(&mut m, Input::Line("go".into()));
+        assert_eq!(m.state, State::Working);
+        assert_eq!(step(&mut m, Input::Line("hi".into())), [Effect::Emit(Event::Text("hi".into()))]);
+        assert_eq!(step(&mut m, Input::Line("done".into())), [Effect::Finish(Ending::Completed)]);
+        assert!(step(&mut m, Input::Exited { code: None, stderr: String::new() }).is_empty());
+    }
+
+    #[test]
+    fn a_steer_during_the_handshake_waits_for_the_right_turn_and_stop_discards_it() {
+        let mut m = begin(true);
+        let steer = || Input::Command(Command::Steer("focus on tests".into()));
+        let go = || Input::Line("go".into());
+        let done = || Input::Line("done".into());
+        assert!(step(&mut m, steer()).is_empty());
+        assert_eq!(step(&mut m, go()), [Effect::Write(r#"Steer("focus on tests")"#.into())]);
+        assert!(step(&mut m, go()).is_empty());
+        step(&mut m, done());
+        step(&mut m, Input::Command(Command::Prompt("next".into())));
+        step(&mut m, steer());
+        step(&mut m, Input::Interrupt);
+        assert_eq!(step(&mut m, go()), [Effect::Write("interrupt".into())]);
+        step(&mut m, done());
+        step(&mut m, Input::Command(Command::Prompt("after interrupt".into())));
+        assert!(step(&mut m, go()).is_empty());
+    }
+
+    #[test]
+    fn an_idle_session_can_interrupt_a_provider_initiated_turn() {
+        let mut m = begin(true);
+        step(&mut m, Input::Line("go".into()));
+        step(&mut m, Input::Line("done".into()));
+        step(&mut m, Input::Line("go".into()));
+        assert_eq!(step(&mut m, Input::Interrupt), [Effect::Write("interrupt".into())]);
+    }
+
+    #[test]
+    fn stopping_during_startup_interrupts_once_the_turn_exists() {
+        let mut m = begin(true);
+        assert!(step(&mut m, Input::Stop).is_empty());
+        assert_eq!(step(&mut m, Input::Line("go".into())), [Effect::Write("interrupt".into())]);
+        assert!(step(&mut m, Input::Stop).is_empty());
+        assert_eq!(step(&mut m, Input::Deadline), [Effect::Finish(Ending::Stopped)]);
+    }
+
+    #[test]
+    fn the_next_prompt_is_separate_from_a_late_steer_and_stale_decisions() {
+        let mut m = begin(true);
+        step(&mut m, Input::Line("go".into()));
+        let asked = step(&mut m, Input::Line("ask".into()));
+        let [Effect::Emit(Event::Ask(a))] = &asked[..] else { panic!("{asked:?}") };
+        let answer = |a1| Input::Command(Command::Answer(a.id, a1));
+        assert!(matches!(step(&mut m, answer(Answer::AllowSession))[0], Effect::Emit(Event::Warning(_))));
+        assert_eq!(
+            step(&mut m, answer(Answer::Cancel)),
+            [warning("Retry"), Effect::Emit(Event::Ask(a.clone()))],
+            "a rejected answer stays open"
+        );
+        let reply = step(&mut m, answer(Answer::Allow));
+        assert_eq!(reply[0], Effect::Emit(Event::Resolved(a.id)));
+        assert!(matches!(reply[1], Effect::Write(_)));
+        assert!(step(&mut m, answer(Answer::Deny)).is_empty());
+        step(&mut m, Input::Interrupt);
+        assert_eq!(step(&mut m, Input::Line("done".into())), [Effect::Emit(Event::TurnEnded(Ending::Stopped))]);
+        assert_eq!(m.state, State::Idle);
+        let steer = step(&mut m, Input::Command(Command::Steer("too late".into())));
+        assert!(matches!(&steer[..], [Effect::Emit(Event::Warning(_))]));
+        step(&mut m, Input::Command(Command::Prompt("next".into())));
+        assert_eq!(m.state, State::Starting);
+        step(&mut m, Input::Line("go".into()));
+        assert!(step(&mut m, answer(Answer::Allow)).is_empty());
+        assert_eq!(step(&mut m, Input::Line("done".into())), [Effect::Emit(Event::TurnEnded(Ending::Completed))]);
+        assert_eq!(step(&mut m, Input::Close), [Effect::Finish(Ending::Completed)]);
     }
 
     #[test]
     fn a_harness_that_dies_says_why_in_its_own_words() {
-        let mut m = Machine::new(Box::new(Echo));
-        step(&mut m, Input::Spawned);
-        let ended = step(&mut m, Input::Exited { code: Some(1), stderr: "boom\nInvalid API key\n".to_owned() });
-        assert_eq!(ended, [Effect::Emit(Event::Ended(Ending::Failed("Invalid API key".to_owned())))]);
+        let mut m = begin(false);
+        let ended = step(&mut m, Input::Exited { code: Some(1), stderr: "boom\nInvalid API key\n".into() });
+        assert_eq!(ended, [Effect::Finish(Ending::Failed("Invalid API key".into()))]);
     }
 }

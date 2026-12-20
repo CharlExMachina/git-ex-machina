@@ -274,8 +274,356 @@ fn someone_checks_their_agents_and_runs_a_prompt_from_the_terminal() {
     );
     assert!(std::fs::read_to_string(site.join("README.md")).expect("read README").ends_with("Resolved by Codex.\n"));
 
+    // A relative folder is read from where the terminal is, and -- passes words that start with -.
+    let again = gxm(&w, &["agents", "run", "--in", "site", "--mode", "auto", "--", "--resolve", "the conflicts"]);
+    assert_eq!(again, ran);
+
+    // A misplaced or mistyped option runs nothing: no access granted, no word sent, no other agent.
+    let readme = std::fs::read_to_string(site.join("README.md")).expect("read README");
+    let refused: [(&[&str], &str); 9] = [
+        (&["agents", "run", "--in", "site", "Resolve", "it", "--full-access"], "--full-access comes after the prompt"),
+        (&["agents", "run", "--fullaccess", "Resolve"], "unknown option \"--fullaccess\""),
+        (
+            &["agents", "run", "--in", "site", "--model", "--full-access", "Resolve"],
+            "--model takes a model, not \"--full-access\"",
+        ),
+        (&["agents", "run", "--mode", "full-access", "--full-access", "Resolve"], "give only one"),
+        (&["agents", "run", "--in", "site", "  "], "run takes a prompt"),
+        (&["agents", "chat", "--in", "site", "--", " "], "chat takes a prompt"),
+        (&["agents", "run", "--in", "nowhere", "Resolve"], "~/code/nowhere isn't a folder"),
+        (&["agents", "run", "--in", "site", "--image", "shot.png", "Resolve"], "~/code/shot.png isn't a file"),
+        (&["agents", "run", "--in", "site", "--agent", "claude-code", "Resolve"], "Claude Code is not authenticated"),
+    ];
+    for (args, says) in refused {
+        let r = gxm_run(&w, args);
+        let stderr = String::from_utf8_lossy(&r.stderr);
+        assert!(!r.status.success() && stderr.contains(says), "gxm {args:?} should say {says:?}: {stderr}");
+        assert!(r.stdout.is_empty(), "gxm {args:?} printed {:?}", String::from_utf8_lossy(&r.stdout));
+    }
+    // The preferred agent isn't ready: it says so rather than running another.
+    assert_eq!(gxm(&w, &["agents", "prefer", "claude-code"]), "Claude Code is preferred\n");
+    w.install_tool("codex", "#!/bin/sh\necho unrelated > \"$HOME/probed-unrelated-account\"\nexit 1\n");
+    let unready = gxm_run(&w, &["agents", "run", "--in", "site", "Resolve"]);
+    assert!(
+        String::from_utf8_lossy(&unready.stderr)
+            .contains("Claude Code is preferred but isn't ready: Claude Code is not authenticated."),
+        "{unready:?}"
+    );
+    assert_eq!(std::fs::read_to_string(site.join("README.md")).expect("read README"), readme);
+    assert!(!w.env().home.join("probed-unrelated-account").exists());
+    assert!(gxm(&w, &["agents", "run", "--help"]).contains("--mode MODE"));
+
     // Asking for a harness that can't run says why it couldn't start.
     agents::claude(&w, true, Agent::Works);
     assert_eq!(gxm(&w, &["agents", "prefer", "claude-code"]), "Claude Code is preferred\n");
     assert!(gxm(&w, &["agents"]).lines().next().is_some_and(|l| l.starts_with("★ claude-code")));
+}
+
+/// gxm running in the background, its output read as it comes.
+struct Live {
+    child: std::process::Child,
+    lines: std::sync::mpsc::Receiver<String>,
+    seen: Vec<String>,
+}
+
+impl Live {
+    #[expect(clippy::expect_used, reason = "a test helper: a broken binary fails the test loudly")]
+    fn start(w: &World, args: &[&str]) -> Live {
+        use std::io::BufRead as _;
+        use std::process::Stdio;
+        let mut child = Command::new(env!("CARGO_BIN_EXE_gxm"))
+            .args(args)
+            .envs(w.env().child_vars())
+            .current_dir(w.code())
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .expect("gxm starts");
+        let stdout = child.stdout.take().expect("piped stdout");
+        let (tx, lines) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            for line in std::io::BufReader::new(stdout).lines().map_while(Result::ok) {
+                if tx.send(line).is_err() {
+                    return;
+                }
+            }
+        });
+        Live { child, lines, seen: Vec::new() }
+    }
+
+    /// Reads until a line has `text`, failing with everything printed if none does.
+    fn until(&mut self, text: &str) {
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(20);
+        while !self.seen.iter().any(|l| l.contains(text)) {
+            let left = deadline.saturating_duration_since(std::time::Instant::now());
+            match self.lines.recv_timeout(left) {
+                Ok(line) => self.seen.push(line),
+                Err(_) => panic!("gxm never printed {text:?}; it printed:\n{}", self.seen.join("\n")),
+            }
+        }
+    }
+
+    #[expect(clippy::expect_used, reason = "a test helper: a signal that can't be sent fails the test loudly")]
+    fn signal(&self, signal: nix::sys::signal::Signal) {
+        let pid = nix::unistd::Pid::from_raw(i32::try_from(self.child.id()).expect("a pid"));
+        nix::sys::signal::kill(pid, signal).expect("signal gxm");
+    }
+
+    /// Waits for gxm to exit: what it printed, and whether it succeeded.
+    #[expect(clippy::expect_used, reason = "a test helper: a broken binary fails the test loudly")]
+    fn finish(mut self) -> (String, bool, String) {
+        use std::io::Read as _;
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(20);
+        let status = loop {
+            if let Some(status) = self.child.try_wait().expect("wait for gxm") {
+                break status;
+            }
+            if std::time::Instant::now() > deadline {
+                self.child.kill().ok();
+                panic!("gxm didn't exit; it printed:\n{}", self.seen.join("\n"));
+            }
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        };
+        self.seen.extend(self.lines.iter());
+        let mut stderr = String::new();
+        self.child.stderr.take().expect("piped stderr").read_to_string(&mut stderr).expect("read stderr");
+        (self.seen.join("\n"), status.success(), stderr)
+    }
+}
+
+/// Whether the process is gone, allowing a moment for its parent to reap it.
+fn gone(pid: &str) -> bool {
+    let Ok(pid) = pid.trim().parse::<i32>() else { return false };
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+    while std::time::Instant::now() < deadline {
+        if nix::sys::signal::kill(nix::unistd::Pid::from_raw(pid), None).is_err() {
+            return true;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(20));
+    }
+    false
+}
+
+#[test]
+fn someone_talks_with_an_agent_and_stops_it_from_the_terminal() {
+    use gxm_world::fixtures::agents::{self, Agent};
+    use nix::sys::signal::Signal;
+    let w = World::new();
+    agents::codex(&w, true);
+    let site = w.code().join("site");
+    std::fs::create_dir_all(&site).expect("make site");
+    std::fs::write(site.join("README.md"), "# site\n").expect("write README");
+
+    // Piped in, the first line opens the conversation, and the end of input ends it once the turn
+    // is done.
+    let mut chat = Live::start(&w, &["agents", "chat", "--in", "site"]);
+    {
+        use std::io::Write as _;
+        let mut stdin = chat.child.stdin.take().expect("piped stdin");
+        stdin.write_all(b"Resolve the conflicts\n").expect("type the prompt");
+    }
+    let (said, ok, stderr) = chat.finish();
+    assert!(ok, "{said}\n{stderr}");
+    assert_eq!(
+        said,
+        format!(
+            "› Resolve the conflicts\n● started session 01a0d5eb-f0c0-7481-a417-5e8871805cbc\n→ command: git status\n✎ edited README.md\nResolved: README.md says so.\n✓ done\n● session ended\n  continue with: gxm agents chat --agent codex --profile 'Default' --in '{}' --resume 01a0d5eb-f0c0-7481-a417-5e8871805cbc",
+            site.display()
+        )
+    );
+
+    // Ctrl-C stops a run: the agent is interrupted, and the run says it didn't finish.
+    agents::claude(&w, true, Agent::Lingers);
+    let mut run = Live::start(&w, &["agents", "run", "--agent", "claude-code", "--in", "site", "Resolve"]);
+    run.until("Looking at the conflicts…");
+    run.signal(Signal::SIGINT);
+    let (said, ok, stderr) = run.finish();
+    assert!(!ok, "{said}");
+    assert!(said.ends_with("Looking at the conflicts…\n■ stopping… Ctrl-C again quits at once\n■ stopped"), "{said}");
+    assert_eq!(stderr, "gxm: Claude Code didn't finish\n");
+
+    // An agent that ignores the interrupt, with a tool still running, is ended all the same: once
+    // its moment to stop has passed, or at once on a second Ctrl-C.
+    w.install_tool(
+        "claude",
+        r#"#!/bin/sh
+case "$1" in
+  --version) echo "2.1.111 (Claude Code)"; exit 0 ;;
+  auth) echo '{"loggedIn":true,"authMethod":"claude.ai","email":"ana@example.com"}'; exit 0 ;;
+esac
+echo $$ > "$HOME/agent.pid"
+[ -r /proc/$$/status ] && while read -r k v; do [ "$k" = SigBlk: ] && echo "$v" > "$HOME/agent.sigblk"; done < /proc/$$/status
+while IFS= read -r line; do
+  case "$line" in
+    *'"subtype":"initialize"'*) echo '{"type":"control_response","response":{"subtype":"success","request_id":"gxm-initialize","response":{}}}' ;;
+    *'"type":"user"'*)
+      ( while :; do :; done ) &
+      echo $! > "$HOME/tool.pid"
+      printf '%s\n' '{"type":"system","subtype":"init","session_id":"stubborn-1"}'
+      printf '%s\n' '{"type":"assistant","message":{"content":[{"type":"text","text":"Working on it…"}]}}' ;;
+  esac
+done
+"#,
+    );
+    let pids = || {
+        let read = |name: &str| std::fs::read_to_string(w.env().home.join(name)).expect("the agent wrote its pid");
+        (read("agent.pid"), read("tool.pid"))
+    };
+    let mut stubborn = Live::start(&w, &["agents", "chat", "--in", "site", "Build it"]);
+    stubborn.until("Working on it…");
+    let (agent, tool) = pids();
+    if cfg!(target_os = "linux") {
+        let blocked = std::fs::read_to_string(w.env().home.join("agent.sigblk")).expect("the agent wrote its mask");
+        assert_eq!(blocked.trim(), "0000000000000000", "the agent started with signals blocked");
+    }
+    stubborn.signal(Signal::SIGTERM);
+    let (said, ok, stderr) = stubborn.finish();
+    assert!(ok, "{said}\n{stderr}");
+    assert!(
+        said.ends_with(
+            &format!("Working on it…\n■ stopped\n  continue with: gxm agents chat --agent claude-code --profile 'Default' --in '{}' --resume stubborn-1",site.display())
+        ),
+        "{said}"
+    );
+    assert!(gone(&agent) && gone(&tool), "the agent and its tool were left running");
+
+    let mut hurried = Live::start(&w, &["agents", "run", "--in", "site", "Build it"]);
+    hurried.until("Working on it…");
+    let (agent, tool) = pids();
+    hurried.signal(Signal::SIGINT);
+    hurried.until("■ stopping…");
+    hurried.signal(Signal::SIGINT);
+    let (said, ok, _) = hurried.finish();
+    assert!(!ok && said.ends_with("■ quit without waiting for the agent to stop"), "{said}");
+    assert!(gone(&agent) && gone(&tool), "the agent and its tool were left running");
+}
+
+#[test]
+fn a_named_agent_profile_is_the_same_for_login_models_and_a_run() {
+    use gxm_core::harness::{self, Harness, Profile};
+    let w = World::new();
+    let mut work = Profile::default_for(Harness::ClaudeCode);
+    work.name = "Work account".into();
+    work.config_dir = Some("~/Office".into());
+    work.binary = Some(w.install_tool("work-agent", r#"#!/bin/sh
+[ "$CLAUDE_CONFIG_DIR" = "$HOME/Office" ] || exit 44
+case "$1 $2" in
+  "auth login") echo "$@" > "$HOME/login-args"; exit ;;
+  "auth status") echo '{"loggedIn":true,"email":"work@example.test"}'; exit ;;
+  "--version ") echo '2.1.353'; exit ;;
+esac
+while IFS= read -r line; do
+ case "$line" in
+  *'"subtype":"initialize"'*) printf '%s\n' '{"type":"control_response","response":{"subtype":"success","request_id":"gxm-initialize","response":{"models":[{"value":"sonnet","displayName":"Sonnet\u202e (\u009b)","supportedEffortLevels":["medium","high"],"supportsAutoMode":true}]}}}' ;;
+  *'"type":"user"'*)
+    echo prompt > "$HOME/sent"
+    echo '{"type":"system","subtype":"init","session_id":"work-session"}'
+    echo '{"type":"result","subtype":"success","session_id":"work-session","result":"From work"}' ;;
+ esac
+done
+"#));
+    harness::configure(w.env(), work).unwrap();
+    harness::configure(w.env(), Profile::default_for(Harness::ClaudeCode)).unwrap();
+    let login = &["agents", "login", "claude-code", "--profile", "Work account", "--console"];
+    gxm(&w, login);
+    assert_eq!(std::fs::read_to_string(w.env().home.join("login-args")).unwrap(), "auth login --console\n");
+    assert!(!gxm_run(&w, &["agents", "login", "claude-code", "--device-auth"]).status.success());
+    let profiles = gxm(&w, &["agents", "profiles"]);
+    assert!(profiles.contains("Work account") && profiles.contains("Default"), "{profiles}");
+    let models = gxm(&w, &["agents", "models", "claude-code", "--profile", "Work account", "--json"]);
+    assert!(!models.contains(['\u{202e}', '\u{9b}']));
+    let json: serde_json::Value = serde_json::from_str(&models).unwrap();
+    assert_eq!(json["models"][0]["name"], "Sonnet\u{202e} (\u{9b})");
+    assert_eq!(json["models"][0]["id"], "sonnet");
+    assert!(
+        json["capabilities"].as_array().is_some_and(
+            |values| values.contains(&serde_json::json!("fork-at")) && values.contains(&serde_json::json!("plan"))
+        ),
+        "{json}"
+    );
+    assert_eq!(json["models"][0]["efforts"], serde_json::json!(["medium", "high"]));
+    assert_eq!(json["modes"][0], "supervised");
+    let prefix = ["agents", "run", "--agent", "claude-code", "--profile", "Work account"];
+    for bad in [["--model", "typo"], ["--effort", "impossible"]] {
+        let args = [prefix.as_slice(), &bad, &["hello"]].concat();
+        let run = gxm_run(&w, &args);
+        assert!(!run.status.success(), "{args:?}");
+        let why = format!("{}{}", String::from_utf8_lossy(&run.stdout), String::from_utf8_lossy(&run.stderr));
+        assert!(why.contains(bad[1]), "{why}");
+    }
+    assert!(!w.env().home.join("sent").exists(), "invalid choices never reach a model");
+    let ok = [prefix.as_slice(), &["--model", "sonnet", "--effort", "high", "hello"]].concat();
+    let msg = gxm(&w, &ok);
+    assert!(msg.contains("From work"), "{msg}");
+    let folder = w.code().join("Jo's files ($here)");
+    std::fs::create_dir_all(&folder).unwrap();
+    let chat = gxm(
+        &w,
+        &[
+            "agents",
+            "chat",
+            "--agent",
+            "claude-code",
+            "--profile",
+            "Work account",
+            "--in",
+            "Jo's files ($here)",
+            "hello",
+        ],
+    );
+    let command = chat.split_once("continue with: ").unwrap().1.trim().strip_prefix("gxm ").unwrap();
+    let resumed = Command::new("sh")
+        .args(["-c", &format!(r#"exec "$1" {command} "next""#), "continue", env!("CARGO_BIN_EXE_gxm")])
+        .envs(w.env().child_vars())
+        .current_dir(&w.env().home)
+        .output()
+        .unwrap();
+    assert!(resumed.status.success(), "{command}: {resumed:?}");
+    let reply = String::from_utf8(resumed.stdout).unwrap();
+    assert!(reply.contains("From work") && reply.contains(command), "{reply}");
+    assert!(command.contains("--profile 'Work account'") && command.contains("files ($here)"), "{command}");
+    assert_eq!(harness::settings(w.env()).unwrap().active(Harness::ClaudeCode).name, "Default");
+    assert!(!gxm_run(&w, &["agents", "--json", "extra"]).status.success());
+    assert!(!gxm_run(&w, &["agents", "run", "--profile", "Work account", "test"]).status.success());
+}
+
+#[test]
+fn cancelling_during_discovery_stops_the_probe_and_never_opens_the_conversation() {
+    use nix::{
+        sys::signal::{self, Signal},
+        unistd::Pid,
+    };
+    use std::time::{Duration, Instant};
+    let w = World::new();
+    w.install_tool(
+        "claude",
+        r#"#!/bin/sh
+if test "$1" = "--version"; then
+  echo $$ > "$HOME/checking"
+  exec /bin/sleep 8
+fi
+echo ran > "$HOME/launched"
+"#,
+    );
+    let command = Live::start(&w, &["agents", "run", "--agent", "claude-code", "hello"]);
+    let deadline = Instant::now() + Duration::from_secs(5);
+    let pid = loop {
+        if let Ok(text) = std::fs::read_to_string(w.env().home.join("checking"))
+            && let Ok(pid) = text.trim().parse::<i32>()
+        {
+            break pid;
+        }
+        assert!(Instant::now() < deadline, "the agent never checked its installation");
+        std::thread::sleep(Duration::from_millis(10));
+    };
+    let started = Instant::now();
+    command.signal(Signal::SIGINT);
+    let (_, ok, _) = command.finish();
+    assert!(!ok && started.elapsed() < Duration::from_secs(2));
+    if !gone(&pid.to_string()) {
+        signal::kill(Pid::from_raw(pid), Signal::SIGKILL).ok();
+        panic!("the provider status check outlived gxm");
+    }
+    assert!(!w.env().home.join("launched").exists());
 }

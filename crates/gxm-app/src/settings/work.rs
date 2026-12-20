@@ -11,6 +11,7 @@ use gxm_core::env::Env;
 use gxm_core::forge::admin::{self, Admin, Change, Page, Reading, Write};
 use gxm_core::forge::model::{PullSummary, User};
 use gxm_core::forge::{ForgeError, NotConnected};
+use gxm_core::harness::Profile;
 use gxm_core::remote::{Protocol, Remote};
 use gxm_core::{git, local, tidy};
 use rune::{Latest, Waker};
@@ -111,14 +112,16 @@ impl App {
             return;
         }
         let pulls = self.pull_list();
+        let editing = self.settings.editing();
         let jobs = &mut self.settings_jobs;
         if jobs.read.is_pending() {
             jobs.waiting.extend(whats);
             return;
         }
-        let input = (self.env.clone(), jobs.repo.clone(), jobs.admin.clone(), pulls, whats);
-        jobs.read
-            .request(input, |(env, repo, admin, pulls, whats)| read_all(&env, &repo, admin.as_deref(), &pulls, &whats));
+        let input = (self.env.clone(), jobs.repo.clone(), jobs.admin.clone(), pulls, editing, whats);
+        jobs.read.request(input, |(env, repo, admin, pulls, editing, whats)| {
+            read_all(&env, &repo, admin.as_deref(), &pulls, editing.as_ref(), &whats)
+        });
     }
 
     fn settings_write(&mut self, action: Action) {
@@ -126,7 +129,7 @@ impl App {
         let input = (self.env.clone(), jobs.repo.clone(), jobs.admin.clone(), self.pull_list(), action);
         jobs.write.request(input, |(env, repo, admin, pulls, action)| {
             let wrote = write(&env, &repo, admin.as_deref(), &action)
-                .map(|said| (said, read_all(&env, &repo, admin.as_deref(), &pulls, &action.rereads())));
+                .map(|said| (said, read_all(&env, &repo, admin.as_deref(), &pulls, None, &action.rereads())));
             (action, wrote)
         });
     }
@@ -160,6 +163,12 @@ impl App {
                 return true;
             }
             let said = wrote.as_ref().ok().and_then(|(said, _)| said.clone());
+            // The editor shows what was saved, or the profile that runs once one is forgotten.
+            let reopen = match &action {
+                Action::SaveProfile { profile, .. } => Some((profile.harness, Some(profile.name.clone()))),
+                Action::ForgetProfile(p) => Some((p.harness, None)),
+                _ => None,
+            };
             let reload = matches!(
                 action,
                 Action::DeleteBranches(_) | Action::Remote(_) | Action::Forge(Write::Change(Change::Name(_)))
@@ -167,6 +176,12 @@ impl App {
             self.settings_event(Event::Wrote(action, wrote.map(|(_, answers)| answers)));
             if let (Some(said), super::Status::Saved(_)) = (said, &self.settings.status) {
                 self.settings.status = super::Status::Saved(said);
+            }
+            if let (Some((h, name)), super::Status::Saved(_), Some(a)) =
+                (reopen, &self.settings.status, self.settings.agents())
+            {
+                let p = name.and_then(|n| a.settings.profile(h, &n)).unwrap_or_else(|| a.settings.active(h));
+                self.settings.profile = super::ProfileDraft::edit(&self.env, &p);
             }
             self.fill_drafts();
             if reload {
@@ -255,8 +270,16 @@ impl App {
 }
 
 /// Reads `whats` in order. The default branch tidying up measures against comes from the
-/// provider when it was read first, else from git.
-fn read_all(env: &Env, repo: &Path, admin: Option<&dyn Admin>, pulls: &[PullSummary], whats: &[What]) -> Answers {
+/// provider when it was read first, else from git. Models are the `editing` profile's, else
+/// those of the profile that runs.
+fn read_all(
+    env: &Env,
+    repo: &Path,
+    admin: Option<&dyn Admin>,
+    pulls: &[PullSummary],
+    editing: Option<&Profile>,
+    whats: &[What],
+) -> Answers {
     let mut default: Option<String> = None;
     let mut out = Vec::new();
     for what in whats {
@@ -272,10 +295,13 @@ fn read_all(env: &Env, repo: &Path, admin: Option<&dyn Admin>, pulls: &[PullSumm
                 let default = default.clone().unwrap_or_else(|| tidy::default_branch(env, repo));
                 tidy::survey(env, repo, &default, pulls).map(Found::Branches).map_err(|e| e.to_string())
             }
-            What::Agents => Ok(Found::Agents(super::Agents {
-                statuses: gxm_core::harness::available(env),
-                chosen: gxm_core::harness::choice(env),
-            })),
+            What::Agents => {
+                gxm_core::harness::settings(env).map(|settings| Found::Agents(super::Agents::read(env, settings)))
+            }
+            What::Models(h) => gxm_core::harness::settings(env).map(|s| {
+                let p = editing.filter(|p| p.harness == h).cloned().unwrap_or_else(|| s.active(h));
+                Found::Models(super::Account::of(&p), p.catalog(env))
+            }),
             What::RemoteBranches => {
                 git::run(env, repo, &["for-each-ref", "--format=%(refname:lstrip=3)", "refs/remotes/origin"])
                     .map(|out| Found::RemoteBranches(out.lines().filter(|b| *b != "HEAD").map(str::to_owned).collect()))
@@ -329,6 +355,15 @@ fn write(env: &Env, repo: &Path, admin: Option<&dyn Admin>, action: &Action) -> 
         Action::Untrack(p) => local::untrack(repo, p).map(|()| None).map_err(|e| e.to_string()),
         Action::DeleteBranches(bs) => {
             tidy::delete(env, repo, bs).map(|d| Some(d.sentence())).map_err(|e| e.to_string())
+        }
+        Action::SaveProfile { profile: p, was, activate } => {
+            p.clone().save(env, was.as_deref(), *activate)?;
+            Ok(activate.then(|| format!("{} runs {}", p.harness.name(), p.name.trim())))
+        }
+        Action::ForgetProfile(p) => {
+            p.forget(env)?;
+            let kept = p.config_dir.as_ref().map_or_else(String::new, |d| format!(" · {} stays", env.tilde(d)));
+            Ok(Some(format!("Forgot {}{kept}", p.name)))
         }
         Action::PreferAgent(h) => gxm_core::harness::prefer(env, *h).map(|()| None),
     }

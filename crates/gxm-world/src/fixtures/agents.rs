@@ -37,6 +37,13 @@ pub fn claude(w: &World, signed_in: bool, agent: Agent) {
     } else {
         r#"{"tokenSource":"none","apiKeySource":"none","apiProvider":"firstParty"}"#.to_owned()
     };
+    let login = if signed_in {
+        format!(r#"{{"loggedIn":true,"authMethod":"claude.ai","email":"{AGENT_EMAIL}"}}"#)
+    } else {
+        r#"{"loggedIn":false,"authMethod":"none"}"#.to_owned()
+    };
+    let exit = if signed_in { 0 } else { 1 };
+    let models = r#"[{"value":"default","displayName":"Default","supportsAutoMode":true},{"value":"sonnet","displayName":"Sonnet","supportedEffortLevels":["low","medium","high"]}]"#;
     let session = "7d295979-f2e5-43cb-a9ee-b05f140f3ed8";
     let init = format!(
         r#"{{"type":"system","subtype":"init","apiKeySource":"none","claude_code_version":"{CLAUDE_VERSION}","cwd":"'"$PWD"'","tools":["Read","Edit","Bash"],"model":"claude-sonnet-4-6","permissionMode":"default","session_id":"{session}"}}"#
@@ -84,6 +91,7 @@ pub fn claude(w: &World, signed_in: bool, agent: Agent) {
 # Claude Code {CLAUDE_VERSION}, as the world installs it.
 case "$1" in
   --version) echo "{CLAUDE_VERSION} (Claude Code)"; exit 0 ;;
+  auth) [ "$2" = status ] || exit 2; echo '{login}'; exit {exit} ;;
   -p) ;;
   *) echo "claude: this world's claude only speaks stream-json" >&2; exit 2 ;;
 esac
@@ -91,7 +99,7 @@ while IFS= read -r line; do
   case "$line" in
     *'"subtype":"initialize"'*)
       id=${{line#*\"request_id\":\"}}; id=${{id%%\"*}}
-      printf '%s%s%s\n' '{{"type":"control_response","response":{{"subtype":"success","request_id":"' "$id" '","response":{{"commands":[],"account":{account}}}}}}}' ;;
+      printf '%s%s%s\n' '{{"type":"control_response","response":{{"subtype":"success","request_id":"' "$id" '","response":{{"models":{models},"commands":[],"account":{account}}}}}}}' ;;
     *'"subtype":"interrupt"'*)
       printf '%s\n' {aborted}
       exit 0 ;;
@@ -155,6 +163,12 @@ while IFS= read -r line; do
     *'"method":"account/read"'*)
 {account_reply}
       ;;
+    *'"method":"configRequirements/read"'*)
+{requirements}
+      ;;
+    *'"method":"model/list"'*)
+{models}
+      ;;
     *'"method":"thread/start"'*)
 {thread_reply}
       ;;
@@ -168,6 +182,10 @@ done
         init = reply(&format!(
             r#"{{"userAgent":"codex_cli_rs/{CODEX_VERSION} (Ubuntu 24.4.0; x86_64)","codexHome":"'"$HOME"'/.codex","platformFamily":"unix","platformOs":"linux"}}"#
         )),
+        requirements = reply(r#"{"requirements":null}"#),
+        models = reply(
+            r#"{"data":[{"model":"gpt-6","isDefault":true,"displayName":"GPT-6","supportedReasoningEfforts":[{"reasoningEffort":"high"}]}],"nextCursor":null}"#
+        ),
         account_reply = reply(&format!("{{{account}}}")),
         thread_reply = reply(&format!(
             r#"{{"thread":{{"id":"{thread}","cwd":"'"$PWD"'","cliVersion":"{CODEX_VERSION}","turns":[]}},"approvalPolicy":"untrusted"}}"#
