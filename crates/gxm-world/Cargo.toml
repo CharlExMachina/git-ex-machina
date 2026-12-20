@@ -12,7 +12,7 @@ jiff.workspace = true
 serde_json.workspace = true
 sha2.workspace = true
 tempfile.workspace = true
-crypto_box.workspace = true
+dryoc.workspace = true
 base64.workspace = true
 
 [lints]

@@ -126,8 +126,11 @@ pub fn run(j: &Journey, world: &World) -> Result<Recording, Failure> {
             why,
             screen: d.screen(),
         };
-        // Whatever the last step asked to read lands before this one acts or looks.
-        d.settle().map_err(|why| fail(why, &d))?;
+        // A wait observes each frame. Settling first can run past a transient notification
+        // while an unrelated background read is still in flight.
+        if !matches!(step, Step::WaitFor { .. } | Step::Quits) {
+            d.settle().map_err(|why| fail(why, &d))?;
+        }
         let t = d.now;
         match step {
             Step::Tap(key) => {
@@ -314,6 +317,11 @@ pub fn run(j: &Journey, world: &World) -> Result<Recording, Failure> {
                 d.clipboard.set_text("");
             }
             Step::Quits => {
+                let started = std::time::Instant::now();
+                while d.rt.shell_request.is_none() && started.elapsed() < crate::WAIT_LIMIT {
+                    d.advance_to(d.now + DT);
+                    std::thread::sleep(POLL);
+                }
                 if d.rt.shell_request != Some(rune::Shell::Quit) {
                     return Err(fail(format!("the app asked the window for {:?}", d.rt.shell_request), &d));
                 }
