@@ -499,6 +499,12 @@ done
         serde_json::from_str(&gxm(&w, &["agents", "models", "claude-code", "--profile", "Work account", "--json"]))
             .unwrap();
     assert_eq!(json["models"][0]["id"], "sonnet");
+    assert!(
+        json["capabilities"].as_array().is_some_and(
+            |values| values.contains(&serde_json::json!("fork-at")) && values.contains(&serde_json::json!("plan"))
+        ),
+        "{json}"
+    );
     assert_eq!(json["models"][0]["efforts"], serde_json::json!(["medium", "high"]));
     assert_eq!(json["modes"][0], "supervised");
     let prefix = ["agents", "run", "--agent", "claude-code", "--profile", "Work account"];

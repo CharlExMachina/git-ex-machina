@@ -75,7 +75,7 @@ pub fn run(env: &Env, args: &[String], out: &mut impl Write) -> Result<(), Strin
     if json {
         let models =
             catalog.models.iter().map(|m| json!({"id":m.id,"name":m.name,"efforts":m.efforts})).collect::<Vec<_>>();
-        return line(out, &json!({"agent":h.id(),"profile":p.name,"models":models,"modes":catalog.modes}).to_string());
+        return line(out, &json!({"agent":h.id(),"profile":p.name,"models":models,"modes":catalog.modes,"capabilities":h.driver().capabilities()}).to_string());
     }
     line(out, &format!("{} · {}", h.name(), p.name))?;
     let modes = catalog.modes.iter().map(|m| m.id()).collect::<Vec<_>>().join(", ");

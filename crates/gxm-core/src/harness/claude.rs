@@ -36,6 +36,10 @@ impl Driver for ClaudeCode {
         Harness::ClaudeCode
     }
 
+    fn capabilities(&self) -> super::Capabilities {
+        super::Capabilities::NATIVE
+    }
+
     fn name(&self) -> &'static str {
         "Claude Code"
     }

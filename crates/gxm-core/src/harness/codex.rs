@@ -40,6 +40,10 @@ impl Driver for Codex {
         Harness::Codex
     }
 
+    fn capabilities(&self) -> super::Capabilities {
+        super::Capabilities::NATIVE
+    }
+
     fn name(&self) -> &'static str {
         "Codex"
     }

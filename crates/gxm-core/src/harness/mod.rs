@@ -1,6 +1,7 @@
 //! Installed coding agents own sign-in, model calls and tools. Drivers translate requests
 //! and notifications. The session and its callers have no provider-specific wire logic.
 
+mod capabilities;
 mod claude;
 mod codex;
 mod event;
@@ -17,6 +18,7 @@ use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
 
+pub use capabilities::{Capabilities, Capability};
 pub use event::{Change, Ending, Event, FileEdit, Step, StepStatus, Tool, Usage};
 pub use inspection::{Inspection, Limit, Report, Server};
 pub use interaction::{
@@ -119,6 +121,7 @@ pub type Prepared = (Vec<String>, Box<dyn session::Protocol>);
 /// What a driver knows about its harness.
 pub trait Driver: Send + Sync {
     fn harness(&self) -> Harness;
+    fn capabilities(&self) -> Capabilities;
     /// `Claude Code`.
     fn name(&self) -> &'static str;
     /// The command on the path: `claude`.
@@ -140,9 +143,7 @@ pub trait Driver: Send + Sync {
     fn config_binding(&self) -> ConfigBinding;
     /// Asks the harness at `program` for its version and whether it's signed in.
     fn probe(&self, env: &Env, program: &Path) -> HarnessStatus;
-    fn catalog(&self, _env: &Env, _program: &Path) -> Result<Catalog, String> {
-        Ok(Catalog { models: Vec::new(), modes: RuntimeMode::ALL.into() })
-    }
+    fn catalog(&self, env: &Env, program: &Path) -> Result<Catalog, String>;
     /// Some agents report choices only in their handshake. Those drivers check before sending the prompt.
     fn prepare(&self, _env: &Env, _program: &Path, start: &Start, _ongoing: bool) -> Result<Prepared, String> {
         Ok(self.launch(start))
@@ -211,6 +212,7 @@ impl Profile {
         let (context, program) = self.resolve(env)?;
         let request = self.apply(start)?;
         let driver = self.harness.driver();
+        driver.capabilities().check_start(&request, ongoing)?;
         let (args, protocol) = driver.prepare(&context, &program, &request, ongoing)?;
         run::spawn(&context, self.harness, &request, run::Launch { program, args, protocol }, wake, ongoing)
     }
