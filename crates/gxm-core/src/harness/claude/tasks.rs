@@ -18,7 +18,7 @@ pub(super) struct Tasks {
     running: BTreeMap<String, String>,
     between_turns: bool,
     finishing: BTreeMap<String, FollowUp>,
-    /// `stop_task` requests in flight, by request id: the task each one stops.
+    /// Keep each stop until its task actually ends, including after the CLI acknowledges it.
     stopping: HashMap<String, String>,
 }
 
@@ -100,12 +100,15 @@ impl Tasks {
                 } else {
                     text("status").unwrap_or("ended")
                 };
-                self.stopping.retain(|_, pending| pending != id);
                 TaskUpdate::Finished { id: id.to_owned(), status: redact(status), summary: text("summary").map(redact) }
             }
             _ => return Vec::new(),
         };
         update.apply(&mut self.running);
+        if matches!(update, TaskUpdate::Finished { .. }) && self.stopping.values().any(|task| task == id) {
+            self.stopping.retain(|_, pending| pending != id);
+            return vec![Said::Event(Event::Task(update))];
+        }
         if self.between_turns
             && agent.is_none()
             && let TaskUpdate::Finished { id, status, summary } = update
@@ -140,10 +143,11 @@ impl Tasks {
 
     /// Claude Code's answer to a stop, or `None` when the reply is for something else.
     pub fn response(&mut self, reply: &Value) -> Option<Vec<Said>> {
-        let id = self.stopping.remove(reply["request_id"].as_str()?)?;
+        let request = reply["request_id"].as_str()?;
         if reply["subtype"] == "success" {
-            return Some(Vec::new());
+            return self.stopping.contains_key(request).then(Vec::new);
         }
+        let id = self.stopping.remove(request)?;
         let why = reply["error"].as_str().unwrap_or("it refused the request");
         Some(vec![Said::Event(Event::Warning(format!("Claude Code didn't stop task {id}: {why}")))])
     }
