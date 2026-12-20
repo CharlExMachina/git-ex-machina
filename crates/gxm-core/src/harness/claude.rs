@@ -4,7 +4,6 @@
 //!
 //! Background checks use the CLI’s status command. A stream-json handshake can run project hooks.
 
-use std::collections::HashMap;
 use std::path::Path;
 
 use serde_json::{Value, json};
@@ -14,6 +13,13 @@ use super::probe::{self, Fault};
 use super::session::{Protocol, Said};
 use super::{Auth, Driver, Harness, HarnessStatus, RuntimeMode, Start};
 use crate::env::Env;
+
+#[cfg(test)]
+mod contract;
+mod control;
+mod stream;
+
+use stream::Stream;
 
 pub struct ClaudeCode;
 
@@ -100,14 +106,30 @@ impl Driver for ClaudeCode {
 
     fn launch(&self, start: &Start) -> (Vec<String>, Box<dyn Protocol>) {
         let mut args: Vec<String> = STREAM.iter().map(|a| (*a).to_owned()).collect();
-        // As T3 Code maps its runtime modes (`permissionModeForClaudeRuntimePolicy`).
-        match start.mode {
-            RuntimeMode::ApprovalRequired => args.extend(["--permission-mode".to_owned(), "default".to_owned()]),
-            RuntimeMode::AutoAcceptEdits => args.extend(["--permission-mode".to_owned(), "acceptEdits".to_owned()]),
-            RuntimeMode::Auto => args.extend(["--permission-mode".to_owned(), "auto".to_owned()]),
-            RuntimeMode::FullAccess => args.push("--dangerously-skip-permissions".to_owned()),
+        args.extend(
+            ["--permission-prompt-tool", "stdio", "--include-partial-messages", "--permission-mode", mode(start.mode)]
+                .map(str::to_owned),
+        );
+        if start.mode == RuntimeMode::FullAccess {
+            args.push("--allow-dangerously-skip-permissions".to_owned());
         }
-        (args, Box::new(Stream::new(&start.prompt)))
+        for (flag, value) in [("--resume", &start.resume), ("--model", &start.model), ("--effort", &start.effort)] {
+            if let Some(value) = value {
+                args.extend([flag.to_owned(), value.clone()]);
+            }
+        }
+        let mut stream = Stream::new(&start.prompt);
+        stream.images.clone_from(&start.images);
+        (args, Box::new(stream))
+    }
+}
+
+fn mode(mode: RuntimeMode) -> &'static str {
+    match mode {
+        RuntimeMode::ApprovalRequired => "default",
+        RuntimeMode::AutoAcceptEdits => "acceptEdits",
+        RuntimeMode::Auto => "auto",
+        RuntimeMode::FullAccess => "bypassPermissions",
     }
 }
 
@@ -162,53 +184,6 @@ fn catalog(response: &Value) -> Result<super::Catalog, String> {
     Ok(super::Catalog { models, modes })
 }
 
-/// A session's stream-json, read.
-struct Stream {
-    prompt: String,
-    /// Edits asked for, by tool-use id, until their results say they happened.
-    edits: HashMap<String, (String, FileEdit)>,
-}
-
-impl Stream {
-    fn new(prompt: &str) -> Stream {
-        Stream { prompt: prompt.to_owned(), edits: HashMap::new() }
-    }
-}
-
-impl Protocol for Stream {
-    fn open(&mut self) -> Vec<Said> {
-        let message = json!({
-            "type": "user",
-            "message": { "role": "user", "content": self.prompt },
-            "parent_tool_use_id": null,
-        });
-        vec![Said::Reply(message.to_string())]
-    }
-
-    fn line(&mut self, line: &str) -> Vec<Said> {
-        let Ok(v) = serde_json::from_str::<Value>(line) else { return Vec::new() };
-        let text = |v: &Value| v.as_str().unwrap_or_default().to_owned();
-        match (v["type"].as_str(), v["subtype"].as_str()) {
-            (Some("system"), Some("init")) => {
-                vec![Said::Event(Event::Started { session: text(&v["session_id"]) }), Said::TurnStarted]
-            }
-            (Some("system"), Some("api_retry")) => {
-                vec![Said::Event(Event::Warning("Claude's API is busy; retrying".to_owned()))]
-            }
-            (Some("assistant"), _) => self.assistant(&v["message"]["content"]),
-            (Some("user"), _) => self.results(&v["message"]["content"]),
-            (Some("result"), _) => result(&v),
-            _ => Vec::new(),
-        }
-    }
-
-    fn interrupt(&mut self) -> Vec<Said> {
-        let r =
-            json!({ "type": "control_request", "request_id": "gxm-interrupt", "request": { "subtype": "interrupt" } });
-        vec![Said::Reply(r.to_string())]
-    }
-}
-
 impl Stream {
     fn assistant(&mut self, content: &Value) -> Vec<Said> {
         let mut out = Vec::new();
@@ -217,7 +192,7 @@ impl Stream {
                 Some("text") => {
                     let t = block["text"].as_str().unwrap_or_default();
                     if !t.trim().is_empty() {
-                        out.push(Said::Event(Event::Text(t.to_owned())));
+                        out.push(self.text(t));
                     }
                 }
                 Some("tool_use") => {
@@ -286,9 +261,7 @@ fn result(v: &Value) -> Vec<Said> {
         .map(|d| {
             let tool = d["tool_name"].as_str().unwrap_or("tool");
             let what = detail(&d["tool_input"]);
-            Said::Event(Event::Approval {
-                what: if what.is_empty() { tool.to_owned() } else { format!("{tool} {what}") },
-            })
+            Said::Event(Event::Warning(format!("Claude Code declined {tool} {what}").trim_end().to_owned()))
         })
         .collect();
     let aborted = v["terminal_reason"].as_str().is_some_and(|r| r.starts_with("aborted"));
@@ -319,12 +292,12 @@ mod tests {
     /// Lines as Claude Code prints them, from T3 Code's recorded fixtures (`tool_call_read_only`,
     /// `tool_call_denied_write`, `claude_result_is_error`), trimmed.
     const INIT: &str = r#"{"type":"system","subtype":"init","apiKeySource":"none","claude_code_version":"2.1.111","cwd":"/tmp/w","tools":[],"model":"claude-sonnet-4-6","permissionMode":"default","session_id":"473fb58f-85a3-4f21-b9d3-b1fdf5ef41f9"}"#;
-    const READS: &str = r#"{"type":"assistant","message":{"role":"assistant","content":[{"type":"thinking","thinking":"Let me read both files."},{"type":"text","text":"I'll read both files simultaneously!"},{"type":"tool_use","id":"toolu_017Q","name":"Read","input":{"file_path":"/tmp/w/package.json"}}]},"session_id":"473f"}"#;
+    const READS: &str = r#"{"type":"assistant","message":{"role":"assistant","content":[{"type":"thinking","thinking":"Let me read both files."},{"type":"text","text":"I'll read both files simultaneously!"},{"type":"tool_use","id":"toolu_017Q","name":"Read","input":{"file_path":"/tmp/w/package.json"}}]},"session_id":"473fb58f-85a3-4f21-b9d3-b1fdf5ef41f9"}"#;
     const EDIT: &str = r#"{"type":"assistant","message":{"role":"assistant","content":[{"type":"tool_use","id":"toolu_01ED","name":"Edit","input":{"file_path":"src/lib.rs","old_string":"<<<<<<<","new_string":"fn merged() {}"}}]}}"#;
     const EDITED: &str = r#"{"type":"user","message":{"role":"user","content":[{"tool_use_id":"toolu_01ED","type":"tool_result","content":"The file src/lib.rs has been updated."}]},"parent_tool_use_id":null}"#;
     const WRITE: &str = r#"{"type":"assistant","message":{"role":"assistant","content":[{"type":"tool_use","id":"toolu_016S","name":"Write","input":{"file_path":"/tmp/w/.denied.txt","content":"approval fixture"}}]}}"#;
     const DECLINED: &str = r#"{"type":"user","message":{"role":"user","content":[{"type":"tool_result","content":"User declined tool execution.","is_error":true,"tool_use_id":"toolu_016S"}]}}"#;
-    const DONE: &str = r#"{"type":"result","subtype":"success","is_error":false,"api_error_status":null,"duration_ms":4122,"num_turns":3,"result":"read only tool fixture complete","stop_reason":"end_turn","session_id":"473f","total_cost_usd":0.0055614}"#;
+    const DONE: &str = r#"{"type":"result","subtype":"success","is_error":false,"api_error_status":null,"duration_ms":4122,"num_turns":3,"result":"read only tool fixture complete","stop_reason":"end_turn","session_id":"473fb58f-85a3-4f21-b9d3-b1fdf5ef41f9","total_cost_usd":0.0055614}"#;
     const DENIED: &str = r#"{"type":"result","subtype":"success","is_error":false,"result":"I need permission","permission_denials":[{"tool_name":"Bash","tool_use_id":"toolu_9","tool_input":{"command":"cargo test"}}]}"#;
     const UNAUTHORIZED: &str = r#"{"type":"result","subtype":"success","is_error":true,"api_error_status":401,"result":"Failed to authenticate. API Error: 401 Invalid authentication credentials"}"#;
     const ABORTED: &str =
@@ -338,7 +311,9 @@ mod tests {
     #[test]
     fn the_prompt_goes_in_as_a_user_message() {
         let mut s = Stream::new("Resolve the conflicts");
-        let opened = s.open();
+        let opening = s.open();
+        assert_eq!(opening, [Said::Reply(initialize())]);
+        let opened = s.line(r#"{"type":"control_response","response":{"subtype":"success","request_id":"gxm-initialize","response":{}}}"#);
         let [Said::Reply(line)] = opened.as_slice() else { panic!("one reply: {opened:?}") };
         let v: Value = serde_json::from_str(line).unwrap();
         assert_eq!(
@@ -372,7 +347,8 @@ mod tests {
                 Said::Event(Event::Warning(
                     "Write /tmp/w/.denied.txt didn't happen: User declined tool execution.".into()
                 )),
-                Said::Event(Event::Approval { what: "Bash cargo test".to_owned() }),
+                Said::Event(Event::Text("I need permission".into())),
+                Said::Event(Event::Warning("Claude Code declined Bash cargo test".into())),
                 Said::TurnEnded(Ending::Completed),
             ]
         );
@@ -403,7 +379,7 @@ mod tests {
         let (asks, _) = ClaudeCode.launch(&start(RuntimeMode::ApprovalRequired));
         assert!(asks.windows(2).any(|w| w == ["--permission-mode", "default"]), "{asks:?}");
         let (free, _) = ClaudeCode.launch(&start(RuntimeMode::FullAccess));
-        assert!(free.contains(&"--dangerously-skip-permissions".to_owned()), "{free:?}");
+        assert!(free.contains(&"--allow-dangerously-skip-permissions".to_owned()), "{free:?}");
         assert!(free.starts_with(&STREAM.map(str::to_owned)));
     }
 }

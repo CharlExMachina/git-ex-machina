@@ -1,0 +1,241 @@
+use std::collections::HashMap;
+use std::path::PathBuf;
+
+use base64::Engine as _;
+use serde_json::{Value, json};
+
+use super::super::session::{Protocol, Said};
+use super::super::{Command, Ending, Event, FileEdit, RuntimeMode, Usage};
+use super::control::Controls;
+use super::{INIT_ID, initialize, mode, result};
+
+pub(super) struct Stream {
+    prompt: Option<String>,
+    pub images: Vec<PathBuf>,
+    pub edits: HashMap<String, (String, FileEdit)>,
+    pending: Controls,
+    session: Option<String>,
+    current: Option<String>,
+    preview: Option<String>,
+    changing: Option<RuntimeMode>,
+    wrote_text: bool,
+}
+
+impl Stream {
+    pub fn new(prompt: &str) -> Stream {
+        Stream {
+            prompt: Some(prompt.to_owned()),
+            images: Vec::new(),
+            edits: HashMap::new(),
+            pending: Controls::default(),
+            session: None,
+            current: None,
+            preview: None,
+            changing: None,
+            wrote_text: false,
+        }
+    }
+
+    fn message(&mut self, text: String) -> Vec<Said> {
+        let content = if self.images.is_empty() {
+            Value::String(text)
+        } else {
+            let mut blocks = vec![json!({"type":"text","text":text})];
+            for path in std::mem::take(&mut self.images) {
+                match image(&path) {
+                    Ok(block) => blocks.push(block),
+                    Err(why) => return vec![Said::TurnEnded(Ending::Failed(why))],
+                }
+            }
+            Value::Array(blocks)
+        };
+        let message = json!({
+            "type":"user","message":{"role":"user","content":content},"parent_tool_use_id":null,
+        });
+        vec![Said::Reply(message.to_string())]
+    }
+
+    fn response(&mut self, reply: &Value) -> Vec<Said> {
+        let reason = || reply["error"].as_str().unwrap_or("Claude Code refused the request.").to_owned();
+        match reply["request_id"].as_str() {
+            Some(INIT_ID) => {
+                let Some(prompt) = self.prompt.take() else { return Vec::new() };
+                if reply["subtype"] != "success" {
+                    return vec![Said::TurnEnded(Ending::Failed(reason()))];
+                }
+                self.message(prompt)
+            }
+            Some("gxm-mode") => {
+                let Some(requested) = self.changing.take() else { return Vec::new() };
+                if reply["subtype"] != "success" {
+                    return vec![Said::Event(Event::Warning(reason()))];
+                }
+                let actual = runtime(&reply["response"]["mode"]).unwrap_or(requested);
+                vec![Said::Event(Event::ModeChanged(actual))]
+            }
+            _ => Vec::new(),
+        }
+    }
+
+    fn init(&mut self, frame: &Value) -> Vec<Said> {
+        let Some(id) = frame["session_id"].as_str().filter(|s| !s.is_empty()) else {
+            return vec![Said::TurnEnded(Ending::Failed("Claude Code returned no session id.".into()))];
+        };
+        let mut said = Vec::new();
+        if self.session.as_deref() != Some(id) {
+            self.session = Some(id.to_owned());
+            said.push(Said::Event(Event::Started { session: id.to_owned() }));
+        }
+        said.push(Said::TurnStarted);
+        said
+    }
+
+    fn partial(&mut self, event: &Value) -> Vec<Said> {
+        match event["type"].as_str() {
+            Some("message_start") => self.current = event["message"]["id"].as_str().map(str::to_owned),
+            Some("content_block_delta") if event["delta"]["type"] == "text_delta" => {
+                if let (Some(id), Some(text)) = (&self.current, event["delta"]["text"].as_str()) {
+                    let item = format!("{id}:{}", event["index"].as_u64().unwrap_or_default());
+                    self.preview = Some(item.clone());
+                    return vec![Said::Event(Event::Delta { item, text: text.to_owned() })];
+                }
+            }
+            _ => {}
+        }
+        Vec::new()
+    }
+
+    pub fn text(&mut self, text: &str) -> Said {
+        self.wrote_text = true;
+        match self.preview.take() {
+            Some(item) => Said::Event(Event::Message { item, text: text.to_owned() }),
+            None => Said::Event(Event::Text(text.to_owned())),
+        }
+    }
+
+    fn finish(&mut self, frame: &Value) -> Vec<Said> {
+        if self.session.as_ref().is_some_and(|id| frame["session_id"].as_str().is_some_and(|v| v != id)) {
+            return Vec::new();
+        }
+        let mut said = Vec::new();
+        if !self.wrote_text
+            && frame["is_error"] != true
+            && let Some(text) = frame["result"].as_str().filter(|s| !s.trim().is_empty())
+        {
+            said.push(self.text(text));
+        }
+        if let Some(u) = frame["usage"].as_object() {
+            let tokens = |name: &str| u.get(name).and_then(Value::as_u64).unwrap_or_default();
+            let window = frame["modelUsage"]
+                .as_object()
+                .and_then(|models| models.values().find_map(|s| s["contextWindow"].as_u64()));
+            said.push(Said::Event(Event::Usage(Usage {
+                input: tokens("input_tokens") + tokens("cache_creation_input_tokens"),
+                cached: tokens("cache_read_input_tokens"),
+                output: tokens("output_tokens"),
+                window,
+            })));
+        }
+        self.pending.clear();
+        self.edits.clear();
+        self.current = None;
+        self.preview = None;
+        self.wrote_text = false;
+        said.extend(result(frame));
+        said
+    }
+}
+
+impl Protocol for Stream {
+    fn open(&mut self) -> Vec<Said> {
+        vec![Said::Reply(initialize())]
+    }
+
+    fn line(&mut self, line: &str) -> Vec<Said> {
+        let Ok(v) = serde_json::from_str::<Value>(line) else { return Vec::new() };
+        let root = !v["parent_tool_use_id"].is_string();
+        match (v["type"].as_str(), v["subtype"].as_str()) {
+            (Some("control_request"), _) => self.pending.receive(&v),
+            (Some("control_cancel_request"), _) => self.pending.cancel(&v),
+            (Some("control_response"), _) => self.response(&v["response"]),
+            (Some("system"), Some("init")) if root => self.init(&v),
+            (Some("system"), Some("api_retry")) => {
+                vec![Said::Event(Event::Warning("Claude Code is retrying a request.".into()))]
+            }
+            (Some("system"), Some("compact_boundary")) => {
+                vec![Said::Event(Event::Progress("Conversation compacted".into()))]
+            }
+            (Some("system"), Some("task_started" | "task_notification" | "task_progress")) => {
+                let description =
+                    v["description"].as_str().or_else(|| v["summary"].as_str()).unwrap_or("Background task");
+                vec![Said::Event(Event::Progress(description.to_owned()))]
+            }
+            (Some("rate_limit_event"), _) if v["rate_limit_info"]["status"] == "rejected" => {
+                let reset =
+                    v["rate_limit_info"]["resetsAt"].as_i64().and_then(|ts| jiff::Timestamp::from_second(ts).ok());
+                let when = reset.map_or_else(String::new, |ts| format!(" Resets at {ts}."));
+                vec![Said::Event(Event::Warning(format!("Claude usage limit reached.{when}")))]
+            }
+            (Some("stream_event"), _) if root => self.partial(&v["event"]),
+            (Some("assistant"), _) if root => self.assistant(&v["message"]["content"]),
+            (Some("user"), _) => self.results(&v["message"]["content"]),
+            (Some("result"), _) if root => self.finish(&v),
+            _ => Vec::new(),
+        }
+    }
+
+    fn interrupt(&mut self) -> Vec<Said> {
+        self.pending.clear();
+        vec![control("gxm-interrupt", &json!({"subtype":"interrupt"}))]
+    }
+
+    fn command(&mut self, command: Command) -> Vec<Said> {
+        match command {
+            Command::Answer(id, answer) => self.pending.answer(id, answer),
+            Command::Prompt(prompt) | Command::Steer(prompt) => self.message(prompt),
+            Command::Compact => self.message("/compact".to_owned()),
+            Command::SetMode(requested) => {
+                if self.changing.is_some() {
+                    return vec![Said::Event(Event::Warning("A permission change is pending.".into()))];
+                }
+                self.changing = Some(requested);
+                vec![control("gxm-mode", &json!({"subtype":"set_permission_mode","mode":mode(requested)}))]
+            }
+        }
+    }
+}
+
+fn control(id: &str, request: &Value) -> Said {
+    Said::Reply(json!({"type":"control_request","request_id":id,"request":request}).to_string())
+}
+
+fn runtime(value: &Value) -> Option<RuntimeMode> {
+    match value.as_str()? {
+        "default" | "manual" => Some(RuntimeMode::ApprovalRequired),
+        "acceptEdits" => Some(RuntimeMode::AutoAcceptEdits),
+        "auto" => Some(RuntimeMode::Auto),
+        "bypassPermissions" => Some(RuntimeMode::FullAccess),
+        _ => None,
+    }
+}
+
+fn image(path: &std::path::Path) -> Result<Value, String> {
+    use std::io::Read as _;
+    const LIMIT: u64 = 5 * 1024 * 1024;
+    let mut bytes = Vec::new();
+    std::fs::File::open(path)
+        .and_then(|f| f.take(LIMIT + 1).read_to_end(&mut bytes))
+        .map_err(|e| format!("{}: {e}", path.display()))?;
+    if bytes.len() as u64 > LIMIT {
+        return Err(format!("{} exceeds 5 MiB.", path.display()));
+    }
+    let mime = match &bytes[..] {
+        [0x89, b'P', b'N', b'G', 13, 10, 26, 10, ..] => "image/png",
+        [255, 216, 255, ..] => "image/jpeg",
+        [b'G', b'I', b'F', b'8', ..] => "image/gif",
+        [b'R', b'I', b'F', b'F', _, _, _, _, b'W', b'E', b'B', b'P', ..] => "image/webp",
+        _ => return Err(format!("{} is not a supported image.", path.display())),
+    };
+    let data = base64::engine::general_purpose::STANDARD.encode(&bytes);
+    Ok(json!({"type":"image","source":{"type":"base64","media_type":mime,"data":data}}))
+}
