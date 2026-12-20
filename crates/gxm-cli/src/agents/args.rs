@@ -13,6 +13,7 @@ pub struct Options {
     /// None: the preferred one.
     pub agent: Option<Harness>,
     pub mode: RuntimeMode,
+    pub planning: bool,
     pub profile: Option<String>,
     pub model: Option<String>,
     pub effort: Option<String>,
@@ -28,6 +29,7 @@ pub fn parse(args: &[String], home: &Path, cwd: &Path) -> Result<Option<Options>
     let (mut dir, mut agent, mut mode, mut full) = (None, None, None, None);
     let (mut model, mut effort, mut resume, mut images) = (None, None, None, Vec::new());
     let mut profile = None;
+    let mut plan = None;
     let (mut fork, mut through) = (None, None);
     let mut words: Vec<String> = Vec::new();
     let mut rest = args.iter();
@@ -75,6 +77,7 @@ pub fn parse(args: &[String], home: &Path, cwd: &Path) -> Result<Option<Options>
             ("--fork", _) => once(&mut fork, name, word(name, value("a session")?)?)?,
             ("--through", _) => once(&mut through, name, word(name, value("a checkpoint")?)?)?,
             ("--image", _) => images.push(resolve(home, cwd, &value("an image file")?)),
+            ("--plan", None) => once(&mut plan, name, ())?,
             ("--full-access", None) => once(&mut full, name, ())?,
             ("--help" | "-h", None) => return Ok(None),
             _ => return Err(format!("unknown option {arg:?}: put -- before a prompt that starts with -\n\n{USAGE}")),
@@ -100,6 +103,7 @@ pub fn parse(args: &[String], home: &Path, cwd: &Path) -> Result<Option<Options>
         dir: dir.map_or_else(|| cwd.to_owned(), |d| resolve(home, cwd, &d)),
         agent,
         profile,
+        planning: plan.is_some(),
         mode,
         model,
         effort,
@@ -165,6 +169,8 @@ mod tests {
 
     #[test]
     fn every_option_lands_where_it_says() {
+        assert!(read(&["--plan", "go"]).is_ok());
+        assert!(read(&["--plan", "--plan", "go"]).is_err());
         let o = read(&[
             "--agent",
             "codex",

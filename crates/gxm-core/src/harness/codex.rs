@@ -11,7 +11,9 @@
 mod asks;
 mod children;
 mod conversation;
+mod files;
 mod inspect;
+mod plan;
 
 use std::path::Path;
 
@@ -176,9 +178,17 @@ impl Driver for Codex {
     }
 
     fn prepare(&self, env: &Env, program: &Path, start: &Start, ongoing: bool) -> Result<super::Prepared, String> {
-        if ongoing || start.model.is_some() || start.effort.is_some() || start.mode != RuntimeMode::ApprovalRequired {
+        if ongoing
+            || start.planning
+            || start.model.is_some()
+            || start.effort.is_some()
+            || start.mode != RuntimeMode::ApprovalRequired
+        {
             let catalog = self.catalog(env, program)?;
             catalog.validate(start.model.as_deref(), start.effort.as_deref(), start.mode)?;
+            if start.planning && !catalog.modes.contains(&RuntimeMode::ApprovalRequired) {
+                return Err("This profile does not offer supervised planning.".into());
+            }
             return Ok(conversation(start, Some(catalog)));
         }
         Ok(self.launch(start))

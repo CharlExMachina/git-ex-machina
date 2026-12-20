@@ -358,3 +358,16 @@ fn a_pipeline_waits_for_native_reports_without_prompting_the_model() {
     let (_, acts) = feed(&mut t, vec![ev(Event::Report(Report::Servers(vec![])))]);
     assert_eq!(acts, [Out::Stop]);
 }
+
+#[test]
+fn a_plan_toggle_cannot_become_a_prompt_or_start_the_queued_work_early() {
+    let mut t = talk(Harness::Codex, true, true, true);
+    let (_, acts) = feed(
+        &mut t,
+        vec![started(), ev(Event::TurnEnded(Ending::Completed)), typed("/plan on"), typed("outline the fix")],
+    );
+    assert_eq!(acts.len(), 1);
+    assert_eq!(acts, [Out::Send(Command::SetPlanning(true))]);
+    let (_, acts) = feed(&mut t, vec![ev(Event::PlanningChanged(true))]);
+    assert_eq!(acts, [Out::Send(Command::Prompt("outline the fix".into()))]);
+}

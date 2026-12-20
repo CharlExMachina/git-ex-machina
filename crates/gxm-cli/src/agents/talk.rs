@@ -218,7 +218,11 @@ impl Talk {
                     self.next();
                 }
             }
-            Event::ModeChanged(_) | Event::ModelChanged(_) | Event::Report(_) | Event::ReportFailed(_) => {
+            Event::PlanningChanged(_)
+            | Event::ModeChanged(_)
+            | Event::ModelChanged(_)
+            | Event::Report(_)
+            | Event::ReportFailed(_) => {
                 self.say(&e.line());
                 if self.phase == Phase::Waiting {
                     self.phase = Phase::Idle;
@@ -237,7 +241,12 @@ impl Talk {
                     self.phase = Phase::Idle;
                 }
             }
-            Event::Text(_) | Event::Progress(_) | Event::Tool(_) | Event::Edit(_) => {
+            Event::Text(_)
+            | Event::Proposal(_)
+            | Event::Plan(_)
+            | Event::Progress(_)
+            | Event::Tool(_)
+            | Event::Edit(_) => {
                 self.began();
                 self.say(&e.line());
             }
@@ -465,8 +474,17 @@ impl Talk {
                 }
             }
             Typed::Steer(text) => self.acts.push(Out::Send(Command::Steer(text))),
-            Typed::Mode(_) | Typed::Model(_) | Typed::Compact if !idle => {
+            Typed::Mode(_) | Typed::Model(_) | Typed::Plan(_) | Typed::Compact if !idle => {
                 self.invalid_command("Wait for this turn to end first.");
+            }
+            Typed::Plan(value) => {
+                let on = match value.as_str() {
+                    "on" => true,
+                    "off" => false,
+                    _ => return self.invalid_command("Use /plan on or /plan off."),
+                };
+                self.phase = Phase::Waiting;
+                self.acts.push(Out::Send(Command::SetPlanning(on)));
             }
             Typed::Mode(id) => match args::runtime_mode(&id) {
                 Ok(mode) => {

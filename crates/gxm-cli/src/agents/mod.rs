@@ -32,6 +32,7 @@ Options (before the prompt):
   --in DIR          The folder to work in (default: the current one)
   --agent NAME      claude-code or codex (default: the preferred one, never another)
   --profile NAME    Use a saved profile for --agent for this session
+  --plan            Start in the agent’s native Plan mode for review before implementation
   --mode MODE       supervised (default), auto-accept-edits, auto or full-access
   --full-access     The same as --mode full-access
   --model MODEL     The model, as the agent names it

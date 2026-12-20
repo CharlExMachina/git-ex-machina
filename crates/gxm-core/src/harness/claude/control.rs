@@ -4,7 +4,7 @@ use serde_json::{Value, json};
 
 use super::super::form::Form;
 use super::super::session::Said;
-use super::super::{Answer, ApprovalKind, Ask, AskId, Choice, Event, Question, Request};
+use super::super::{Answer, ApprovalKind, Ask, AskId, Choice, Event, Question, Request, Step, StepStatus};
 
 #[derive(Default)]
 pub(super) struct Controls(HashMap<AskId, Pending>);
@@ -34,6 +34,25 @@ impl Controls {
             return Vec::new();
         }
         let req = &frame["request"];
+        if req["subtype"] == "can_use_tool" && req["tool_name"] == "ExitPlanMode" {
+            let mut out = vec![success(
+                native,
+                &json!({
+                    "behavior":"deny",
+                    "message":"Stop here for review. Wait for a later implementation request."
+                }),
+            )];
+            let input = &req["input"];
+            let plan = if input["type"] == "record" { &input["value"]["plan"] } else { &input["plan"] };
+            let event = match plan.as_str().filter(|text| !text.trim().is_empty()) {
+                Some(text) => Event::Proposal(text.to_owned()),
+                None => Event::Warning(
+                    "Claude Code requested implementation without a plan to review. It was declined.".into(),
+                ),
+            };
+            out.push(Said::Event(event));
+            return out;
+        }
         let parsed = match req["subtype"].as_str() {
             Some("can_use_tool") => tool(req),
             Some("elicitation") => elicitation(req),
@@ -196,4 +215,22 @@ fn elicitation(req: &Value) -> Option<(Request, Reply)> {
         Request::Approval { kind: ApprovalKind::Elicitation, detail, allow_session: false },
         Reply::Elicitation(Form::default()),
     ))
+}
+
+pub(super) fn todos(input: &Value) -> Vec<Said> {
+    let steps: Vec<_> = input["todos"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|todo| {
+            let status = match todo["status"].as_str()? {
+                "completed" => StepStatus::Completed,
+                "in_progress" => StepStatus::Active,
+                "pending" => StepStatus::Pending,
+                _ => return None,
+            };
+            Some(Step { text: todo["content"].as_str()?.to_owned(), status })
+        })
+        .collect();
+    if steps.is_empty() { Vec::new() } else { vec![Said::Event(Event::Plan(steps))] }
 }

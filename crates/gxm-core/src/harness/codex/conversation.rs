@@ -11,9 +11,10 @@ use serde_json::{Value, json};
 
 use super::asks::{self, Asks, Kind};
 use super::children::Children;
+use super::files::{changes, preview};
 use super::inspect;
 use super::{already_initialized, client, initialized, policy, refusal};
-use crate::harness::event::{Change, Ending, Event, FileEdit, Tool, Usage};
+use crate::harness::event::{Ending, Event, Tool, Usage};
 use crate::harness::session::{Protocol, Said};
 use crate::harness::{Catalog, Command, History, Inspection, RuntimeMode, Start};
 
@@ -54,6 +55,7 @@ pub(super) struct Conversation {
     model: Option<String>,
     effort: Option<String>,
     mode: RuntimeMode,
+    planning: bool,
     /// The prompt the session opened with, until its turn is asked for.
     opening: Option<Vec<Value>>,
     thread: Option<String>,
@@ -91,6 +93,7 @@ impl Conversation {
             model: start.model.clone(),
             effort: start.effort.clone(),
             mode: start.mode,
+            planning: start.planning,
             opening: Some(input),
             thread: None,
             phase: Phase::Handshake,
@@ -165,8 +168,9 @@ impl Conversation {
             Some(thread) => {
                 // Codex can carry on a thread's goal as it loads, before a turn sets the mode, so
                 // it loads no freer than the mode (T3 Code's `codexLoadPermissions`).
-                let p = policy(self.mode);
-                let sandbox = if self.mode == RuntimeMode::FullAccess { "danger-full-access" } else { "read-only" };
+                let p = policy(self.permissions());
+                let sandbox =
+                    if self.permissions() == RuntimeMode::FullAccess { "danger-full-access" } else { "read-only" };
                 params["threadId"] = json!(thread);
                 params["excludeTurns"] = json!(true);
                 params["approvalPolicy"] = p.approval;
@@ -205,6 +209,16 @@ impl Conversation {
             let said = cwd.map_or_else(|| "no folder it named".to_owned(), str::to_owned);
             return self.fail(format!("Codex opened the thread in {said}, not {}", self.cwd.display()));
         }
+        if self.model.is_none() {
+            self.model = r["model"]
+                .as_str()
+                .or_else(|| r["thread"]["model"].as_str())
+                .filter(|m| !m.is_empty())
+                .map(str::to_owned);
+        }
+        if self.planning && self.model.is_none() {
+            return self.fail("Codex did not name a model for Plan mode.".into());
+        }
         self.thread = Some(thread.to_owned());
         self.phase = Phase::Idle;
         let mut out = vec![Said::Event(Event::Started { session: thread.to_owned() })];
@@ -223,9 +237,13 @@ impl Conversation {
         vec![Said::TurnEnded(if std::mem::take(&mut self.stop) { Ending::Stopped } else { Ending::Failed(why) })]
     }
 
+    fn permissions(&self) -> RuntimeMode {
+        if self.planning { RuntimeMode::ApprovalRequired } else { self.mode }
+    }
+
     fn start(&mut self, input: Vec<Value>) -> Said {
         self.phase = Phase::Starting;
-        let p = policy(self.mode);
+        let p = policy(self.permissions());
         let mut params = json!({
             "threadId": self.thread,
             "cwd": self.folder(),
@@ -236,6 +254,7 @@ impl Conversation {
         params["input"] = Value::Array(input);
         if let Some(model) = &self.model {
             params["model"] = json!(model);
+            params["collaborationMode"] = super::plan::mode(self.planning, model, self.effort.as_deref());
         }
         if let Some(effort) = &self.effort {
             params["effort"] = json!(effort);
@@ -352,6 +371,7 @@ impl Conversation {
                 self.asks.resolved(p["threadId"].as_str().unwrap_or_default(), &p["requestId"])
             }
             "warning" if ours => p["message"].as_str().map(|m| vec![warn(m.to_owned())]).unwrap_or_default(),
+            "turn/plan/updated" if in_turn => super::plan::steps(&p["plan"]),
             "item/started" if in_turn => self.item_started(&p["item"]),
             "item/completed" if in_turn => self.item_completed(&p["item"]),
             "item/agentMessage/delta" if in_turn => {
@@ -425,6 +445,12 @@ impl Conversation {
                     vec![event(Event::Edit(done))]
                 }
             }
+            "plan" => item["text"]
+                .as_str()
+                .filter(|s| !s.trim().is_empty())
+                .map(|t| event(Event::Proposal(t.into())))
+                .into_iter()
+                .collect(),
             "webSearch" => tool("web search", item["query"].as_str().unwrap_or_default()),
             "contextCompaction" => vec![event(Event::Progress("Compacted the conversation".to_owned()))],
             _ => Vec::new(),
@@ -438,7 +464,9 @@ impl Protocol for Conversation {
     }
 
     fn open(&mut self) -> Vec<Said> {
-        vec![self.call(Call::Initialize, "initialize", client())]
+        let mut params = client();
+        params["capabilities"] = json!({"experimentalApi":true});
+        vec![self.call(Call::Initialize, "initialize", params)]
     }
 
     fn line(&mut self, line: &str) -> Vec<Said> {
@@ -493,6 +521,17 @@ impl Protocol for Conversation {
                 self.model = Some(model.clone());
                 vec![event(Event::ModelChanged(model))]
             }
+            Command::SetPlanning(on) => {
+                if self.model.is_none() {
+                    return vec![warn("Codex did not report its model.")];
+                }
+                if on && self.catalog.as_ref().is_some_and(|c| !c.modes.contains(&RuntimeMode::ApprovalRequired)) {
+                    return vec![warn("This profile does not offer supervised planning.")];
+                }
+                self.planning = on;
+                vec![event(Event::PlanningChanged(on))]
+            }
+            Command::SetMode(_) if self.planning => vec![warn("Turn off Plan mode before changing permissions.")],
             Command::SetMode(mode) => {
                 if self.catalog.as_ref().is_some_and(|catalog| !catalog.modes.contains(&mode)) {
                     return vec![warn(format!("{} is disabled for this Codex profile.", mode.name()))];
@@ -545,26 +584,4 @@ fn warn(why: impl Into<String>) -> Said {
 fn tool(name: &str, detail: &str) -> Vec<Said> {
     let detail = detail.lines().next().unwrap_or_default().to_owned();
     vec![event(Event::Tool(Tool { name: if name.is_empty() { "tool" } else { name }.to_owned(), detail }))]
-}
-
-pub(super) fn preview(item: &Value, cwd: &Path) -> String {
-    changes(item, cwd)
-        .map(|(file, patch)| format!("Change files: {} {}\n{patch}", file.change.word(), file.path))
-        .collect::<Vec<_>>()
-        .join("\n")
-}
-
-/// The files a change item touches, as the session's folder names them.
-fn changes<'a>(item: &'a Value, cwd: &'a Path) -> impl Iterator<Item = (FileEdit, &'a str)> {
-    item["changes"].as_array().into_iter().flatten().filter_map(move |c| {
-        let change = match c["kind"]["type"].as_str()? {
-            "add" => Change::Added,
-            "delete" => Change::Deleted,
-            _ => Change::Modified,
-        };
-        // A move is where the file is now.
-        let path = c["kind"]["move_path"].as_str().or(c["path"].as_str())?;
-        let path = Path::new(path).strip_prefix(cwd).map_or_else(|_| path.to_owned(), |p| p.display().to_string());
-        Some((FileEdit { path, change }, c["diff"].as_str().unwrap_or_default()))
-    })
 }

@@ -7,7 +7,7 @@ use std::path::Path;
 use serde_json::Value;
 
 use super::asks::Asks;
-use super::conversation::preview;
+use super::files::preview;
 use crate::harness::session::Said;
 
 #[derive(Default)]

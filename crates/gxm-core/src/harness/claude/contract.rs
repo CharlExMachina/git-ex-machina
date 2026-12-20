@@ -256,3 +256,56 @@ fn native_reports_ignore_headers_and_foreign_replies_and_work_without_a_subscrip
     let empty = json!({"type":"control_response","response":{"request_id":usage["request_id"],"subtype":"success","response":{"rate_limits":null}}});
     assert_eq!(s.line(&empty.to_string()), [Said::Event(Event::Report(Report::Usage(Vec::new())))]);
 }
+
+#[test]
+fn an_unrecognized_permission_policy_never_starts_a_turn() {
+    let mut s = Stream::new("edit");
+    s.open();
+    let answer = json!({"type":"control_response","response":{"request_id":"gxm-initialize","subtype":"success","response":{"current_permission_mode":"customUnsupervised"}}});
+    let seen = s.line(&answer.to_string());
+    assert!(matches!(&seen[..], [Said::TurnEnded(Ending::Failed(_))]), "{seen:?}");
+}
+
+#[test]
+fn claude_proposes_a_plan_without_approving_its_implementation() {
+    let mut s = Stream::new("Plan an edit");
+    let request = json!({"type":"control_request","request_id":"p","request":{"subtype":"can_use_tool","tool_name":"ExitPlanMode","input":{"plan":"Edit two files."}}});
+    let seen = s.line(&request.to_string());
+    assert!(seen.iter().any(|item|matches!(item,Said::Event(e) if e.line().contains("Proposed plan") && e.line().contains("Edit two files."))),"{seen:?}");
+    assert!(seen.iter().any(|item|matches!(item,Said::Reply(line) if serde_json::from_str::<Value>(line).unwrap()["response"]["response"]["behavior"]=="deny")));
+}
+
+#[test]
+fn the_next_instruction_waits_for_claude_to_leave_plan_mode() {
+    let start =
+        Start { planning: true, mode: RuntimeMode::AutoAcceptEdits, prompt: "outline".into(), ..Start::default() };
+    let (args, mut s) = ClaudeCode.launch(&start);
+    assert!(args.windows(2).any(|p| p == ["--permission-mode", "plan"]));
+    s.open();
+    let reply = json!({"type":"control_response","response":{"subtype":"success","request_id":"gxm-initialize","response":{"current_permission_mode":"plan"}}});
+    assert_eq!(response(&s.line(&reply.to_string()))["message"]["content"], "outline");
+    let change = response(&s.command(Command::SetPlanning(false)));
+    assert_eq!(change["request"]["mode"], "acceptEdits");
+    assert!(matches!(&s.command(Command::Prompt("not yet".into()))[..], [Said::Event(Event::Warning(_))]));
+    let confirmed = json!({"type":"control_response","response":{"subtype":"success","request_id":change["request_id"],"response":{"mode":"acceptEdits"}}});
+    assert_eq!(s.line(&confirmed.to_string()), [Said::Event(Event::PlanningChanged(false))]);
+    assert_eq!(response(&s.command(Command::Prompt("implement".into())))["message"]["content"], "implement");
+}
+
+#[test]
+fn an_unexpected_mode_blocks_follow_up_prompts_until_confirmed() {
+    let mut s = Stream::new("hello");
+    for (mode, confirmed) in [("unknown", false), ("manual", true)] {
+        let change = response(&s.command(Command::SetMode(RuntimeMode::ApprovalRequired)));
+        let reply = json!({"type":"control_response","response":{"subtype":"success","request_id":change["request_id"],"response":{"mode":mode}}});
+        let events = s.line(&reply.to_string());
+        let follow = s.command(Command::Prompt("continue".into()));
+        if confirmed {
+            assert_eq!(events, [Said::Event(Event::ModeChanged(RuntimeMode::ApprovalRequired))]);
+            assert_eq!(response(&follow)["message"]["content"], "continue");
+        } else {
+            assert!(matches!(&events[..], [Said::Event(Event::SettingRejected(_))]));
+            assert!(matches!(&follow[..], [Said::Event(Event::Warning(_))]));
+        }
+    }
+}

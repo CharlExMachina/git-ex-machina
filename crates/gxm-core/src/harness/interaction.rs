@@ -82,6 +82,7 @@ pub struct Start {
     pub dir: PathBuf,
     pub prompt: String,
     pub mode: RuntimeMode,
+    pub planning: bool,
     pub history: History,
     pub model: Option<String>,
     pub effort: Option<String>,
@@ -123,6 +124,7 @@ pub enum Command {
     Answer(AskId, Answer),
     SetMode(RuntimeMode),
     SetModel(String),
+    SetPlanning(bool),
     Inspect(super::Inspection),
     Compact,
 }

@@ -127,7 +127,7 @@ impl Driver for ClaudeCode {
                 "--include-partial-messages",
                 "--replay-user-messages",
                 "--permission-mode",
-                mode(start.mode),
+                if start.planning { "plan" } else { mode(start.mode) },
             ]
             .map(str::to_owned),
         );
@@ -147,6 +147,7 @@ impl Driver for ClaudeCode {
         stream.model.clone_from(&start.model);
         stream.effort.clone_from(&start.effort);
         stream.requested = start.mode;
+        stream.planning = start.planning;
         if let super::History::Fork { session, through } = &start.history {
             args.push("--fork-session".to_owned());
             if let Some(cursor) = through {
@@ -233,7 +234,13 @@ impl Stream {
                 Some("tool_use") => {
                     let name = block["name"].as_str().unwrap_or("tool").to_owned();
                     let input = &block["input"];
-                    // As T3 Code classifies Claude's tools: these change files.
+                    if name == "TodoWrite" {
+                        out.extend(control::todos(input));
+                        continue;
+                    }
+                    if name == "ExitPlanMode" {
+                        continue;
+                    }
                     if let ("Edit" | "MultiEdit" | "Write" | "NotebookEdit", Some(path)) =
                         (name.as_str(), input["file_path"].as_str().or(input["notebook_path"].as_str()))
                     {

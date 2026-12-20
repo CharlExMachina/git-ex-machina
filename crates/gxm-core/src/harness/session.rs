@@ -166,7 +166,7 @@ impl Machine {
                 out.push(Effect::Emit(Event::ReportFailed("Wait for this turn to finish first.".into())));
                 return;
             }
-            Command::SetMode(_) | Command::SetModel(_) if self.state != State::Idle => {
+            Command::SetMode(_) | Command::SetModel(_) | Command::SetPlanning(_) if self.state != State::Idle => {
                 out.push(Effect::Emit(Event::SettingRejected(
                     "Wait for this turn to finish before changing settings.".into(),
                 )));
@@ -176,7 +176,8 @@ impl Machine {
         }
         let begins_turn = matches!(command, Command::Prompt(_) | Command::Compact);
         let inspecting = matches!(command, Command::Inspect(_));
-        let waiting = inspecting || matches!(command, Command::SetMode(_) | Command::SetModel(_));
+        let waiting =
+            inspecting || matches!(command, Command::SetMode(_) | Command::SetModel(_) | Command::SetPlanning(_));
         let said = self.protocol.command(command);
         if waiting {
             if let [Said::Event(Event::Warning(why))] = &said[..] {
@@ -250,6 +251,7 @@ impl Machine {
                     match &e {
                         Event::Started { .. } => self.started = true,
                         Event::ModeChanged(_)
+                        | Event::PlanningChanged(_)
                         | Event::ModelChanged(_)
                         | Event::SettingRejected(_)
                         | Event::Report(_)

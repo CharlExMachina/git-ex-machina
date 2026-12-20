@@ -17,7 +17,7 @@ use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
 
-pub use event::{Change, Ending, Event, FileEdit, Tool, Usage};
+pub use event::{Change, Ending, Event, FileEdit, Step, StepStatus, Tool, Usage};
 pub use inspection::{Inspection, Limit, Report, Server};
 pub use interaction::{
     Answer, ApprovalKind, Ask, AskId, Catalog, Choice, Command, History, Model, Prompt, Question, Request, RuntimeMode,

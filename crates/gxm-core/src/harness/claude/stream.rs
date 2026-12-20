@@ -11,6 +11,7 @@ use super::inspect;
 use super::{INIT_ID, initialize, mode, result};
 
 enum Control {
+    Plan(bool),
     Inspect(Inspection),
     Mode(RuntimeMode),
     Model(String),
@@ -23,6 +24,8 @@ pub(super) struct Stream {
     pub model: Option<String>,
     pub effort: Option<String>,
     pub requested: RuntimeMode,
+    pub planning: bool,
+    uncertain: bool,
     pub edits: HashMap<String, (String, FileEdit)>,
     pending: Controls,
     session: Option<String>,
@@ -45,6 +48,8 @@ impl Stream {
             model: None,
             effort: None,
             requested: RuntimeMode::ApprovalRequired,
+            planning: false,
+            uncertain: false,
             edits: HashMap::new(),
             pending: Controls::default(),
             session: None,
@@ -83,13 +88,16 @@ impl Stream {
     }
 
     fn validate(&mut self, response: &Value) -> Result<(), String> {
-        if let Some(actual) = runtime(&response["current_permission_mode"])
-            && actual != self.requested
-        {
+        let actual = &response["current_permission_mode"];
+        if self.planning {
+            if actual != "plan" {
+                return Err("Claude Code did not confirm Plan mode.".into());
+            }
+        } else if !actual.is_null() && runtime(actual) != Some(self.requested) {
+            let reported = runtime(actual).map_or("an unknown mode", RuntimeMode::name);
             return Err(format!(
-                "Requested {} but Claude Code reported {}. Check the provider's permission settings.",
-                self.requested.name(),
-                actual.name()
+                "Requested {} but Claude Code reported {reported}. Check the provider's permission settings.",
+                self.requested.name()
             ));
         }
         if let Some(rows) = response["models"].as_array() {
@@ -143,19 +151,32 @@ impl Stream {
                 Event::ModelChanged(model)
             }
             Control::Mode(requested) => {
-                let actual = runtime(&reply["mode"]).unwrap_or(requested);
-                self.requested = actual;
-                if actual == requested {
-                    Event::ModeChanged(actual)
-                } else {
-                    Event::SettingRejected(format!(
-                        "Requested {} but Claude Code selected {}.",
-                        requested.name(),
-                        actual.name()
-                    ))
+                if runtime(&reply["mode"]) != Some(requested) {
+                    return self.mismatch(reply);
                 }
+                self.uncertain = false;
+                self.requested = requested;
+                Event::ModeChanged(requested)
+            }
+            Control::Plan(on) => {
+                let matches =
+                    if on { reply["mode"] == "plan" } else { runtime(&reply["mode"]) == Some(self.requested) };
+                if !matches {
+                    return self.mismatch(reply);
+                }
+                self.uncertain = false;
+                self.planning = on;
+                Event::PlanningChanged(on)
             }
         }
+    }
+
+    fn mismatch(&mut self, reply: &Value) -> Event {
+        self.uncertain = true;
+        let actual = runtime(&reply["mode"]).map_or("an unknown mode", RuntimeMode::name);
+        Event::SettingRejected(format!(
+            "Claude Code reported {actual}. Confirm permissions again before sending a prompt."
+        ))
     }
 
     fn change(&mut self, setting: Control, request: &Value) -> Vec<Said> {
@@ -300,6 +321,16 @@ impl Protocol for Stream {
         }
         match command {
             Command::Answer(id, answer) => self.pending.answer(id, answer),
+            Command::Prompt(_) | Command::Steer(_) | Command::Compact if self.uncertain => {
+                vec![Said::Event(Event::Warning("Confirm permissions before sending another prompt.".into()))]
+            }
+            Command::SetPlanning(on) => {
+                let policy = if on { "plan" } else { mode(self.requested) };
+                self.change(Control::Plan(on), &json!({"subtype":"set_permission_mode","mode":policy}))
+            }
+            Command::SetMode(_) if self.planning => {
+                vec![Said::Event(Event::SettingRejected("Turn off Plan mode before changing permissions.".into()))]
+            }
             Command::Prompt(prompt) => {
                 self.images = prompt.images;
                 self.message(prompt.text, false)

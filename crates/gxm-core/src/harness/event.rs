@@ -34,6 +34,9 @@ pub enum Event {
     Ask(Ask),
     Resolved(AskId),
     ModeChanged(RuntimeMode),
+    PlanningChanged(bool),
+    Proposal(String),
+    Plan(Vec<Step>),
     ModelChanged(String),
     SettingRejected(String),
     Checkpoint(String),
@@ -48,6 +51,30 @@ pub enum Event {
     PromptRejected(String),
     /// The session is over. Always the last event.
     Ended(Ending),
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Step {
+    pub text: String,
+    pub status: StepStatus,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum StepStatus {
+    Pending,
+    Active,
+    Completed,
+}
+
+impl Step {
+    fn line(&self) -> String {
+        let mark = match self.status {
+            StepStatus::Completed => "✓",
+            StepStatus::Active => "›",
+            StepStatus::Pending => "○",
+        };
+        format!("{mark} {}", self.text)
+    }
 }
 
 /// A tool call, as a person reads it.
@@ -114,6 +141,10 @@ impl Event {
             Event::Usage(u) => format!("{} input · {} output · {} cached tokens", u.input, u.output, u.cached),
             Event::Ask(a) => format!("? {}", a.description()),
             Event::Resolved(_) | Event::Checkpoint(_) => String::new(),
+            Event::PlanningChanged(true) => "Plan mode on".into(),
+            Event::PlanningChanged(false) => "Plan mode off".into(),
+            Event::Proposal(text) => format!("Proposed plan\n{text}"),
+            Event::Plan(steps) => steps.iter().map(Step::line).collect::<Vec<_>>().join("\n"),
             Event::ModeChanged(mode) => format!("Permissions changed to {}", mode.name()),
             Event::ModelChanged(name) => format!("Model changed to {name}"),
             Event::SettingRejected(why) | Event::ReportFailed(why) => format!("! {why}"),

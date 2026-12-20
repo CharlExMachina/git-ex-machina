@@ -10,6 +10,7 @@ pub(super) enum Typed {
     Attach(String),
     Detach,
     Mode(String),
+    Plan(String),
     Model(String),
     Compact,
     Checkpoints,
@@ -28,6 +29,7 @@ impl Typed {
             "/steer" => Typed::Steer(rest.to_owned()),
             "/attach" => Typed::Attach(rest.to_owned()),
             "/detach" => Typed::Detach,
+            "/plan" => Typed::Plan(rest.to_owned()),
             "/mode" => Typed::Mode(rest.to_owned()),
             "/model" => Typed::Model(rest.to_owned()),
             "/checkpoints" => Typed::Checkpoints,
@@ -47,6 +49,7 @@ pub(super) const HELP: &str = "\
   /attach FILE  Attach an image to your next message (repeat for more)
   /detach       Remove pending images
   /interrupt    Stop the running turn (or Ctrl-C)
+  /plan on|off  Use native Plan mode or return to the selected permissions
   /mode MODE    Change permissions between turns: supervised, auto-accept-edits, auto, full-access
   /model NAME   Switch to a listed model between turns, or use default
   /usage        Check the current account’s usage limits

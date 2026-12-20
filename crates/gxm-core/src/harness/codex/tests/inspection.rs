@@ -75,3 +75,39 @@ fn skill_discovery_uses_the_threads_folder_and_omits_disabled_entries() {
     let reply = json!({"id":sent[0]["id"],"result":{"data":[{"skills":[{"name":"lint","enabled":true},{"name":"gone","enabled":false},{"name":"lint"}]}]}});
     assert_eq!(events(&s.feed(&reply.to_string())), [Event::Report(Report::Skills(vec!["lint".into()]))]);
 }
+
+#[test]
+fn a_proposal_and_its_progress_belong_only_to_the_turn_we_started() {
+    let mut s = live(RuntimeMode::ApprovalRequired);
+    let frame = |turn: &str| {
+        json!({"method":"item/completed","params":{"threadId":THREAD,"turnId":turn,"item":{"type":"plan","id":"p","text":"Refactor the parser."}}}).to_string()
+    };
+    assert!(s.feed(&frame("elsewhere")).is_empty());
+    let proposal = events(&s.feed(&frame(TURN)));
+    assert!(
+        proposal.iter().any(|e| e.line().contains("Proposed plan") && e.line().contains("Refactor the parser.")),
+        "{proposal:?}"
+    );
+    let update = json!({"method":"turn/plan/updated","params":{"threadId":THREAD,"turnId":TURN,"plan":[{"step":"Run tests","status":"inProgress"},{"step":"Report","status":"pending"}]}});
+    let report = events(&s.feed(&update.to_string()));
+    assert!(report.iter().any(|e| e.line().contains("Run tests") && e.line().contains("Report")), "{report:?}");
+}
+
+#[test]
+fn codex_uses_its_own_plan_instructions_and_clears_them_before_implementation() {
+    let mut s = session(RuntimeMode::AutoAcceptEdits, |r| {
+        r.planning = true;
+        r.effort = Some("medium".into());
+    });
+    let first = s.open_thread();
+    assert_eq!(
+        first["params"]["collaborationMode"],
+        json!({"mode":"plan","settings":{"model":"gpt-6-luna","reasoning_effort":"medium"}})
+    );
+    assert_eq!(first["params"]["sandboxPolicy"]["type"], "readOnly");
+    s.feed_all(&[TURN_ANSWER, COMPLETED]);
+    assert_eq!(s.p.command(Command::SetPlanning(false)), [Said::Event(Event::PlanningChanged(false))]);
+    let next = sent(&s.p.command(Command::Prompt("implement".into())));
+    assert_eq!(next[0]["params"]["collaborationMode"]["mode"], "default");
+    assert_eq!(next[0]["params"]["sandboxPolicy"]["type"], "workspaceWrite");
+}

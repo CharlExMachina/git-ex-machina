@@ -52,6 +52,7 @@ pub fn converse(env: &Env, cwd: &Path, o: Options, chat: bool, out: &mut impl Wr
         dir: o.dir,
         prompt: o.prompt,
         mode: o.mode,
+        planning: o.planning,
         history: o.history,
         model: o.model,
         effort: o.effort,
