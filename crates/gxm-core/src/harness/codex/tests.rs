@@ -5,7 +5,7 @@
 //! Frames come from T3 Code's recorded fixtures (`message_steering`, `turn_interrupt`,
 //! `tool_call_restricted_granular`, `plan_questions`, `subagent_v2_approval`,
 //! `provider_thread_resume`), sanitized and trimmed, with request ids as this driver numbers
-//! them: `initialize` 1, the thread 2, the first turn 3.
+//! them: `initialize` 1, the thread 2, config 3, the first turn 4.
 
 use std::path::PathBuf;
 
@@ -26,9 +26,9 @@ const CHILD_TURN: &str = "01a0da41-bcb8-7a32-ad7a-f16d41eac795";
 
 const INITIALIZED: &str = r#"{"id":1,"result":{"userAgent":"codex_cli_rs/0.178.0 (Debian 13.0.0; x86_64)","codexHome":"/home/replay-user/.codex","platformFamily":"unix","platformOs":"linux"}}"#;
 const OPENED: &str = r#"{"id":2,"result":{"thread":{"id":"01a0d5ed-65ea-7d42-b8e9-d06f045cfa86","sessionId":"01a0d5ed-65ea-7d42-b8e9-d06f045cfa86","parentThreadId":null,"preview":"","ephemeral":false,"modelProvider":"openai","model":"gpt-6-luna","status":{"type":"idle"},"cwd":"<cwd>","cliVersion":"0.178.0","turns":[]},"model":"gpt-6-luna","modelProvider":"openai","cwd":"<cwd>","approvalPolicy":"untrusted","approvalsReviewer":"user","sandbox":{"type":"readOnly"}}}"#;
-const TURN_ANSWER: &str = r#"{"id":3,"result":{"turn":{"id":"01a0d5ed-670e-7032-9a87-707c736491a6","items":[],"itemsView":"notLoaded","status":"inProgress","error":null}}}"#;
+const TURN_ANSWER: &str = r#"{"id":4,"result":{"turn":{"id":"01a0d5ed-670e-7032-9a87-707c736491a6","items":[],"itemsView":"notLoaded","status":"inProgress","error":null}}}"#;
 const TURN_STARTED: &str = r#"{"method":"turn/started","params":{"threadId":"01a0d5ed-65ea-7d42-b8e9-d06f045cfa86","turn":{"id":"01a0d5ed-670e-7032-9a87-707c736491a6","items":[],"status":"inProgress","error":null}}}"#;
-const COMPLETED: &str = r#"{"method":"turn/completed","params":{"threadId":"01a0d5ed-65ea-7d42-b8e9-d06f045cfa86","turn":{"id":"01a0d5ed-670e-7032-9a87-707c736491a6","items":[],"status":"completed","error":null,"durationMs":9924}}}"#;
+pub(super) const COMPLETED: &str = r#"{"method":"turn/completed","params":{"threadId":"01a0d5ed-65ea-7d42-b8e9-d06f045cfa86","turn":{"id":"01a0d5ed-670e-7032-9a87-707c736491a6","items":[],"status":"completed","error":null,"durationMs":9924}}}"#;
 const INTERRUPTED: &str = r#"{"method":"turn/completed","params":{"threadId":"01a0d5ed-65ea-7d42-b8e9-d06f045cfa86","turn":{"id":"01a0d5ed-670e-7032-9a87-707c736491a6","items":[],"status":"interrupted","error":null,"durationMs":1544}}}"#;
 const CONFIG_WARNING: &str =
     r#"{"method":"configWarning","params":{"summary":"Codex could not find bubblewrap on PATH.","details":null}}"#;
@@ -49,7 +49,22 @@ pub(super) struct Session {
 impl Session {
     /// What a frame means; `<cwd>` stands for the session's folder.
     pub(super) fn feed(&mut self, frame: &str) -> Vec<Said> {
-        self.p.line(&frame.replace("<cwd>", &self.cwd))
+        let replies = self.p.line(&frame.replace("<cwd>", &self.cwd));
+        self.with_defaults(replies)
+    }
+
+    pub(super) fn prompt(&mut self, text: &str) -> Vec<Said> {
+        let replies = self.p.command(Command::Prompt(text.into()));
+        self.with_defaults(replies)
+    }
+
+    /// Supply the ordinary empty config. The summary tests exercise the round trip itself.
+    fn with_defaults(&mut self, mut replies: Vec<Said>) -> Vec<Said> {
+        if let Some(read) = sent(&replies).iter().find(|r| r["method"] == "config/read") {
+            replies.retain(|s| !matches!(s, Said::Reply(_) | Said::Alarm(_, _)));
+            replies.extend(self.p.line(&json!({"id":read["id"],"result":{"config":{}}}).to_string()));
+        }
+        replies
     }
 
     pub(super) fn feed_all(&mut self, frames: &[&str]) -> Vec<Said> {
@@ -132,7 +147,7 @@ fn the_opening_prompt_runs_in_a_thread_scoped_to_the_canonical_folder() {
     assert_eq!(said[0], Said::Event(Event::Started { session: THREAD.to_owned() }));
     assert!(!said.contains(&Said::TurnStarted), "a turn Codex hasn't named can't be interrupted yet: {said:?}");
     let turn = &sent(&said)[0];
-    assert_eq!((turn["id"].as_u64(), turn["method"].as_str()), (Some(3), Some("turn/start")));
+    assert_eq!((turn["id"].as_u64(), turn["method"].as_str()), (Some(4), Some("turn/start")));
     let input = json!([
         { "type": "text", "text": "Resolve the conflicts" },
         { "type": "localImage", "path": "/tmp/screenshot.png" },
@@ -149,7 +164,7 @@ fn the_opening_prompt_runs_in_a_thread_scoped_to_the_canonical_folder() {
     let stop = sent(&s.p.interrupt());
     assert_eq!(stop[0]["method"], "turn/interrupt");
     assert_eq!(stop[0]["params"], json!({ "threadId": THREAD, "turnId": TURN }));
-    assert_eq!(s.feed(r#"{"id":4,"result":{}}"#), []);
+    assert_eq!(s.feed(r#"{"id":5,"result":{}}"#), []);
     assert_eq!(s.feed(INTERRUPTED), [Said::TurnEnded(Ending::Stopped)]);
 }
 
@@ -203,7 +218,10 @@ fn a_resumed_thread_must_be_the_one_asked_for_in_this_folder() {
     other.p.open();
     assert_eq!(sent(&other.feed(INITIALIZED))[1]["params"]["sandbox"], "danger-full-access");
     let failed = other.feed(OPENED);
-    assert_eq!(failed, [Said::TurnEnded(Ending::Failed(format!("Codex opened thread {THREAD}, not {resumed}")))]);
+    assert_eq!(
+        failed,
+        [Said::TurnEnded(Ending::Failed(format!("Codex opened thread {THREAD}, not {resumed}").into()))]
+    );
 }
 
 #[test]
@@ -215,21 +233,21 @@ fn a_thread_codex_opens_elsewhere_or_not_at_all_fails_the_opening_turn_once() {
     let failed = s.feed(&moved);
     assert_eq!(
         failed,
-        [Said::TurnEnded(Ending::Failed(format!("Codex opened the thread in /somewhere/else, not {}", s.cwd)))]
+        [Said::TurnEnded(Ending::Failed(format!("Codex opened the thread in /somewhere/else, not {}", s.cwd).into()))]
     );
     assert!(s.feed(TURN_ANSWER).is_empty(), "nothing more happens");
-    assert_eq!(s.p.command(Command::Prompt("again".into())), [warning("Codex's session didn't start.")]);
+    assert_eq!(s.prompt("again"), [warning("Codex's session didn't start.")]);
 
     let mut nameless = session(RuntimeMode::ApprovalRequired, |_| {});
     nameless.p.open();
     nameless.feed(INITIALIZED);
     let failed = nameless.feed(r#"{"id":2,"result":{"thread":{"cwd":"<cwd>"},"cwd":"<cwd>"}}"#);
-    assert_eq!(failed, [Said::TurnEnded(Ending::Failed("Codex opened no thread".to_owned()))]);
+    assert_eq!(failed, [Said::TurnEnded(Ending::Failed("Codex opened no thread".into()))]);
 
     let mut refused = session(RuntimeMode::ApprovalRequired, |_| {});
     refused.p.open();
     let failed = refused.feed(r#"{"id":1,"error":{"code":-32603,"message":"failed to load config.toml"}}"#);
-    assert_eq!(failed, [Said::TurnEnded(Ending::Failed("failed to load config.toml".to_owned()))]);
+    assert_eq!(failed, [Said::TurnEnded(Ending::Failed("failed to load config.toml".into()))]);
 }
 
 #[test]
@@ -295,13 +313,15 @@ fn messages_stream_with_stable_ids_then_end_with_their_final_text() {
 fn tools_edits_usage_and_errors_become_events() {
     let mut s = live(RuntimeMode::FullAccess);
     let said = s.feed_all(&[COMMAND, MCP, SEARCHED, CHANGING, CHANGED, DECLINED_CHANGE, USAGE]);
-    let named = |n: &str, d: &str| Event::Tool(Tool { name: n.to_owned(), detail: d.to_owned() });
+    let named = |id: &str, n: &str, d: &str| {
+        Event::Tool(Tool { id: id.to_owned(), name: n.to_owned(), detail: d.to_owned(), by: None })
+    };
     assert_eq!(
         events(&said),
         [
-            named("command", "git status"),
-            named("github.search_issues", ""),
-            named("web search", "codex app-server schema"),
+            named("exec-1a2d", "command", "git status"),
+            named("mcp-1", "github.search_issues", ""),
+            named("ws-1", "web search", "codex app-server schema"),
             Event::Edit(vec![
                 FileEdit { path: "src/lib.rs".to_owned(), change: Change::Modified },
                 FileEdit { path: "NOTES.md".to_owned(), change: Change::Added },
@@ -317,7 +337,7 @@ fn tools_edits_usage_and_errors_become_events() {
     assert_eq!(s.feed(&error(true, "Reconnecting 1/5")), [warning("Reconnecting 1/5")]);
     assert!(s.feed(&error(false, "You have hit your usage limit.")).is_empty());
     let failed = s.feed(&COMPLETED.replace(r#""status":"completed""#, r#""status":"failed""#));
-    assert_eq!(failed, [Said::TurnEnded(Ending::Failed("You have hit your usage limit.".to_owned()))]);
+    assert_eq!(failed, [Said::TurnEnded(Ending::Failed("You have hit your usage limit.".into()))]);
 }
 
 #[test]
@@ -338,7 +358,7 @@ fn a_subagents_traffic_and_a_finished_turns_late_words_are_not_this_turns() {
 fn an_idle_conversation_takes_prompts_and_compactions_and_a_live_one_is_steered() {
     let mut s = live(RuntimeMode::ApprovalRequired);
     let busy = warning("Codex is working on a turn: steer it, or wait for it to end.");
-    assert_eq!(s.p.command(Command::Prompt("and another".into())), std::slice::from_ref(&busy));
+    assert_eq!(s.prompt("and another"), std::slice::from_ref(&busy));
     assert_eq!(s.p.command(Command::Compact), std::slice::from_ref(&busy));
     let steer = sent(&s.p.command(Command::Steer("Actually, use rebase".to_owned())));
     assert_eq!(steer[0]["method"], "turn/steer");
@@ -346,7 +366,13 @@ fn an_idle_conversation_takes_prompts_and_compactions_and_a_live_one_is_steered(
     assert_eq!(steer[0]["params"], p);
     let refused =
         format!(r#"{{"id":{},"error":{{"code":-32600,"message":"expected turn mismatch"}}}}"#, steer[0]["id"]);
-    assert_eq!(s.feed(&refused), [warning("Codex didn't take the message: expected turn mismatch")]);
+    assert_eq!(
+        s.feed(&refused),
+        [Said::Event(Event::SteerRejected {
+            text: "Actually, use rebase".into(),
+            reason: "expected turn mismatch".into(),
+        })]
+    );
     let changed = events(&s.p.command(Command::SetMode(RuntimeMode::FullAccess)));
     assert_eq!(changed[0], Event::ModeChanged(RuntimeMode::FullAccess));
     assert_eq!(changed[1], Event::Progress("Codex takes the new permissions from its next turn.".to_owned()));
@@ -354,11 +380,11 @@ fn an_idle_conversation_takes_prompts_and_compactions_and_a_live_one_is_steered(
     assert_eq!(s.p.command(Command::Steer("late".to_owned())), [warning("No turn is running to steer.")]);
 
     // The next prompt is a turn of its own, in the mode now chosen.
-    let next = sent(&s.p.command(Command::Prompt("Now run the tests".into())));
+    let next = sent(&s.prompt("Now run the tests"));
     assert_eq!(next[0]["method"], "turn/start");
     assert_eq!(next[0]["params"]["sandboxPolicy"]["type"], "dangerFullAccess");
     assert_eq!(next[0]["params"]["input"], json!([{ "type": "text", "text": "Now run the tests" }]));
-    assert_eq!(s.p.command(Command::Prompt("twice".into())), [busy]);
+    assert_eq!(s.prompt("twice"), [busy]);
     let second = "01a0d5ed-7777-7032-9a87-707c736491a6";
     let answer = format!(
         r#"{{"id":{},"result":{{"turn":{{"id":"{second}","items":[],"status":"inProgress"}}}}}}"#,
@@ -390,11 +416,11 @@ fn an_idle_conversation_takes_prompts_and_compactions_and_a_live_one_is_steered(
     assert_eq!(s.feed(&elsewhere(INTERRUPTED, THREAD, own)), [Said::TurnEnded(Ending::Stopped)]);
 
     // A turn Codex won't start ends failed, and the conversation carries on.
-    let retry = sent(&s.p.command(Command::Prompt("once more".into())));
+    let retry = sent(&s.prompt("once more"));
     let refused =
         format!(r#"{{"id":{},"error":{{"code":-32600,"message":"model gpt-0 is not supported"}}}}"#, retry[0]["id"]);
-    assert_eq!(s.feed(&refused), [Said::TurnEnded(Ending::Failed("model gpt-0 is not supported".to_owned()))]);
-    assert_eq!(sent(&s.p.command(Command::Prompt("and again".into())))[0]["method"], "turn/start");
+    assert_eq!(s.feed(&refused), [Said::TurnEnded(Ending::Failed("model gpt-0 is not supported".into()))]);
+    assert_eq!(sent(&s.prompt("and again"))[0]["method"], "turn/start");
 }
 
 #[test]
@@ -577,3 +603,27 @@ fn an_account_restricting_approvals_is_not_offered_every_mode() {
 }
 
 mod inspection;
+
+mod effort;
+mod summary;
+mod tools;
+
+#[test]
+fn codex_can_reject_a_sign_in_or_limit_before_a_turn_starts() {
+    use crate::harness::{Cause, Failure};
+    let mut s = session(RuntimeMode::ApprovalRequired, |_| {});
+    s.p.open();
+    s.feed(INITIALIZED);
+    let denied = s.feed(
+        r#"{"id":2,"error":{"code":-32603,"message":"Request refused","data":{"codexErrorInfo":"unauthorized"}}}"#,
+    );
+    assert_eq!(denied, [Said::TurnEnded(Ending::Failed(Failure::new(Cause::SignIn, "Request refused")))]);
+    let mut s = session(RuntimeMode::ApprovalRequired, |_| {});
+    s.open_thread();
+    let limited = s.feed(r#"{"id":4,"error":{"code":-32603,"message":"Request refused","data":{"codexErrorInfo":"usageLimitExceeded"}}}"#);
+    assert_eq!(
+        limited,
+        [Said::TurnEnded(Ending::Failed(Failure::new(Cause::Limit { reset: None }, "Request refused")))]
+    );
+    assert_eq!(sent(&s.prompt("Try again"))[0]["method"], "turn/start");
+}

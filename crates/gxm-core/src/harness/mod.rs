@@ -4,13 +4,19 @@
 mod capabilities;
 mod claude;
 mod codex;
+pub mod display;
 mod event;
+mod failure;
 mod form;
+mod history;
 mod inspection;
 mod interaction;
+mod notice;
+mod outcome;
 mod probe;
 mod process;
 mod profile;
+mod redact;
 mod run;
 pub mod session;
 
@@ -19,13 +25,17 @@ use std::path::{Path, PathBuf};
 use serde::{Deserialize, Serialize};
 
 pub use capabilities::{Capabilities, Capability};
-pub use event::{Change, Ending, Event, FileEdit, Step, StepStatus, Tool, Usage};
+pub use event::{Change, Ending, Event, FileEdit, Step, StepStatus, TaskUpdate, Tool, Usage};
+pub use failure::{Cause, Failure};
+pub use history::{Archive, Exchange, PastSession, Transcript};
 pub use inspection::{Inspection, Limit, Report, Server};
 pub use interaction::{
     Answer, ApprovalKind, Ask, AskId, Catalog, Choice, Command, Grants, History, Model, Prompt, Question, Request,
     RuntimeMode, Start,
 };
-pub use process::Startup;
+pub use notice::Notice;
+pub use outcome::{Tail, ToolEnd, ToolStatus};
+pub use process::{Startup, emergency_shutdown};
 pub use profile::{Profile, Settings, choice, configure, prefer, settings};
 pub use run::{Session, Wake};
 
@@ -122,6 +132,20 @@ pub type Prepared = (Vec<String>, Box<dyn session::Protocol>);
 pub trait Driver: Send + Sync {
     fn harness(&self) -> Harness;
     fn capabilities(&self) -> Capabilities;
+    /// Modes the adapter can express. The account or project can restrict these further.
+    fn modes(&self) -> &'static [RuntimeMode] {
+        &[RuntimeMode::ApprovalRequired]
+    }
+    fn check_mode(&self, mode: RuntimeMode) -> Result<(), String> {
+        if self.modes().contains(&mode) {
+            Ok(())
+        } else {
+            Err(format!("{} doesn't support {}.", self.name(), mode.name()))
+        }
+    }
+    fn archive(&self) -> Option<&dyn Archive> {
+        None
+    }
     /// `Claude Code`.
     fn name(&self) -> &'static str;
     /// The command on the path: `claude`.
@@ -214,7 +238,16 @@ impl Profile {
         let (context, program) = self.resolve(env)?;
         let request = self.apply(start)?;
         let driver = self.harness.driver();
+        driver.check_mode(request.mode)?;
         driver.capabilities().check_start(&request, ongoing)?;
+        if let Some(id) = request.history.source() {
+            let archive = driver.archive().ok_or("This agent can't verify a saved conversation in this folder.")?;
+            if let Some(checkpoint) = request.history.checkpoint() {
+                archive.read(&context, &program, &request.dir, id)?.through(checkpoint)?;
+            } else {
+                archive.check_session(&context, &program, &request.dir, id)?;
+            }
+        }
         let (args, protocol) = driver.prepare(&context, &program, &request, ongoing)?;
         run::spawn(&context, self.harness, &request, run::Launch { program, args, protocol }, wake, ongoing)
     }

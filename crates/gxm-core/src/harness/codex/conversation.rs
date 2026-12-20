@@ -6,17 +6,20 @@
 
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
+use std::time::Duration;
 
 use serde_json::{Value, json};
 
 use super::asks::{self, Asks, Kind};
-use super::children::Children;
-use super::files::{changes, preview};
+use super::failure;
 use super::inspect;
+use super::notices::{self, Notices};
+use super::turn::Turn;
 use super::{already_initialized, client, initialized, policy, refusal};
-use crate::harness::event::{Ending, Event, Tool, Usage};
+use crate::harness::event::{Ending, Event, Usage};
+use crate::harness::redact::redact;
 use crate::harness::session::{Protocol, Said};
-use crate::harness::{Catalog, Command, History, Inspection, RuntimeMode, Start};
+use crate::harness::{Catalog, Command, Failure, History, Inspection, RuntimeMode, Start};
 
 /// Where the conversation is.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -27,6 +30,8 @@ enum Phase {
     Opening,
     /// The thread, with no turn running: it takes a prompt or a compaction.
     Idle,
+    /// Waiting for the worktree settings before sending the next prompt.
+    Reading(u64),
     /// A turn was asked for and Codex hasn't named it yet.
     Starting,
     /// The turn Codex named: what it says is the turn's, and it can be steered or interrupted.
@@ -40,9 +45,10 @@ enum Call {
     Initialize,
     Inspect(Inspection, inspect::Pages),
     Open,
+    Config(Vec<Value>),
     Turn,
     Compact,
-    Steer,
+    Steer(String),
     Interrupt,
 }
 
@@ -54,6 +60,7 @@ pub(super) struct Conversation {
     checkpoint: Option<String>,
     model: Option<String>,
     effort: Option<String>,
+    native_effort: Option<String>,
     mode: RuntimeMode,
     planning: bool,
     /// The prompt the session opened with, until its turn is asked for.
@@ -68,18 +75,7 @@ pub(super) struct Conversation {
     ended: HashSet<String>,
     turn: Turn,
     asks: Asks,
-}
-
-/// What the live turn has said so far.
-#[derive(Default)]
-struct Turn {
-    children: Children,
-    /// The last error Codex didn't retry, for a turn that then fails without saying why.
-    error: Option<String>,
-    /// Messages that streamed, so each ends with its final text even when that's empty.
-    streamed: HashSet<String>,
-    /// The files each change item touches, which its approval doesn't repeat.
-    changes: HashMap<String, String>,
+    notices: Notices,
 }
 
 impl Conversation {
@@ -92,6 +88,7 @@ impl Conversation {
             checkpoint: None,
             model: start.model.clone(),
             effort: start.effort.clone(),
+            native_effort: None,
             mode: start.mode,
             planning: start.planning,
             opening: Some(input),
@@ -103,6 +100,7 @@ impl Conversation {
             ended: HashSet::new(),
             turn: Turn::default(),
             asks: Asks::default(),
+            notices: Notices::default(),
         }
     }
 
@@ -122,7 +120,9 @@ impl Conversation {
         match self.phase {
             Phase::Idle => Ok(()),
             Phase::Handshake | Phase::Opening => Err("Codex is still starting."),
-            Phase::Starting | Phase::Live(_) => Err("Codex is working on a turn: steer it, or wait for it to end."),
+            Phase::Reading(_) | Phase::Starting | Phase::Live(_) => {
+                Err("Codex is working on a turn: steer it, or wait for it to end.")
+            }
             Phase::Closed => Err("Codex's session didn't start."),
         }
     }
@@ -139,18 +139,28 @@ impl Conversation {
             },
             (Call::Initialize, None) => self.handshaken(),
             (Call::Initialize, Some(_)) if already_initialized(v) => self.handshaken(),
-            (Call::Initialize | Call::Open, Some(why)) => self.fail(why),
+            (Call::Initialize | Call::Open, Some(why)) => self.fail(failure::refused(&v["error"], &why)),
             (Call::Open, None) => self.opened(&v["result"]),
+            (Call::Config(input), _) => {
+                let summary = match &v["result"]["config"]["model_reasoning_summary"] {
+                    Value::Null if v["result"]["config"].is_object() => Some("auto"),
+                    Value::String(s) if matches!(s.as_str(), "auto" | "none" | "detailed" | "concise") => {
+                        Some(s.as_str())
+                    }
+                    _ => None,
+                };
+                vec![self.start(input, summary)]
+            }
             (Call::Turn, None) => match v["result"]["turn"]["id"].as_str() {
                 Some(turn) => self.named(turn, true),
-                None => self.not_started("Codex started no turn".to_owned()),
+                None => self.not_started("Codex started no turn"),
             },
-            (Call::Turn | Call::Compact, Some(why)) => self.not_started(why),
-            (Call::Steer, Some(why)) => vec![warn(format!("Codex didn't take the message: {why}"))],
+            (Call::Turn | Call::Compact, Some(why)) => self.not_started(failure::refused(&v["error"], &why)),
+            (Call::Steer(text), Some(why)) => vec![event(Event::SteerRejected { text, reason: why })],
             (Call::Interrupt, Some(why)) if matches!(self.phase, Phase::Live(_)) => {
                 vec![warn(format!("Codex couldn't stop the turn: {why}"))]
             }
-            (Call::Compact | Call::Steer | Call::Interrupt, _) => Vec::new(),
+            (Call::Compact | Call::Steer(_) | Call::Interrupt, _) => Vec::new(),
         }
     }
 
@@ -193,14 +203,14 @@ impl Conversation {
     /// Codex opened a thread: it must be the one asked for, in the session's folder.
     fn opened(&mut self, r: &Value) -> Vec<Said> {
         let Some(thread) = r["thread"]["id"].as_str().filter(|t| !t.is_empty()) else {
-            return self.fail("Codex opened no thread".to_owned());
+            return self.fail("Codex opened no thread");
         };
         match &self.history {
             History::Resume(asked) if asked != thread => {
                 return self.fail(format!("Codex opened thread {thread}, not {asked}"));
             }
             History::Fork { session, .. } if session == thread => {
-                return self.fail("Codex returned the original thread instead of a fork.".into());
+                return self.fail("Codex returned the original thread instead of a fork.");
             }
             _ => {}
         }
@@ -216,8 +226,9 @@ impl Conversation {
                 .filter(|m| !m.is_empty())
                 .map(str::to_owned);
         }
+        self.native_effort = r["reasoningEffort"].as_str().filter(|s| !s.is_empty()).map(str::to_owned);
         if self.planning && self.model.is_none() {
-            return self.fail("Codex did not name a model for Plan mode.".into());
+            return self.fail("Codex did not name a model for Plan mode.");
         }
         self.thread = Some(thread.to_owned());
         self.phase = Phase::Idle;
@@ -225,23 +236,30 @@ impl Conversation {
         if std::mem::take(&mut self.stop) {
             out.push(Said::TurnEnded(Ending::Stopped));
         } else if let Some(input) = self.opening.take() {
-            out.push(self.start(input));
+            out.extend(self.prepare(input));
         }
         out
     }
 
     /// The session couldn't open its thread, so its opening turn is over before it began.
-    fn fail(&mut self, why: String) -> Vec<Said> {
+    fn fail(&mut self, why: impl Into<Failure>) -> Vec<Said> {
         self.phase = Phase::Closed;
         self.opening = None;
-        vec![Said::TurnEnded(if std::mem::take(&mut self.stop) { Ending::Stopped } else { Ending::Failed(why) })]
+        vec![Said::TurnEnded(if std::mem::take(&mut self.stop) { Ending::Stopped } else { Ending::Failed(why.into()) })]
     }
 
     fn permissions(&self) -> RuntimeMode {
         if self.planning { RuntimeMode::ApprovalRequired } else { self.mode }
     }
 
-    fn start(&mut self, input: Vec<Value>) -> Said {
+    fn prepare(&mut self, input: Vec<Value>) -> Vec<Said> {
+        let id = self.next;
+        self.phase = Phase::Reading(id);
+        let params = json!({"cwd": self.folder(), "includeLayers": false});
+        vec![self.call(Call::Config(input), "config/read", params), Said::Alarm(Duration::from_secs(2), id.to_string())]
+    }
+
+    fn start(&mut self, input: Vec<Value>, summary: Option<&str>) -> Said {
         self.phase = Phase::Starting;
         let p = policy(self.permissions());
         let mut params = json!({
@@ -252,13 +270,17 @@ impl Conversation {
             "sandboxPolicy": p.sandbox,
         });
         params["input"] = Value::Array(input);
-        if let Some(model) = &self.model {
-            params["model"] = json!(model);
-            params["collaborationMode"] = super::plan::mode(self.planning, model, self.effort.as_deref());
+        if let Some(summary) = summary {
+            params["summary"] = json!(summary);
         }
-        if let Some(effort) = &self.effort {
-            params["effort"] = json!(effort);
-        }
+        super::plan::configure(
+            &mut params,
+            self.planning,
+            self.model.as_deref(),
+            self.catalog.as_ref(),
+            self.effort.as_deref(),
+            self.native_effort.as_deref(),
+        );
         self.call(Call::Turn, "turn/start", params)
     }
 
@@ -283,12 +305,12 @@ impl Conversation {
     }
 
     /// Codex wouldn't start the turn asked for.
-    fn not_started(&mut self, why: String) -> Vec<Said> {
+    fn not_started(&mut self, why: impl Into<Failure>) -> Vec<Said> {
         if self.phase != Phase::Starting {
             return Vec::new();
         }
         self.phase = Phase::Idle;
-        vec![Said::TurnEnded(if std::mem::take(&mut self.stop) { Ending::Stopped } else { Ending::Failed(why) })]
+        vec![Said::TurnEnded(if std::mem::take(&mut self.stop) { Ending::Stopped } else { Ending::Failed(why.into()) })]
     }
 
     fn interrupt_turn(&mut self, turn: &str) -> Said {
@@ -300,13 +322,11 @@ impl Conversation {
         let ending = match turn["status"].as_str() {
             Some("completed") => Ending::Completed,
             Some("interrupted") => Ending::Stopped,
-            _ => Ending::Failed(
-                turn["error"]["message"]
-                    .as_str()
-                    .map(str::to_owned)
-                    .or_else(|| self.turn.error.take())
-                    .unwrap_or_else(|| "Codex's turn failed".to_owned()),
-            ),
+            _ => Ending::Failed(failure::ending(
+                failure::reported(&turn["error"]),
+                self.turn.error.take(),
+                self.turn.reset,
+            )),
         };
         let Phase::Live(id) = std::mem::replace(&mut self.phase, Phase::Idle) else { return Vec::new() };
         let mut out = self.asks.end(&id);
@@ -321,7 +341,7 @@ impl Conversation {
     /// anything else is refused in Codex's terms, so nothing waits on an answer that won't come.
     fn request(&mut self, rpc: &Value, method: &str, params: &Value) -> Vec<Said> {
         let Some(kind) = Kind::of(method) else { return vec![asks::unknown(rpc, method)] };
-        let child = params["threadId"].as_str().and_then(|id| self.turn.children.get(id));
+        let child = kind.thread(params).and_then(|id| self.turn.children.get(id));
         let changes = child.map_or(&self.turn.changes, |c| &c.changes);
         let mut asked = match asks::read(kind, params, &self.cwd, changes) {
             Ok(asked) => asked,
@@ -349,7 +369,11 @@ impl Conversation {
 
     fn notification(&mut self, method: &str, p: &Value) -> Vec<Said> {
         if method == "account/rateLimits/updated" {
+            self.turn.reset = failure::reset(&p["rateLimits"]).or(self.turn.reset);
             return inspect::warning(&p["rateLimits"]).into_iter().map(warn).collect();
+        }
+        if method == "mcpServer/startupStatus/updated" {
+            return self.notices.mcp(p, self.thread.as_deref());
         }
         let ours = self.thread.is_some() && p["threadId"].as_str() == self.thread.as_deref();
         let live = match &self.phase {
@@ -360,7 +384,8 @@ impl Conversation {
             && live.is_some()
             && let Some(parent) = self.thread.as_deref()
         {
-            return self.turn.children.notification(parent, method, p, &self.cwd, &mut self.asks);
+            let turn = &mut self.turn;
+            return turn.children.notification(parent, method, p, &self.cwd, &mut self.asks, &mut turn.tools);
         }
         let in_turn = ours && live.is_some() && p["turnId"].as_str() == live;
         let ends_turn = ours && live.is_some() && p["turn"]["id"].as_str() == live;
@@ -372,8 +397,16 @@ impl Conversation {
             }
             "warning" if ours => p["message"].as_str().map(|m| vec![warn(m.to_owned())]).unwrap_or_default(),
             "turn/plan/updated" if in_turn => super::plan::steps(&p["plan"]),
-            "item/started" if in_turn => self.item_started(&p["item"]),
-            "item/completed" if in_turn => self.item_completed(&p["item"]),
+            "item/started" if in_turn => self.turn.item_started(&p["item"], &self.cwd, &mut self.asks),
+            "item/completed" if in_turn => self.turn.item_completed(&p["item"], &self.cwd, &mut self.asks),
+            "item/commandExecution/outputDelta" if in_turn => self.turn.tools.streamed(p),
+            "item/autoApprovalReview/completed" if in_turn => self.turn.tools.reviewed(p, None),
+            "item/reasoning/summaryTextDelta" if in_turn => {
+                self.turn.tools.summarized(p);
+                Vec::new()
+            }
+            "model/rerouted" if in_turn => notices::rerouted(p, None),
+            "hook/completed" if in_turn || (ours && p["turnId"].is_null()) => notices::hook(p),
             "item/agentMessage/delta" if in_turn => {
                 let (Some(item), Some(text)) = (p["itemId"].as_str(), p["delta"].as_str()) else { return Vec::new() };
                 self.turn.streamed.insert(item.to_owned());
@@ -386,73 +419,13 @@ impl Conversation {
                 let (input, output, cached) = (count("inputTokens"), count("outputTokens"), count("cachedInputTokens"));
                 vec![event(Event::Usage(Usage { input, output, cached, window }))]
             }
+            "error" if in_turn && p["willRetry"].as_bool() == Some(true) => {
+                vec![warn(redact(p["error"]["message"].as_str().unwrap_or("Codex is retrying a request")))]
+            }
             "error" if in_turn => {
-                let why = p["error"]["message"].as_str().unwrap_or("Codex reported an error").to_owned();
-                if p["willRetry"].as_bool() == Some(true) {
-                    vec![warn(why)]
-                } else {
-                    self.turn.error = Some(why);
-                    Vec::new()
-                }
-            }
-            _ => Vec::new(),
-        }
-    }
-
-    fn item_started(&mut self, item: &Value) -> Vec<Said> {
-        let text = |k: &str| item[k].as_str().unwrap_or_default();
-        match text("type") {
-            "commandExecution" => {
-                tool("command", item["commandActions"][0]["command"].as_str().unwrap_or(text("command")))
-            }
-            "mcpToolCall" => tool(&format!("{}.{}", text("server"), text("tool")), ""),
-            "dynamicToolCall" => tool(text("tool"), ""),
-            "subAgentActivity" => self.activity(item),
-            "fileChange" => {
-                self.turn.changes.insert(text("id").to_owned(), preview(item, &self.cwd));
+                self.turn.error = Some(failure::reported(&p["error"]));
                 Vec::new()
             }
-            _ => Vec::new(),
-        }
-    }
-
-    fn activity(&mut self, item: &Value) -> Vec<Said> {
-        let mut out = self.turn.children.activity(item, &mut self.asks);
-        if item["kind"] == "started" {
-            out.extend(tool("subagent", item["agentPath"].as_str().unwrap_or_default()));
-        }
-        out
-    }
-
-    fn item_completed(&mut self, item: &Value) -> Vec<Said> {
-        let id = item["id"].as_str().unwrap_or_default();
-        match item["type"].as_str().unwrap_or_default() {
-            "subAgentActivity" => self.activity(item),
-            "agentMessage" => {
-                let text = item["text"].as_str().unwrap_or_default();
-                let streamed = self.turn.streamed.remove(id);
-                if text.trim().is_empty() && !streamed {
-                    return Vec::new();
-                }
-                vec![event(Event::Message { item: id.to_owned(), text: text.to_owned() })]
-            }
-            "fileChange" => {
-                self.turn.changes.remove(id);
-                let done: Vec<_> = changes(item, &self.cwd).map(|(file, _)| file).collect();
-                if item["status"] != "completed" || done.is_empty() {
-                    Vec::new()
-                } else {
-                    vec![event(Event::Edit(done))]
-                }
-            }
-            "plan" => item["text"]
-                .as_str()
-                .filter(|s| !s.trim().is_empty())
-                .map(|t| event(Event::Proposal(t.into())))
-                .into_iter()
-                .collect(),
-            "webSearch" => tool("web search", item["query"].as_str().unwrap_or_default()),
-            "contextCompaction" => vec![event(Event::Progress("Compacted the conversation".to_owned()))],
             _ => Vec::new(),
         }
     }
@@ -471,7 +444,7 @@ impl Protocol for Conversation {
 
     fn line(&mut self, line: &str) -> Vec<Said> {
         let Ok(v) = serde_json::from_str::<Value>(line) else { return Vec::new() };
-        match (v.get("id"), v["method"].as_str()) {
+        let mut out = match (v.get("id"), v["method"].as_str()) {
             (Some(rpc), Some(method)) => self.request(rpc, method, &v["params"]),
             // Only an answer to something this side asked is one.
             (Some(rpc), None) => match rpc.as_u64().and_then(|id| self.calls.remove(&id)) {
@@ -480,13 +453,17 @@ impl Protocol for Conversation {
             },
             (None, Some(method)) => self.notification(method, &v["params"]),
             (None, None) => Vec::new(),
+        };
+        if let Some(thread) = &self.thread {
+            out.extend(self.notices.held(thread));
         }
+        out
     }
 
     fn command(&mut self, command: Command) -> Vec<Said> {
         match command {
             Command::Prompt(prompt) => match self.ready() {
-                Ok(()) => vec![self.start(message(&prompt.text, &prompt.images))],
+                Ok(()) => self.prepare(message(&prompt.text, &prompt.images)),
                 Err(why) => vec![warn(why)],
             },
             Command::Compact => match self.ready() {
@@ -500,11 +477,12 @@ impl Protocol for Conversation {
             Command::Steer(text) => match &self.phase {
                 Phase::Live(turn) => {
                     let params = json!({ "threadId": self.thread, "expectedTurnId": turn, "input": [words(&text)] });
-                    vec![self.call(Call::Steer, "turn/steer", params)]
+                    vec![self.call(Call::Steer(text), "turn/steer", params)]
                 }
                 _ => vec![warn("No turn is running to steer.")],
             },
             Command::Answer(id, answer) => self.asks.answer(id, &answer),
+            Command::StopTask(_) => vec![warn("Codex can't stop background tasks.")],
             Command::Inspect(topic) => vec![self.inspect(topic, inspect::Pages::default(), None)],
             Command::SetModel(requested) => {
                 let Some(catalog) = &self.catalog else {
@@ -538,7 +516,7 @@ impl Protocol for Conversation {
                 }
                 self.mode = mode;
                 let mut out = vec![event(Event::ModeChanged(mode))];
-                if matches!(self.phase, Phase::Starting | Phase::Live(_)) {
+                if matches!(self.phase, Phase::Reading(_) | Phase::Starting | Phase::Live(_)) {
                     // A turn keeps the permissions it started with.
                     out.push(event(Event::Progress("Codex takes the new permissions from its next turn.".to_owned())));
                 }
@@ -547,14 +525,35 @@ impl Protocol for Conversation {
         }
     }
 
+    fn cancel_unsent(&mut self) -> bool {
+        let Phase::Reading(id) = self.phase else { return false };
+        self.calls.remove(&id);
+        self.phase = Phase::Idle;
+        true
+    }
+
+    fn alarm(&mut self, key: &str) -> Vec<Said> {
+        let Phase::Reading(id) = self.phase else { return Vec::new() };
+        if key.parse() == Ok(id)
+            && let Some(Call::Config(input)) = self.calls.remove(&id)
+        {
+            // A missing config reply leaves the choice with Codex.
+            return vec![self.start(input, None)];
+        }
+        Vec::new()
+    }
+
     fn interrupt(&mut self) -> Vec<Said> {
+        if self.cancel_unsent() {
+            return vec![Said::TurnEnded(Ending::Stopped)];
+        }
         match &self.phase {
             Phase::Live(turn) => {
                 let turn = turn.clone();
                 vec![self.interrupt_turn(&turn)]
             }
             // Interrupted as soon as Codex names it, or never started.
-            Phase::Handshake | Phase::Opening | Phase::Starting => {
+            Phase::Handshake | Phase::Opening | Phase::Reading(_) | Phase::Starting => {
                 self.stop = true;
                 Vec::new()
             }
@@ -579,9 +578,4 @@ fn event(e: Event) -> Said {
 
 fn warn(why: impl Into<String>) -> Said {
     event(Event::Warning(why.into()))
-}
-
-fn tool(name: &str, detail: &str) -> Vec<Said> {
-    let detail = detail.lines().next().unwrap_or_default().to_owned();
-    vec![event(Event::Tool(Tool { name: if name.is_empty() { "tool" } else { name }.to_owned(), detail }))]
 }

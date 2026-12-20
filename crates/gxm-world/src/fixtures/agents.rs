@@ -169,6 +169,9 @@ while IFS= read -r line; do
     *'"method":"model/list"'*)
 {models}
       ;;
+    *'"method":"config/read"'*)
+{config}
+      ;;
     *'"method":"thread/start"'*)
 {thread_reply}
       ;;
@@ -182,6 +185,7 @@ done
         init = reply(&format!(
             r#"{{"userAgent":"codex_cli_rs/{CODEX_VERSION} (Ubuntu 24.4.0; x86_64)","codexHome":"'"$HOME"'/.codex","platformFamily":"unix","platformOs":"linux"}}"#
         )),
+        config = reply(r#"{"config":{}}"#),
         requirements = reply(r#"{"requirements":null}"#),
         models = reply(
             r#"{"data":[{"model":"gpt-6","isDefault":true,"displayName":"GPT-6","supportedReasoningEfforts":[{"reasoningEffort":"high"}]}],"nextCursor":null}"#
@@ -193,4 +197,14 @@ done
         turn_reply = reply(&format!(r#"{{"turn":{{"id":"{turn}","items":[],"status":"inProgress","error":null}}}}"#)),
     );
     w.install_tool("codex", &script);
+}
+
+/// Codex working across turns in the repository at the top of the demo workspace.
+pub fn codex_chat(w: &World) {
+    w.install_tool("codex", include_str!("agents/codex.sh"));
+}
+
+/// Installs a signed-in Claude Code with interactive questions and decisions.
+pub fn claude_chat(w: &World) {
+    w.install_tool("claude", include_str!("agents/claude.sh"));
 }

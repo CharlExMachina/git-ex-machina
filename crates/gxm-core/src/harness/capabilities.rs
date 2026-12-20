@@ -3,7 +3,7 @@
 
 use serde::Serialize;
 
-use super::{Command, History, Inspection, Start};
+use super::{Answer, Command, History, Inspection, Start};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "kebab-case")]
@@ -21,6 +21,8 @@ pub enum Capability {
     Usage,
     Skills,
     McpStatus,
+    DenyReason,
+    StopTask,
 }
 
 use Capability::*;
@@ -30,7 +32,7 @@ use Capability::*;
 pub struct Capabilities(pub &'static [Capability]);
 
 impl Capabilities {
-    pub(super) const NATIVE: Self = Self(&[
+    pub(super) const CODEX: Self = Self(&[
         Resume,
         Fork,
         ForkAt,
@@ -44,6 +46,25 @@ impl Capabilities {
         Usage,
         Skills,
         McpStatus,
+    ]);
+
+    /// Claude Code's stream-json also takes a denial's message and a `stop_task` request.
+    pub(super) const CLAUDE: Self = Self(&[
+        Resume,
+        Fork,
+        ForkAt,
+        Images,
+        Plan,
+        FollowUp,
+        Steer,
+        Compact,
+        ChangeModel,
+        ChangeMode,
+        Usage,
+        Skills,
+        McpStatus,
+        DenyReason,
+        StopTask,
     ]);
 
     pub fn supports(self, feature: Capability) -> bool {
@@ -68,6 +89,8 @@ impl Capabilities {
             Usage => "usage reports",
             Skills => "listing skills",
             McpStatus => "listing MCP servers",
+            DenyReason => "a reason with a denial",
+            StopTask => "stopping background tasks",
         };
         Err(format!("This agent does not support {what}."))
     }
@@ -106,6 +129,8 @@ impl Capabilities {
             Command::Inspect(Inspection::Usage) => Usage,
             Command::Inspect(Inspection::Skills) => Skills,
             Command::Inspect(Inspection::Servers) => McpStatus,
+            Command::StopTask(_) => StopTask,
+            Command::Answer(_, Answer::DenyWithReason(_)) => DenyReason,
             Command::Answer(..) => return Ok(()),
         };
         self.require(feature)
@@ -115,7 +140,7 @@ impl Capabilities {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::harness::{Answer, AskId, Prompt};
+    use crate::harness::{AskId, Harness, Prompt};
 
     #[test]
     fn a_driver_can_offer_follow_ups_without_claiming_other_features() {
@@ -129,5 +154,17 @@ mod tests {
         let image = Prompt { text: "identify".into(), images: vec!["test.png".into()] };
         assert!(limited.check_command(&Command::Prompt(image)).is_err());
         assert!(limited.check_command(&Command::Answer(AskId::fresh(), Answer::Deny)).is_ok());
+    }
+
+    #[test]
+    fn only_claude_code_hears_why_a_call_was_denied_or_stops_a_task() {
+        let reason = Command::Answer(AskId::fresh(), Answer::DenyWithReason("Use the staging database".into()));
+        let stop = Command::StopTask("b1x9".into());
+        let claude = Harness::ClaudeCode.driver().capabilities();
+        assert!(claude.check_command(&reason).is_ok() && claude.check_command(&stop).is_ok());
+        let codex = Harness::Codex.driver().capabilities();
+        assert_eq!(codex.check_command(&reason), Err("This agent does not support a reason with a denial.".into()));
+        assert_eq!(codex.check_command(&stop), Err("This agent does not support stopping background tasks.".into()));
+        assert!(codex.check_command(&Command::Answer(AskId::fresh(), Answer::Deny)).is_ok());
     }
 }

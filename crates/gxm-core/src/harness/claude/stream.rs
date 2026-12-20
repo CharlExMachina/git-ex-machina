@@ -1,14 +1,22 @@
-use std::collections::HashMap;
 use std::path::PathBuf;
+use std::time::Duration;
 
 use base64::Engine as _;
 use serde_json::{Value, json};
 
 use super::super::session::{Protocol, Said};
-use super::super::{Catalog, Command, Ending, Event, FileEdit, Inspection, RuntimeMode, Usage};
+use super::super::{Catalog, Command, Ending, Event, Inspection, RuntimeMode, Usage};
 use super::control::Controls;
-use super::inspect;
-use super::{INIT_ID, initialize, mode, result};
+use super::notices::{self, Notices};
+use super::results::Calls;
+use super::{INIT_ID, initialize, inspect, mode};
+
+const SETTINGS: &str = "gxm-settings";
+
+enum FirstPrompt {
+    Initializing(String),
+    AwaitingSettings(String),
+}
 
 enum Control {
     Plan(bool),
@@ -18,16 +26,21 @@ enum Control {
 }
 
 pub(super) struct Stream {
-    prompt: Option<String>,
+    prompt: Option<FirstPrompt>,
     delivery: super::delivery::Delivery,
     pub images: Vec<PathBuf>,
     pub model: Option<String>,
     pub effort: Option<String>,
     pub requested: RuntimeMode,
     pub planning: bool,
+    pub(super) summaries: Option<bool>,
     uncertain: bool,
-    pub edits: HashMap<String, (String, FileEdit)>,
+    pub calls: Calls,
+    /// What the turn said about limits and sign-in, for its result.
+    seen: super::failure::Seen,
+    notices: Notices,
     pending: Controls,
+    tasks: super::tasks::Tasks,
     session: Option<String>,
     pub forked_from: Option<String>,
     checkpoint: Option<String>,
@@ -42,16 +55,20 @@ pub(super) struct Stream {
 impl Stream {
     pub fn new(prompt: &str) -> Stream {
         Stream {
-            prompt: Some(prompt.to_owned()),
+            prompt: Some(FirstPrompt::Initializing(prompt.to_owned())),
             delivery: Default::default(),
             images: Vec::new(),
             model: None,
             effort: None,
             requested: RuntimeMode::ApprovalRequired,
             planning: false,
+            summaries: None,
             uncertain: false,
-            edits: HashMap::new(),
+            calls: Calls::default(),
+            seen: Default::default(),
+            notices: Notices::default(),
             pending: Controls::default(),
+            tasks: Default::default(),
             session: None,
             forked_from: None,
             checkpoint: None,
@@ -72,7 +89,7 @@ impl Stream {
             for path in std::mem::take(&mut self.images) {
                 match image(&path) {
                     Ok(block) => blocks.push(block),
-                    Err(why) => return vec![Said::TurnEnded(Ending::Failed(why))],
+                    Err(why) => return vec![Said::TurnEnded(Ending::Failed(why.into()))],
                 }
             }
             Value::Array(blocks)
@@ -83,8 +100,8 @@ impl Stream {
         if !steer {
             self.checkpoint = None;
         }
-        self.delivery.stamp(&mut message, steer);
-        vec![Said::Reply(message.to_string())]
+        let moves = self.delivery.stamp(&mut message, steer);
+        [vec![Said::Reply(message.to_string())], moves].concat()
     }
 
     fn validate(&mut self, response: &Value) -> Result<(), String> {
@@ -115,18 +132,48 @@ impl Stream {
         Ok(())
     }
 
+    fn release_prompt(&mut self) -> Vec<Said> {
+        if let Some(FirstPrompt::AwaitingSettings(text)) =
+            self.prompt.take_if(|p| matches!(p, FirstPrompt::AwaitingSettings(_)))
+        {
+            return self.message(text, false);
+        }
+        Vec::new()
+    }
+
     fn response(&mut self, reply: &Value) -> Vec<Said> {
         let reason = || reply["error"].as_str().unwrap_or("Claude Code refused the request.").to_owned();
         match reply["request_id"].as_str() {
             Some(INIT_ID) => {
-                let Some(prompt) = self.prompt.take() else { return Vec::new() };
+                let Some(FirstPrompt::Initializing(prompt)) =
+                    self.prompt.take_if(|p| matches!(p, FirstPrompt::Initializing(_)))
+                else {
+                    return Vec::new();
+                };
                 if reply["subtype"] != "success" {
-                    return vec![Said::TurnEnded(Ending::Failed(reason()))];
+                    return vec![Said::TurnEnded(Ending::Failed(reason().into()))];
                 }
                 if let Err(why) = self.validate(&reply["response"]) {
-                    return vec![Said::TurnEnded(Ending::Failed(why))];
+                    return vec![Said::TurnEnded(Ending::Failed(why.into()))];
                 }
-                self.message(prompt, false)
+                if self.summaries.is_some() {
+                    return self.message(prompt, false);
+                }
+                self.prompt = Some(FirstPrompt::AwaitingSettings(prompt));
+                vec![Said::Alarm(Duration::from_millis(500), SETTINGS.into())]
+            }
+            Some(SETTINGS) if self.summaries.is_none() => {
+                let settings = &reply["response"]["effective"];
+                let enabled = settings["alwaysThinkingEnabled"] != false && settings["showThinkingSummaries"] != false;
+                self.summaries = Some(enabled);
+                let mut out = Vec::new();
+                if enabled && reply["subtype"] == "success" && settings.is_object() {
+                    // Only change display. The profile controls its own thinking budget.
+                    let request = json!({"subtype":"set_max_thinking_tokens","thinking_display":"summarized"});
+                    out.push(control("gxm-summaries", &request));
+                }
+                out.extend(self.release_prompt());
+                out
             }
             Some(id) if self.waiting.as_ref().is_some_and(|(key, _)| key == id) => {
                 let Some((_, setting)) = self.waiting.take() else { return Vec::new() };
@@ -139,7 +186,7 @@ impl Stream {
                 };
                 vec![Said::Event(event)]
             }
-            _ => Vec::new(),
+            _ => self.delivery.response(reply).or_else(|| self.tasks.response(reply)).unwrap_or_default(),
         }
     }
 
@@ -199,7 +246,10 @@ impl Stream {
             self.session = Some(id.to_owned());
             said.push(Said::Event(Event::Started { session: id.to_owned() }));
         }
+        self.seen = Default::default();
+        self.checkpoint = None;
         said.push(Said::TurnStarted);
+        said.extend(self.tasks.started());
         said
     }
 
@@ -231,8 +281,9 @@ impl Stream {
             return Vec::new();
         }
         let mut said = Vec::new();
+        let ending = std::mem::take(&mut self.seen).ending(frame);
         if !self.wrote_text
-            && frame["is_error"] != true
+            && ending == Ending::Completed
             && let Some(text) = frame["result"].as_str().filter(|s| !s.trim().is_empty())
         {
             said.push(self.text(text));
@@ -250,12 +301,16 @@ impl Stream {
             })));
         }
         self.pending.clear();
-        self.edits.clear();
         self.current = None;
         self.preview = None;
         self.wrote_text = false;
-        said.extend(result(frame));
+        said.extend(self.calls.refused(frame));
+        said.push(Said::TurnEnded(ending));
+        self.calls = Calls::default();
         self.delivery.hold_if_queued(&mut said);
+        if matches!(said.last(), Some(Said::TurnEnded(_))) {
+            self.tasks.settled();
+        }
         said
     }
 }
@@ -266,7 +321,7 @@ impl Protocol for Stream {
     }
 
     fn open(&mut self) -> Vec<Said> {
-        vec![Said::Reply(initialize())]
+        vec![Said::Reply(initialize()), control(SETTINGS, &json!({"subtype":"get_settings"}))]
     }
 
     fn line(&mut self, line: &str) -> Vec<Said> {
@@ -278,39 +333,69 @@ impl Protocol for Stream {
             }
             return Vec::new();
         }
-        match (v["type"].as_str(), v["subtype"].as_str()) {
+        let mut said = match (v["type"].as_str(), v["subtype"].as_str()) {
             (Some("command_lifecycle"), _) => self.delivery.lifecycle(&v),
-            (Some("control_request"), _) => self.pending.receive(&v),
+            (Some("control_request"), _) => {
+                let said = self.pending.receive(&v);
+                self.calls.asked(&said, &v["request"]);
+                said
+            }
             (Some("control_cancel_request"), _) => self.pending.cancel(&v),
             (Some("control_response"), _) => self.response(&v["response"]),
-            (Some("system"), Some("init")) if root => self.init(&v),
-            (Some("system"), Some("api_retry")) => {
-                vec![Said::Event(Event::Warning("Claude Code is retrying a request.".into()))]
+            (Some("system"), Some("init")) if root => {
+                let mut said = self.init(&v);
+                said.extend(self.notices.servers(&v));
+                said
             }
+            (Some("system"), Some("api_retry")) => vec![Said::Event(Event::Warning(self.seen.retry(&v)))],
             (Some("system"), Some("compact_boundary")) => {
                 vec![Said::Event(Event::Progress("Conversation compacted".into()))]
             }
-            (Some("system"), Some("task_started" | "task_notification" | "task_progress")) => {
-                let description =
-                    v["description"].as_str().or_else(|| v["summary"].as_str()).unwrap_or("Background task");
-                vec![Said::Event(Event::Progress(description.to_owned()))]
+            (Some("system"), Some("task_started" | "task_notification" | "task_progress" | "task_updated")) => {
+                self.tasks.frame(&v, self.calls.agent(&v))
             }
+            (Some("system"), Some("permission_denied")) => {
+                self.calls.denied(&v);
+                Vec::new()
+            }
+            (Some("system"), Some("model_refusal_fallback" | "informational" | "status")) => notices::system(&v),
             (Some("rate_limit_event"), _) => {
+                self.seen.rate_limit(&v["rate_limit_info"]);
                 inspect::warning(&v["rate_limit_info"]).into_iter().map(|w| Said::Event(Event::Warning(w))).collect()
             }
             (Some("stream_event"), _) if root => self.partial(&v["event"]),
             (Some("assistant"), _) if root => {
                 self.checkpoint = v["uuid"].as_str().map(str::to_owned);
-                self.assistant(&v["message"]["content"])
+                if self.seen.reply(&v) { Vec::new() } else { self.assistant(&v["message"]) }
             }
-            (Some("user"), _) => self.results(&v["message"]["content"]),
+            (Some("assistant"), _) => self.calls.child(&v),
+            (Some("user"), _) => self.calls.results(&v["message"]["content"]),
             (Some("result"), _) if root => self.finish(&v),
             _ => Vec::new(),
+        };
+        if root {
+            said.extend(self.delivery.track(&v));
         }
+        said
+    }
+
+    fn alarm(&mut self, key: &str) -> Vec<Said> {
+        if key == SETTINGS {
+            return self.release_prompt();
+        }
+        if let Some(update) = self.tasks.alarm(key) {
+            return vec![update];
+        }
+        self.delivery.alarm(key)
+    }
+
+    fn cancel_unsent(&mut self) -> bool {
+        self.prompt.take().is_some()
     }
 
     fn interrupt(&mut self) -> Vec<Said> {
         self.pending.clear();
+        self.calls.stopping = true;
         self.delivery.interrupt();
         vec![control("gxm-interrupt", &json!({"subtype":"interrupt","cancel_queued":true}))]
     }
@@ -320,7 +405,10 @@ impl Protocol for Stream {
             return vec![Said::Event(Event::Warning("Wait for Claude Code to respond.".into()))];
         }
         match command {
-            Command::Answer(id, answer) => self.pending.answer(id, answer),
+            Command::Answer(id, answer) => {
+                self.calls.answered(id, &answer);
+                self.pending.answer(id, answer)
+            }
             Command::Prompt(_) | Command::Steer(_) | Command::Compact if self.uncertain => {
                 vec![Said::Event(Event::Warning("Confirm permissions before sending another prompt.".into()))]
             }
@@ -336,6 +424,7 @@ impl Protocol for Stream {
                 self.message(prompt.text, false)
             }
             Command::Steer(prompt) => self.message(prompt, true),
+            Command::StopTask(id) => self.tasks.stop(&id),
             Command::Compact => self.message("/compact".to_owned(), false),
             Command::Inspect(topic) => self.change(Control::Inspect(topic), &inspect::request(topic)),
             Command::SetMode(requested) => {

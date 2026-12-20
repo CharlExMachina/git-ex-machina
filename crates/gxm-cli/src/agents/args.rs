@@ -68,7 +68,7 @@ pub fn parse(args: &[String], home: &Path, cwd: &Path) -> Result<Option<Options>
         };
         match (name, inline) {
             ("--in", _) => once(&mut dir, name, value("a folder")?)?,
-            ("--agent", _) => once(&mut agent, name, named(&value("claude-code or codex")?)?)?,
+            ("--agent", _) => once(&mut agent, name, named(&value("an agent name")?)?)?,
             ("--profile", _) => once(&mut profile, name, value("a profile name")?)?,
             ("--mode", _) => once(&mut mode, name, runtime_mode(&value("a mode")?)?)?,
             ("--model", _) => once(&mut model, name, word(name, value("a model")?)?)?,
@@ -114,7 +114,10 @@ pub fn parse(args: &[String], home: &Path, cwd: &Path) -> Result<Option<Options>
 }
 
 pub fn named(name: &str) -> Result<Harness, String> {
-    Harness::from_id(name).ok_or_else(|| format!("no agent harness named {name:?} (claude-code, codex)"))
+    Harness::from_id(name).ok_or_else(|| {
+        let names = Harness::ALL.map(Harness::id).join(", ");
+        format!("no agent harness named {name:?} ({names})")
+    })
 }
 
 pub fn runtime_mode(id: &str) -> Result<RuntimeMode, String> {

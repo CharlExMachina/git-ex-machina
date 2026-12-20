@@ -8,7 +8,7 @@ use std::path::Path;
 
 use serde_json::{Value, json};
 
-use super::event::{Change, Ending, Event, FileEdit, Tool};
+use super::event::Event;
 use super::probe::{self, Fault};
 use super::session::{Protocol, Said};
 use super::{Auth, Driver, Harness, HarnessStatus, RuntimeMode, Start};
@@ -18,8 +18,17 @@ use crate::env::Env;
 mod contract;
 mod control;
 mod delivery;
+mod failure;
+#[cfg(test)]
+mod failure_tests;
+mod history;
 mod inspect;
+mod notices;
+mod results;
 mod stream;
+mod tasks;
+#[cfg(test)]
+mod tools_tests;
 
 use stream::Stream;
 
@@ -37,7 +46,15 @@ impl Driver for ClaudeCode {
     }
 
     fn capabilities(&self) -> super::Capabilities {
-        super::Capabilities::NATIVE
+        super::Capabilities::CLAUDE
+    }
+
+    fn modes(&self) -> &'static [RuntimeMode] {
+        &RuntimeMode::ALL
+    }
+
+    fn archive(&self) -> Option<&dyn super::Archive> {
+        Some(self)
     }
 
     fn name(&self) -> &'static str {
@@ -229,9 +246,11 @@ fn catalog(response: &Value) -> Result<super::Catalog, String> {
 }
 
 impl Stream {
-    fn assistant(&mut self, content: &Value) -> Vec<Said> {
+    /// The agent's own message: its words, its reasoning's summary, its plan and its tool calls.
+    fn assistant(&mut self, message: &Value) -> Vec<Said> {
         let mut out = Vec::new();
-        for block in content.as_array().into_iter().flatten() {
+        let id = message["id"].as_str().unwrap_or_default();
+        for (n, block) in message["content"].as_array().into_iter().flatten().enumerate() {
             match block["type"].as_str() {
                 Some("text") => {
                     let t = block["text"].as_str().unwrap_or_default();
@@ -239,105 +258,28 @@ impl Stream {
                         out.push(self.text(t));
                     }
                 }
-                Some("tool_use") => {
-                    let name = block["name"].as_str().unwrap_or("tool").to_owned();
-                    let input = &block["input"];
-                    if name == "TodoWrite" {
-                        out.extend(control::todos(input));
-                        continue;
-                    }
-                    if name == "ExitPlanMode" {
-                        continue;
-                    }
-                    if let ("Edit" | "MultiEdit" | "Write" | "NotebookEdit", Some(path)) =
-                        (name.as_str(), input["file_path"].as_str().or(input["notebook_path"].as_str()))
-                    {
-                        let change = if name == "Write" { Change::Added } else { Change::Modified };
-                        let id = block["id"].as_str().unwrap_or_default().to_owned();
-                        self.edits.insert(id, (name, FileEdit { path: path.to_owned(), change }));
-                    } else {
-                        out.push(Said::Event(Event::Tool(Tool { detail: detail(input), name })));
+                Some("thinking") if self.summaries != Some(false) => {
+                    if let Some(t) = block["thinking"].as_str().map(str::trim).filter(|t| !t.is_empty()) {
+                        out.push(Said::Event(Event::Thinking {
+                            item: format!("{id}:{n}"),
+                            text: super::redact::redact(t),
+                        }));
                     }
                 }
+                Some("tool_use") if block["name"] == "TodoWrite" => out.extend(control::todos(&block["input"])),
+                Some("tool_use") if block["name"] == "ExitPlanMode" => {}
+                Some("tool_use") => out.extend(self.calls.call(block, None)),
                 _ => {}
             }
         }
         out
     }
-
-    /// Tool results: an edit happened once its result comes back without an error.
-    fn results(&mut self, content: &Value) -> Vec<Said> {
-        let mut out = Vec::new();
-        for block in content.as_array().into_iter().flatten().filter(|b| b["type"] == "tool_result") {
-            let Some((tool, edit)) = block["tool_use_id"].as_str().and_then(|id| self.edits.remove(id)) else {
-                continue;
-            };
-            if block["is_error"].as_bool() == Some(true) {
-                let why = block_text(&block["content"]);
-                let why = probe::last_words(&why).unwrap_or_default();
-                out.push(Said::Event(Event::Warning(format!("{tool} {} didn't happen: {why}", edit.path))));
-            } else {
-                out.push(Said::Event(Event::Edit(vec![edit])));
-            }
-        }
-        out
-    }
-}
-
-/// A tool's input on one line: the part a person recognises.
-fn detail(input: &Value) -> String {
-    let first = ["command", "file_path", "path", "pattern", "url", "query", "description", "prompt"]
-        .iter()
-        .find_map(|k| input[*k].as_str());
-    first.and_then(|s| s.lines().next()).unwrap_or_default().to_owned()
-}
-
-/// A tool result's content: a string, or text blocks.
-fn block_text(content: &Value) -> String {
-    match content {
-        Value::String(s) => s.clone(),
-        Value::Array(blocks) => blocks.iter().filter_map(|b| b["text"].as_str()).collect::<Vec<_>>().join("\n"),
-        _ => String::new(),
-    }
-}
-
-/// The turn's end, as T3 Code's `terminalStatusFromResult` reads it; with what was refused for
-/// want of approval first.
-fn result(v: &Value) -> Vec<Said> {
-    let mut out: Vec<Said> = v["permission_denials"]
-        .as_array()
-        .into_iter()
-        .flatten()
-        .map(|d| {
-            let tool = d["tool_name"].as_str().unwrap_or("tool");
-            let what = detail(&d["tool_input"]);
-            Said::Event(Event::Warning(format!("Claude Code declined {tool} {what}").trim_end().to_owned()))
-        })
-        .collect();
-    let aborted = v["terminal_reason"].as_str().is_some_and(|r| r.starts_with("aborted"));
-    let failed = v["is_error"].as_bool() == Some(true) || v["subtype"].as_str().is_some_and(|s| s != "success");
-    let ending = if aborted {
-        Ending::Stopped
-    } else if failed {
-        let errors: Vec<&str> = v["errors"].as_array().into_iter().flatten().filter_map(Value::as_str).collect();
-        let why = v["result"]
-            .as_str()
-            .map(str::to_owned)
-            .filter(|r| !r.is_empty())
-            .or_else(|| (!errors.is_empty()).then(|| errors.join("; ")));
-        Ending::Failed(
-            why.unwrap_or_else(|| format!("Claude Code ended with {}", v["subtype"].as_str().unwrap_or("an error"))),
-        )
-    } else {
-        Ending::Completed
-    };
-    out.push(Said::TurnEnded(ending));
-    out
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::harness::{Cause, Change, Ending, Failure, FileEdit, Tool};
 
     /// Lines as Claude Code prints them, from T3 Code's recorded fixtures (`tool_call_read_only`,
     /// `tool_call_denied_write`, `claude_result_is_error`), trimmed.
@@ -359,10 +301,20 @@ mod tests {
     }
 
     #[test]
-    fn the_prompt_goes_in_as_a_user_message() {
-        let mut s = Stream::new("Resolve the conflicts");
+    fn declining_optional_summaries_neither_blocks_nor_repeats_the_user_message() {
+        let (args, mut s) =
+            ClaudeCode.launch(&Start { dir: "/w".into(), prompt: "Resolve the conflicts".into(), ..Start::default() });
+        assert!(!args.iter().any(|a| a == "--thinking-display"));
         let opening = s.open();
-        assert_eq!(opening, [Said::Reply(initialize())]);
+        let [first, Said::Reply(optional)] = opening.as_slice() else { panic!("opening: {opening:?}") };
+        assert_eq!(first, &Said::Reply(initialize()));
+        let control: Value = serde_json::from_str(optional).unwrap();
+        assert_eq!(control["type"], "control_request");
+        assert_eq!(control["request"], json!({"subtype":"get_settings"}));
+        let refused = json!({"type":"control_response","response":{
+            "request_id":control["request_id"],"subtype":"error","error":"Unknown control request"
+        }});
+        assert!(s.line(&refused.to_string()).is_empty());
         let opened = s.line(r#"{"type":"control_response","response":{"subtype":"success","request_id":"gxm-initialize","response":{}}}"#);
         let [Said::Reply(line)] = opened.as_slice() else { panic!("one reply: {opened:?}") };
         let v: Value = serde_json::from_str(line).unwrap();
@@ -370,6 +322,36 @@ mod tests {
             (v["type"].as_str(), v["message"]["content"].as_str()),
             (Some("user"), Some("Resolve the conflicts"))
         );
+        assert!(s.line(&refused.to_string()).is_empty());
+    }
+
+    #[test]
+    fn claude_summaries_follow_the_profiles_effective_settings() {
+        for (effective, enabled) in [
+            (json!({}), true),
+            (json!({"alwaysThinkingEnabled":false}), false),
+            (json!({"showThinkingSummaries":false}), false),
+            (json!({"alwaysThinkingEnabled":false, "showThinkingSummaries":true}), false),
+        ] {
+            let mut s = Stream::new("Please read");
+            s.open();
+            let reply=json!({"type":"control_response","response":{"request_id":"gxm-settings","subtype":"success","response":{"effective":effective}}}).to_string();
+            let out = s.line(&reply);
+            if enabled {
+                let [Said::Reply(raw)] = out.as_slice() else { panic!("a summary request: {out:?}") };
+                let msg: Value = serde_json::from_str(raw).unwrap();
+                assert_eq!(
+                    msg["request"],
+                    json!({"subtype":"set_max_thinking_tokens","thinking_display":"summarized"})
+                );
+            } else {
+                assert!(out.is_empty(), "{out:?}");
+            }
+            assert!(s.line(&reply).is_empty(), "a duplicate reply has no effect");
+            let said = s.line(READS);
+            assert_eq!(said.iter().any(|event| matches!(event, Said::Event(Event::Thinking { .. }))), enabled);
+            assert!(said.iter().any(|event| matches!(event, Said::Event(Event::Text(_)))));
+        }
     }
 
     #[test]
@@ -380,8 +362,14 @@ mod tests {
             [
                 Said::Event(Event::Started { session: "473fb58f-85a3-4f21-b9d3-b1fdf5ef41f9".to_owned() }),
                 Said::TurnStarted,
+                Said::Event(Event::Thinking { item: ":0".to_owned(), text: "Let me read both files.".to_owned() }),
                 Said::Event(Event::Text("I'll read both files simultaneously!".to_owned())),
-                Said::Event(Event::Tool(Tool { name: "Read".to_owned(), detail: "/tmp/w/package.json".to_owned() })),
+                Said::Event(Event::Tool(Tool {
+                    id: "toolu_017Q".to_owned(),
+                    name: "Read".to_owned(),
+                    detail: "/tmp/w/package.json".to_owned(),
+                    by: None
+                })),
                 Said::Event(Event::Edit(vec![FileEdit { path: "src/lib.rs".to_owned(), change: Change::Modified }])),
                 Said::TurnEnded(Ending::Completed),
             ]
@@ -406,7 +394,8 @@ mod tests {
 
     #[test]
     fn errors_and_aborts_end_the_turn_as_they_should() {
-        let failed = Ending::Failed("Failed to authenticate. API Error: 401 Invalid authentication credentials".into());
+        let why = "Failed to authenticate. API Error: 401 Invalid authentication credentials";
+        let failed = Ending::Failed(Failure::new(Cause::SignIn, why));
         assert_eq!(events(&[UNAUTHORIZED]), [Said::TurnEnded(failed)]);
         assert_eq!(events(&[ABORTED]), [Said::TurnEnded(Ending::Stopped)]);
     }

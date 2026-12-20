@@ -1,4 +1,7 @@
-use gxm_core::harness::{ApprovalKind, Choice, Grants, Question, Request, RuntimeMode, Tool};
+use gxm_core::harness::{
+    ApprovalKind, Cause, Choice, Failure, Grants, Notice, Question, Request, RuntimeMode, TaskUpdate, Tool, ToolEnd,
+    ToolStatus,
+};
 
 use super::*;
 
@@ -35,6 +38,10 @@ fn approval(detail: &str, allow_session: bool) -> Ask {
     Ask { id: AskId::fresh(), request }
 }
 
+fn exited(message: &str, status: u8) -> Failed {
+    Failed { message: message.to_owned(), status }
+}
+
 fn started() -> Input {
     ev(Event::Started { session: "s-1".to_owned() })
 }
@@ -52,14 +59,32 @@ fn a_retry_warning_does_not_send_the_next_prompt_early() {
 fn a_run_streams_its_messages_once_and_ends() {
     let mut t = talk(Harness::Codex, false, true, true);
     let delta = |text: &str| ev(Event::Delta { item: "m1".to_owned(), text: text.to_owned() });
+    let command = |id: &str, detail: &str| Tool {
+        id: id.to_owned(),
+        name: "command".to_owned(),
+        detail: detail.to_owned(),
+        by: None,
+    };
+    let ended = |tool: Tool, status: ToolStatus, output: &str| ev(Event::ToolEnded(ToolEnd::new(tool, status, output)));
     let (text, acts) = feed(
         &mut t,
         vec![
             started(),
             delta("Resolv"),
             delta("ed:"),
-            ev(Event::Tool(Tool { name: "command".to_owned(), detail: "git status".to_owned() })),
+            ev(Event::Tool(command("c1", "git status"))),
+            // Output as it runs, and a call that ended as expected, add nothing to the terminal.
+            ev(Event::ToolOutput { id: "c1".to_owned(), text: "On branch main".to_owned() }),
+            ended(command("c1", "git status"), ToolStatus::Completed, "On branch main"),
             ev(Event::Message { item: "m1".to_owned(), text: "Resolved: README.md says so.".to_owned() }),
+            ev(Event::Thinking { item: "r1".to_owned(), text: "**Checking the tests**\n\nThey ran.".to_owned() }),
+            ev(Event::Tool(command("c2", "cargo test"))),
+            ended(
+                command("c2", "cargo test"),
+                ToolStatus::Failed { exit: Some(101), error: None },
+                "test a ... FAILED\n",
+            ),
+            ev(Event::Notice(Notice::mcp("github", "", "Its tools are unavailable in this session."))),
             ev(Event::Usage(Usage { input: 1200, output: 80, cached: 1000, window: None })),
             ev(Event::Ended(Ending::Completed)),
             ev(Event::Text("too late".to_owned())),
@@ -67,7 +92,10 @@ fn a_run_streams_its_messages_once_and_ends() {
     );
     assert_eq!(
         text,
-        "● started session s-1\nResolved:\n→ command: git status\n README.md says so.\n✓ done · 1200 input · 80 output · 1000 cached tokens\n"
+        "● started session s-1\nResolved:\n→ command: git status\n README.md says so.\n∴ Checking the tests\n→ command: cargo test\n\
+         ✗ command: cargo test · exit code 101\n  test a ... FAILED\n\
+         ! MCP server github didn't start. Its tools are unavailable in this session.\n\
+         ✓ done · 1200 input · 80 output · 1000 cached tokens\n"
     );
     assert_eq!(acts, [Out::Exit(Ok(()))]);
 }
@@ -299,7 +327,7 @@ fn ctrl_c_interrupts_the_turn_then_ends_the_session_then_quits() {
     let (text, acts) = feed(&mut t, vec![Input::Interrupt, ev(Event::Ended(Ending::Stopped))]);
     // The terminal echoed ^C on the line, so what follows starts on the next.
     assert_eq!(text, "\n■ quit without waiting for the agent to stop\n");
-    assert_eq!(acts, [Out::Exit(Err("Codex didn't finish".to_owned()))]);
+    assert_eq!(acts, [Out::Exit(Err(exited("Codex didn't finish", Failed::OTHER)))]);
 }
 
 #[test]
@@ -307,7 +335,7 @@ fn a_run_stops_on_ctrl_c_and_says_it_did_not_finish() {
     let mut t = talk(Harness::ClaudeCode, false, false, true);
     let (text, acts) = feed(&mut t, vec![started(), Input::Interrupt, ev(Event::Ended(Ending::Stopped))]);
     assert_eq!(text, "● started session s-1\n■ stopping… Ctrl-C again quits at once\n■ stopped\n");
-    assert_eq!(acts, [Out::Stop, Out::Exit(Err("Claude Code didn't finish".to_owned()))]);
+    assert_eq!(acts, [Out::Stop, Out::Exit(Err(exited("Claude Code didn't finish", Failed::OTHER)))]);
 }
 
 #[test]
@@ -337,21 +365,24 @@ fn a_chat_starts_with_the_first_message_typed() {
 #[test]
 fn failures_end_the_command_with_their_reason() {
     let mut failed = talk(Harness::Codex, true, false, true);
-    let (text, acts) = feed(&mut failed, vec![ev(Event::Ended(Ending::Failed("the agent exited with 1".to_owned())))]);
+    let (text, acts) = feed(&mut failed, vec![ev(Event::Ended(Ending::Failed("the agent exited with 1".into())))]);
     assert_eq!(text, "✗ failed: the agent exited with 1\n");
-    assert_eq!(acts, [Out::Exit(Err("Codex didn't finish".to_owned()))]);
+    assert_eq!(acts, [Out::Exit(Err(exited("Codex didn't finish", Failed::OTHER)))]);
 
     let mut gone = talk(Harness::Codex, false, false, true);
     let (text, acts) = feed(&mut gone, vec![Input::Gone, Input::Gone]);
     assert_eq!(text, "✗ Codex stopped without saying why\n");
-    assert_eq!(acts, [Out::Exit(Err("Codex didn't finish".to_owned()))]);
+    assert_eq!(acts, [Out::Exit(Err(exited("Codex didn't finish", Failed::OTHER)))]);
 
     let mut quiet = talk(Harness::Codex, true, false, true);
     let (_, acts) = feed(&mut quiet, vec![started(), ev(Event::TurnEnded(Ending::Completed)), Input::Silence]);
     assert!(acts.is_empty(), "an idle chat may be quiet: {acts:?}");
     let (text, acts) = feed(&mut quiet, vec![typed("next"), Input::Silence]);
     assert_eq!(text, "› next\n✗ no word from Codex in an hour\n");
-    assert_eq!(acts, [Out::Send(Command::Prompt("next".into())), Out::Exit(Err("Codex didn't finish".to_owned()))]);
+    assert_eq!(
+        acts,
+        [Out::Send(Command::Prompt("next".into())), Out::Exit(Err(exited("Codex didn't finish", Failed::OTHER)))]
+    );
 }
 
 #[test]
@@ -411,4 +442,104 @@ fn an_idle_interrupt_does_not_count_against_the_next_turn() {
         ],
     );
     assert_eq!(acts, [Out::Send(Command::Prompt("start working".into())), Out::Interrupt]);
+}
+
+#[test]
+fn a_denial_can_tell_claude_code_why_and_a_task_stops_by_the_id_it_reported() {
+    let mut t = talk(Harness::ClaudeCode, true, true, true);
+    let ask = approval("git push --force origin main", false);
+    let (text, _) = feed(&mut t, vec![started(), ev(Event::Ask(ask.clone()))]);
+    assert!(text.ends_with("  a  allow once\n  d  deny, or d REASON to tell it why\na or d › "), "{text}");
+    let (text, acts) = feed(&mut t, vec![typed("d Push to a branch: main is protected")]);
+    assert_eq!(text, "  denied, and told why\n");
+    let why = Answer::DenyWithReason("Push to a branch: main is protected".into());
+    assert_eq!(acts, [Out::Send(Command::Answer(ask.id, why))]);
+
+    let task = ev(Event::Task(TaskUpdate::Started { id: "b1x9".into(), description: "cargo test".into() }));
+    let (text, acts) = feed(&mut t, vec![task, typed("/tasks"), typed("/stop-task"), typed("/stop-task b1x9")]);
+    assert_eq!(
+        text,
+        "· Task b1x9 started: cargo test\n  b1x9  cargo test\n  /stop-task takes the id that a task's progress line shows.\n  stopping task b1x9\n"
+    );
+    assert_eq!(acts, [Out::Send(Command::StopTask("b1x9".into()))]);
+    let finished = ev(Event::Task(TaskUpdate::Finished { id: "b1x9".into(), status: "stopped".into(), summary: None }));
+    let (text, acts) = feed(&mut t, vec![finished, typed("/tasks")]);
+    assert!(text.ends_with("No background tasks are running.\n"));
+    assert!(acts.is_empty());
+}
+
+#[test]
+fn codex_is_never_sent_a_reason_or_a_stop_it_cannot_take() {
+    let mut t = talk(Harness::Codex, true, true, true);
+    let ask = approval("make deploy", false);
+    let (text, _) = feed(&mut t, vec![started(), ev(Event::Ask(ask.clone()))]);
+    assert!(text.ends_with("  a  allow once\n  d  deny\na or d › "), "{text}");
+    let (text, acts) = feed(&mut t, vec![typed("d use staging"), typed("/stop-task b1"), typed("d")]);
+    assert_eq!(
+        text,
+        "  This agent can't hear a reason: type d to deny\na or d ›   Codex can't stop background tasks.\na or d ›   denied\n"
+    );
+    assert_eq!(acts, [Out::Send(Command::Answer(ask.id, Answer::Deny))]);
+}
+
+#[test]
+fn a_limit_and_a_rejected_sign_in_end_a_script_with_statuses_of_their_own() {
+    let limit =
+        || Failure::new(Cause::Limit { reset: "2030-01-01T00:00:00Z".parse().ok() }, "You've hit your usage limit.");
+    let mut run = talk(Harness::Codex, false, false, true);
+    let (text, acts) = feed(&mut run, vec![started(), ev(Event::Ended(Ending::Failed(limit())))]);
+    assert_eq!(
+        text,
+        "● started session s-1\n✗ limit reached: You've hit your usage limit. · resets 2030-01-01 00:00 UTC\n"
+    );
+    assert_eq!(acts, [Out::Exit(Err(exited("Codex reached a usage limit", Failed::LIMIT)))]);
+
+    let mut script = talk(Harness::ClaudeCode, true, false, true);
+    let signed_out = Failure::new(Cause::SignIn, "Failed to authenticate. API Error: 401");
+    let (text, acts) = feed(
+        &mut script,
+        vec![started(), typed("must not run"), Input::Closed, ev(Event::TurnEnded(Ending::Failed(signed_out)))],
+    );
+    assert_eq!(
+        text,
+        "● started session s-1\n✗ sign-in rejected: Failed to authenticate. API Error: 401\n  sign in again with: gxm agents login claude-code --profile 'Default'\n"
+    );
+    assert_eq!(acts, [Out::Exit(Err(exited("Claude Code needs you to sign in again", Failed::SIGN_IN)))]);
+}
+
+#[test]
+fn a_person_at_the_terminal_reads_the_limit_and_follows_up_once_it_lifts() {
+    let mut t = talk(Harness::Codex, true, true, true);
+    let limit = Failure::new(Cause::Limit { reset: None }, "You've hit your usage limit.");
+    let (text, acts) = feed(&mut t, vec![started(), ev(Event::TurnEnded(Ending::Failed(limit)))]);
+    assert!(text.contains("✗ limit reached: You've hit your usage limit.\n"), "{text}");
+    assert!(acts.is_empty(), "the chat goes on: {acts:?}");
+    let (_, acts) = feed(&mut t, vec![typed("Try again"), ev(Event::TurnEnded(Ending::Completed))]);
+    assert_eq!(acts, [Out::Send(Command::Prompt("Try again".into()))]);
+    let (_, acts) = feed(&mut t, vec![typed("/quit"), ev(Event::Ended(Ending::Completed))]);
+    assert_eq!(acts, [Out::Stop, Out::Exit(Ok(()))]);
+}
+
+#[test]
+fn a_provider_continuation_owns_the_turn_until_its_own_result() {
+    let mut t = talk(Harness::ClaudeCode, true, false, true);
+    let task = ev(Event::Task(TaskUpdate::Started { id: "b".into(), description: "check".into() }));
+    let finished = ev(Event::Task(TaskUpdate::Finished { id: "b".into(), status: "completed".into(), summary: None }));
+    let ended = || ev(Event::TurnEnded(Ending::Completed));
+    let (_, acts) =
+        feed(&mut t, vec![started(), task, ended(), ev(Event::Continuation), finished, typed("next"), Input::Closed]);
+    assert!(acts.is_empty(), "{acts:?}");
+    assert!(t.awaits_agent());
+    let (_, acts) = feed(&mut t, vec![ended(), ended()]);
+    assert_eq!(acts, [Out::Send(Command::Prompt("next".into())), Out::Stop]);
+}
+
+#[test]
+fn a_timeout_names_the_background_work_that_will_stop() {
+    let mut run = talk(Harness::ClaudeCode, false, false, true);
+    let task = ev(Event::Task(TaskUpdate::Started { id: "b7".into(), description: "test".into() }));
+    feed(&mut run, vec![started(), task, ev(Event::TurnEnded(Ending::Completed))]);
+    let (text, acts) = feed(&mut run, vec![Input::Silence]);
+    assert!(text.contains("stopping background tasks: b7"), "{text}");
+    assert!(matches!(acts.as_slice(), [Out::Exit(Err(_))]));
 }

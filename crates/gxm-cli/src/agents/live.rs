@@ -32,7 +32,7 @@ enum Msg {
     Signal(Signal),
 }
 
-pub fn converse(env: &Env, cwd: &Path, o: Options, chat: bool, out: &mut impl Write) -> Result<(), String> {
+pub fn converse(env: &Env, cwd: &Path, o: Options, chat: bool, out: &mut impl Write) -> Result<(), super::Failed> {
     let (signals, scoped) = Signals::catch(env)?;
     let env = &scoped;
     let agent = super::agent(env, o.agent, o.profile.as_deref())?;
@@ -59,6 +59,12 @@ pub fn converse(env: &Env, cwd: &Path, o: Options, chat: bool, out: &mut impl Wr
         images: o.images,
     };
     let mut talk = Talk::new(&agent, &start.dir, chat, interactive, !start.prompt.is_empty());
+    if chat && start.history.source().is_some() {
+        let past = agent.transcript(env, &start.dir, &start.history)?;
+        let text = super::history::display(&past, agent.harness.name(), false);
+        out.write_all(super::screen::clean(&text).as_bytes()).map_err(|e| e.to_string())?;
+        talk.restore(past);
+    }
     let mut session = None;
     if !start.prompt.is_empty() {
         session = Some(signals.open(env, &agent, &start, chat, &tx)?);

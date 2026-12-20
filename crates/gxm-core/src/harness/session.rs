@@ -1,6 +1,7 @@
 //! Each session owns its protocol, its native thread and the outstanding requests on that thread.
 
 use std::collections::BTreeMap;
+use std::time::Duration;
 
 use super::{Ask, AskId, Command, Ending, Event};
 
@@ -23,6 +24,7 @@ pub enum Input {
     Stop,
     Close,
     Deadline,
+    Alarm(String),
     Failed(String),
     Exited { code: Option<i32>, stderr: String },
 }
@@ -31,6 +33,8 @@ pub enum Input {
 pub enum Effect {
     Write(String),
     Emit(Event),
+    /// Feed `Input::Alarm(key)` back after this long. The runner owns the clock.
+    Alarm(Duration, String),
     /// The runner reaps the process group before publishing the final event.
     Finish(Ending),
 }
@@ -43,6 +47,8 @@ pub enum Said {
     TurnStarted,
     AwaitTurn,
     TurnEnded(Ending),
+    /// Call [`Protocol::alarm`] with this key after this long.
+    Alarm(Duration, String),
 }
 
 pub trait Protocol: Send {
@@ -54,7 +60,14 @@ pub trait Protocol: Send {
     fn command(&mut self, _command: Command) -> Vec<Said> {
         vec![Said::Event(Event::Warning("The requested action is unavailable in this session.".to_owned()))]
     }
+    /// True only if the driver discarded the prompt before passing it to its provider.
+    fn cancel_unsent(&mut self) -> bool {
+        false
+    }
     fn interrupt(&mut self) -> Vec<Said> {
+        Vec::new()
+    }
+    fn alarm(&mut self, _key: &str) -> Vec<Said> {
         Vec::new()
     }
 }
@@ -64,6 +77,7 @@ pub struct Machine {
     protocol: Box<dyn Protocol>,
     ongoing: bool,
     started: bool,
+    background: BTreeMap<String, String>,
     pending: BTreeMap<AskId, Ask>,
     steers: Vec<String>,
 }
@@ -75,6 +89,7 @@ impl Machine {
             protocol,
             ongoing,
             started: false,
+            background: BTreeMap::new(),
             pending: BTreeMap::new(),
             steers: Vec::new(),
         }
@@ -107,10 +122,11 @@ impl Machine {
     }
 
     fn stop(&mut self, close: bool, out: &mut Vec<Effect>) {
-        self.steers.clear();
+        self.reject_steers(out);
         match &mut self.state {
             State::Stopping { close: closing, .. } => *closing |= close,
             State::Waiting => self.end(Ending::Stopped, out),
+            State::Idle if close && !self.background.is_empty() => self.end(Ending::Stopped, out),
             State::Idle if close => self.end(Ending::Completed, out),
             State::Idle | State::Ended(_) => {}
             State::Starting | State::Working => {
@@ -118,8 +134,16 @@ impl Machine {
                 self.state = State::Stopping { close, sent };
                 if sent {
                     self.interrupt(out);
+                } else if self.protocol.cancel_unsent() {
+                    self.settle(vec![Said::TurnEnded(Ending::Stopped)], out);
                 }
             }
+        }
+    }
+
+    fn reject_steers(&mut self, out: &mut Vec<Effect>) {
+        for text in self.steers.drain(..) {
+            out.push(Effect::Emit(Event::SteerRejected { text, reason: "The turn ended.".into() }));
         }
     }
 
@@ -158,8 +182,20 @@ impl Machine {
                 self.steers.push(text.clone());
                 return;
             }
-            Command::Steer(_) if self.state != State::Working => {
-                out.push(warning("The turn is no longer running. Your message was not sent."));
+            Command::Steer(text) if self.state != State::Working => {
+                out.push(Effect::Emit(Event::SteerRejected {
+                    text: text.clone(),
+                    reason: "The turn is no longer running.".into(),
+                }));
+                return;
+            }
+            Command::Steer(text) => {
+                let said = self.protocol.command(Command::Steer(text.clone()));
+                if let [Said::Event(Event::Warning(why))] = &said[..] {
+                    out.push(Effect::Emit(Event::SteerRejected { text: text.clone(), reason: why.clone() }));
+                } else {
+                    self.settle(said, out);
+                }
                 return;
             }
             Command::Inspect(_) if self.state != State::Idle => {
@@ -210,6 +246,9 @@ impl Machine {
                         break;
                     }
                     State::Starting | State::Idle => {
+                        if self.state == State::Idle {
+                            out.push(Effect::Emit(Event::Continuation));
+                        }
                         self.state = State::Working;
                         for text in std::mem::take(&mut self.steers) {
                             self.command(Command::Steer(text), out);
@@ -218,10 +257,7 @@ impl Machine {
                     _ => {}
                 },
                 Said::TurnEnded(ending) => {
-                    if !self.steers.is_empty() {
-                        self.steers.clear();
-                        out.push(warning("The turn ended before the new instruction could be sent."));
-                    }
+                    self.reject_steers(out);
                     self.resolve_all(out);
                     let interrupted = matches!(self.state, State::Stopping { .. });
                     if !interrupted
@@ -231,7 +267,11 @@ impl Machine {
                     {
                         out.push(Effect::Emit(Event::Checkpoint(cursor.to_owned())));
                     }
-                    if !self.ongoing || !self.started || matches!(self.state, State::Stopping { close: true, .. }) {
+                    let awaiting_tasks = ending == Ending::Completed && !interrupted && !self.background.is_empty();
+                    if (!self.ongoing && !awaiting_tasks)
+                        || !self.started
+                        || matches!(self.state, State::Stopping { close: true, .. })
+                    {
                         self.end(ending, out);
                     } else if self.state != State::Idle {
                         self.state = State::Idle;
@@ -246,7 +286,16 @@ impl Machine {
                     self.state = State::Starting;
                 }
                 Said::Reply(line) => out.push(Effect::Write(line)),
+                Said::Alarm(after, key) => out.push(Effect::Alarm(after, key)),
                 Said::Event(Event::Resolved(id)) => self.resolve(id, out),
+                Said::Event(Event::Task(update)) => {
+                    update.apply(&mut self.background);
+                    out.push(Effect::Emit(Event::Task(update)));
+                    if !self.ongoing && self.state == State::Idle && self.background.is_empty() {
+                        self.end(Ending::Completed, out);
+                        break;
+                    }
+                }
                 Said::Event(e) => {
                     match &e {
                         Event::Started { .. } => self.started = true,
@@ -288,15 +337,22 @@ pub fn step(m: &mut Machine, input: Input) -> Vec<Effect> {
             m.settle(said, &mut out);
         }
         Input::Command(command) => m.command(command, &mut out),
+        Input::Alarm(key) => {
+            let said = m.protocol.alarm(&key);
+            m.settle(said, &mut out);
+        }
         Input::Interrupt => m.stop(!m.ongoing, &mut out),
         Input::Stop | Input::Close => m.stop(true, &mut out),
         Input::Deadline if m.state == State::Waiting => {
             m.end(Ending::Failed("Timed out waiting for the agent to confirm the request.".into()), &mut out);
         }
         Input::Deadline => m.end(Ending::Failed("Timed out waiting for the agent to start.".into()), &mut out),
-        Input::Failed(why) => m.end(Ending::Failed(why), &mut out),
+        Input::Failed(why) => m.end(Ending::Failed(why.into()), &mut out),
         Input::Exited { code, stderr } => {
-            let ending = if m.state == State::Idle && code == Some(0) {
+            let ending = if !m.background.is_empty() {
+                let tasks = m.background.keys().cloned().collect::<Vec<_>>().join(", ");
+                Ending::Failed(format!("The agent exited before its background work finished ({tasks}).").into())
+            } else if m.state == State::Idle && code == Some(0) {
                 Ending::Completed
             } else {
                 let why = super::probe::last_words(&stderr).unwrap_or_else(|| match code {
@@ -304,7 +360,7 @@ pub fn step(m: &mut Machine, input: Input) -> Vec<Effect> {
                     Some(c) => format!("the agent exited with {c}"),
                     None => "the agent was killed".into(),
                 });
-                Ending::Failed(why)
+                Ending::Failed(why.into())
             };
             m.end(ending, &mut out);
         }
@@ -330,6 +386,7 @@ mod tests {
             match line {
                 "go" => vec![Said::TurnStarted],
                 "done" => vec![Said::TurnEnded(Ending::Completed)],
+                "slow" => vec![Said::Alarm(Duration::from_secs(3), "tool".into())],
                 "ask" => vec![Said::Event(Event::Ask(Ask {
                     id: AskId::fresh(),
                     request: Request::Approval {
@@ -349,6 +406,9 @@ mod tests {
         }
         fn interrupt(&mut self) -> Vec<Said> {
             vec![Said::Reply("interrupt".to_owned())]
+        }
+        fn alarm(&mut self, key: &str) -> Vec<Said> {
+            vec![Said::Reply(format!("alarm {key}"))]
         }
     }
 
@@ -370,8 +430,18 @@ mod tests {
             [Effect::Emit(Event::PromptRejected(_))]
         ));
         assert!(
-            matches!(&step(&mut m, Input::Deadline)[..], [Effect::Finish(Ending::Failed(why))] if why.contains("confirm"))
+            matches!(&step(&mut m, Input::Deadline)[..], [Effect::Finish(Ending::Failed(why))] if why.why().contains("confirm"))
         );
+    }
+
+    #[test]
+    fn an_alarm_comes_back_to_the_protocol_and_a_stopping_turn_writes_nothing_for_it() {
+        let mut m = begin(true);
+        step(&mut m, Input::Line("go".into()));
+        assert_eq!(step(&mut m, Input::Line("slow".into())), [Effect::Alarm(Duration::from_secs(3), "tool".into())]);
+        assert_eq!(step(&mut m, Input::Alarm("tool".into())), [Effect::Write("alarm tool".into())]);
+        assert_eq!(step(&mut m, Input::Interrupt), [Effect::Write("interrupt".into())]);
+        assert!(step(&mut m, Input::Alarm("tool".into())).is_empty());
     }
 
     #[test]
@@ -442,7 +512,7 @@ mod tests {
         assert_eq!(step(&mut m, Input::Line("done".into())), [Effect::Emit(Event::TurnEnded(Ending::Stopped))]);
         assert_eq!(m.state, State::Idle);
         let steer = step(&mut m, Input::Command(Command::Steer("too late".into())));
-        assert!(matches!(&steer[..], [Effect::Emit(Event::Warning(_))]));
+        assert!(matches!(&steer[..], [Effect::Emit(Event::SteerRejected { text, .. })] if text=="too late"));
         step(&mut m, Input::Command(Command::Prompt("next".into())));
         assert_eq!(m.state, State::Starting);
         step(&mut m, Input::Line("go".into()));

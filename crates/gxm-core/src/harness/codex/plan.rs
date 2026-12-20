@@ -1,12 +1,30 @@
-use crate::harness::{Event, Step, StepStatus, session::Said};
+use crate::harness::{Catalog, Event, Step, StepStatus, session::Said};
 use serde_json::{Value, json};
 
-pub(super) fn mode(on: bool, model: &str, effort: Option<&str>) -> Value {
-    let mut settings = json!({"model":model});
-    if let Some(effort) = effort {
-        settings["reasoning_effort"] = json!(effort);
+/// Collaboration settings override the thread, even on ordinary turns. Carry the
+/// configured effort forward unless a different model cannot use it.
+pub(super) fn configure(
+    params: &mut Value,
+    planning: bool,
+    model: Option<&str>,
+    catalog: Option<&Catalog>,
+    explicit: Option<&str>,
+    inherited: Option<&str>,
+) {
+    let selected = catalog.and_then(|c| c.models.iter().find(|m| Some(m.id.as_str()) == model));
+    let effort =
+        explicit.or_else(|| inherited.filter(|level| selected.is_none_or(|m| m.efforts.iter().any(|e| e == level))));
+    if let Some(level) = effort {
+        params["effort"] = json!(level);
     }
-    json!({"mode":if on {"plan"} else {"default"},"settings":settings})
+    if let Some(model) = model {
+        params["model"] = json!(model);
+        let mut settings = json!({"model":model});
+        if let Some(level) = effort {
+            settings["reasoning_effort"] = json!(level);
+        }
+        params["collaborationMode"] = json!({"mode":if planning {"plan"} else {"default"},"settings":settings});
+    }
 }
 
 pub(super) fn steps(items: &Value) -> Vec<Said> {

@@ -360,6 +360,7 @@ fn someone_checks_their_agents_and_runs_a_prompt_from_the_terminal() {
     assert_eq!(gxm(&w, &["agents", "prefer", "claude-code"]), "Claude Code is preferred\n");
     w.install_tool("codex", "#!/bin/sh\necho unrelated > \"$HOME/probed-unrelated-account\"\nexit 1\n");
     let unready = gxm_run(&w, &["agents", "run", "--in", "site", "Resolve"]);
+    assert_eq!(unready.status.code(), Some(77));
     assert!(
         String::from_utf8_lossy(&unready.stderr)
             .contains("Claude Code is preferred but isn't ready: Claude Code is not authenticated."),
@@ -574,6 +575,9 @@ while IFS= read -r line; do
   *'"subtype":"initialize"'*) printf '%s\n' '{"type":"control_response","response":{"subtype":"success","request_id":"gxm-initialize","response":{"models":[{"value":"sonnet","displayName":"Sonnet\u202e (\u009b)","supportedEffortLevels":["medium","high"],"supportsAutoMode":true}]}}}' ;;
   *'"type":"user"'*)
     echo prompt > "$HOME/sent"
+    project="$CLAUDE_CONFIG_DIR/projects/$(printf '%s' "$PWD" | LC_ALL=C /usr/bin/tr -c 'a-zA-Z0-9' '-')"
+    /bin/mkdir -p "$project"
+    printf '{"type":"user","cwd":"%s","sessionId":"work-session","message":{"content":"hello"}}\n' "$PWD" >> "$project/work-session.jsonl"
     echo '{"type":"system","subtype":"init","session_id":"work-session"}'
     echo '{"type":"result","subtype":"success","session_id":"work-session","result":"From work"}' ;;
  esac

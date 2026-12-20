@@ -12,6 +12,8 @@ use crate::remote::Remote;
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct RepoSummary {
     pub path: PathBuf,
+    /// The physical worktree directory. Two sidebar paths can refer to the same checkout.
+    pub worktree: PathBuf,
     /// The folder's name.
     pub name: String,
     pub status: Status,
@@ -33,7 +35,8 @@ impl RepoSummary {
             .and_then(|p| std::fs::metadata(path.join(p.trim())).ok())
             .and_then(|m| m.modified().ok())
             .and_then(|t| Timestamp::try_from(t).ok());
-        Ok(RepoSummary { path: path.to_path_buf(), name, status, origin, fetched })
+        let worktree = path.canonicalize().unwrap_or_else(|_| path.to_path_buf());
+        Ok(RepoSummary { path: path.to_path_buf(), worktree, name, status, origin, fetched })
     }
 
     /// Who owns the repository on its host (`studio`), or `local` without a remote.

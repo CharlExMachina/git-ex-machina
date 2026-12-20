@@ -147,19 +147,9 @@ impl Profile {
             return Err("Enter a prompt.".into());
         }
         for id in [request.history.source(), request.history.checkpoint()].into_iter().flatten() {
-            if id.is_empty()
-                || id.starts_with('-')
-                || matches!(id, "." | "..")
-                || !id.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.'))
-            {
-                return Err("Use the session or checkpoint id the agent returned.".into());
-            }
+            super::history::check_id(id)?;
         }
-        let dir = request.dir.canonicalize().map_err(|e| format!("{}: {e}", request.dir.display()))?;
-        if !dir.is_dir() {
-            return Err(format!("{} isn't a folder", dir.display()));
-        }
-        request.dir = dir;
+        request.dir = super::history::folder(&request.dir)?;
         super::interaction::check_images(&mut request.images)?;
         Ok(request)
     }

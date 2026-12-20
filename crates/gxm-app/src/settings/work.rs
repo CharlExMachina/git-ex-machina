@@ -27,6 +27,7 @@ const NEEDS_SCOPE: &str = "needs-scope";
 
 #[derive(Default)]
 pub struct Jobs {
+    pub(crate) probes: gxm_core::harness::Startup,
     read: Latest<Answers>,
     waiting: Vec<What>,
     write: Latest<(Action, Wrote)>,
@@ -118,7 +119,7 @@ impl App {
             jobs.waiting.extend(whats);
             return;
         }
-        let input = (self.env.clone(), jobs.repo.clone(), jobs.admin.clone(), pulls, editing, whats);
+        let input = (jobs.probes.bind(&self.env), jobs.repo.clone(), jobs.admin.clone(), pulls, editing, whats);
         jobs.read.request(input, |(env, repo, admin, pulls, editing, whats)| {
             read_all(&env, &repo, admin.as_deref(), &pulls, editing.as_ref(), &whats)
         });
@@ -126,7 +127,7 @@ impl App {
 
     fn settings_write(&mut self, action: Action) {
         let jobs = &self.settings_jobs;
-        let input = (self.env.clone(), jobs.repo.clone(), jobs.admin.clone(), self.pull_list(), action);
+        let input = (jobs.probes.bind(&self.env), jobs.repo.clone(), jobs.admin.clone(), self.pull_list(), action);
         jobs.write.request(input, |(env, repo, admin, pulls, action)| {
             let wrote = write(&env, &repo, admin.as_deref(), &action)
                 .map(|said| (said, read_all(&env, &repo, admin.as_deref(), &pulls, None, &action.rereads())));

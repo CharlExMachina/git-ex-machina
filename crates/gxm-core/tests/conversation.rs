@@ -31,6 +31,7 @@ while IFS= read -r line; do
         *'"method":"configRequirements/read"'*) echo '{"id":2,"result":{}}' ;;
         *'"method":"model/list"'*) echo '{"id":3,"result":{"data":[]}}' ;;
         *'"method":"thread/start"'*) echo '{"id":2,"result":{"thread":{"id":"thread","cwd":"'"$PWD"'"}}}' ;;
+        *'"method":"config/read"'*) echo '{"id":'"$id"',"result":{"config":{}}}' ;;
         *'"method":"turn/start"'*)
             case "$line" in
                 *follow-up*) turn=second; word=ready ;;

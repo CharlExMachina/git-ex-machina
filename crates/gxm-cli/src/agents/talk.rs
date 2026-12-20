@@ -2,15 +2,18 @@
 //! typed line means, and what Ctrl-C does. The shell (`live`) feeds it inputs and carries out the
 //! effects it returns, so every path here runs in tests without a terminal or an agent.
 
-use std::collections::VecDeque;
+use std::collections::{BTreeMap, VecDeque};
 use std::path::{Path, PathBuf};
 
-use gxm_core::harness::{Answer, Ask, AskId, Command, Ending, Event, Harness, Inspection, Profile, Prompt, Usage};
+use gxm_core::harness::{
+    Answer, Ask, AskId, Capability, Cause, Command, Ending, Event, Failure, Harness, Inspection, Profile, Prompt, Usage,
+};
 
 mod command;
-use command::{HELP, Typed, argument, quote};
+mod history;
+use command::{Typed, argument, quote};
 
-use super::args;
+use super::Failed;
 use super::ask::{Asking, Taken};
 use super::screen::Screen;
 
@@ -37,7 +40,7 @@ pub enum Out {
     Send(Command),
     Interrupt,
     Stop,
-    Exit(Result<(), String>),
+    Exit(Result<(), Failed>),
 }
 
 /// Where the conversation is, as far as the terminal can tell.
@@ -63,6 +66,8 @@ enum Queued {
 
 pub struct Talk {
     location: String,
+    /// How to sign in to this profile again.
+    login: String,
     agent: Harness,
     /// An ongoing conversation that takes messages, not a one-shot run.
     chat: bool,
@@ -81,7 +86,9 @@ pub struct Talk {
     /// The input marker is the last thing on screen.
     marked: bool,
     session: Option<String>,
+    previous: Option<String>,
     checkpoints: Vec<String>,
+    tasks: BTreeMap<String, String>,
     usage: Option<Usage>,
     screen: Screen,
     acts: Vec<Out>,
@@ -93,6 +100,7 @@ impl Talk {
         Talk {
             agent: profile.harness,
             location: format!("--profile {} --in {}", quote(&profile.name), quote(&dir.to_string_lossy())),
+            login: format!("gxm agents login {} --profile {}", profile.harness.id(), quote(&profile.name)),
             chat,
             interactive,
             phase: if opened { Phase::Sent } else { Phase::Opening },
@@ -103,7 +111,9 @@ impl Talk {
             presses: 0,
             marked: false,
             session: None,
+            previous: None,
             checkpoints: Vec::new(),
+            tasks: BTreeMap::new(),
             usage: None,
             screen: Screen::default(),
             acts: Vec::new(),
@@ -112,7 +122,9 @@ impl Talk {
 
     /// Whether the agent owes the next word: a turn is running and no one is being asked.
     pub fn awaits_agent(&self) -> bool {
-        matches!(self.phase, Phase::Sent | Phase::Working | Phase::Waiting) && self.asks.is_empty()
+        (matches!(self.phase, Phase::Sent | Phase::Working | Phase::Waiting)
+            || (self.phase == Phase::Idle && !self.tasks.is_empty() && (self.closed || !self.chat)))
+            && self.asks.is_empty()
     }
 
     pub fn hidden(&self) -> Option<AskId> {
@@ -138,6 +150,10 @@ impl Talk {
             Input::Terminate => self.terminate(),
             Input::Gone => self.over(&format!("✗ {} stopped without saying why", self.agent.name()), false),
             Input::Silence if self.awaits_agent() => {
+                if !self.tasks.is_empty() {
+                    let ids = self.tasks.keys().cloned().collect::<Vec<_>>().join(", ");
+                    self.say(&format!("  stopping background tasks: {ids}"));
+                }
                 self.over(&format!("✗ no word from {} in an hour", self.agent.name()), false);
             }
             Input::Silence => {}
@@ -177,11 +193,18 @@ impl Talk {
 
     fn event(&mut self, e: Event) {
         match e {
+            Event::Continuation => {
+                if self.phase == Phase::Idle {
+                    self.phase = Phase::Working;
+                    self.presses = 0;
+                }
+                self.say(&e.line());
+            }
             Event::Started { ref session } => {
                 if self.session.as_ref() != Some(session) {
                     self.say(&e.line());
                     self.session = Some(session.clone());
-                    self.checkpoints.clear();
+                    self.restore_points(session);
                 }
                 self.began();
             }
@@ -206,7 +229,7 @@ impl Talk {
             Event::Checkpoint(id) => self.checkpoints.push(id),
             Event::TurnEnded(ending) => self.turn_ended(&ending),
             Event::Ended(ending) => self.ended(&ending),
-            Event::Warning(_) => self.say(&e.line()),
+            Event::Warning(_) | Event::Notice(_) | Event::SteerRejected { .. } => self.say(&e.line()),
             Event::ReportFailed(_) if !self.interactive => self.over(&e.line(), false),
             Event::PromptRejected(_) => {
                 if !self.interactive {
@@ -241,16 +264,31 @@ impl Talk {
                     self.phase = Phase::Idle;
                 }
             }
+            Event::Task(ref update) => {
+                update.apply(&mut self.tasks);
+                self.say(&e.line());
+                if self.tasks.is_empty() {
+                    self.next();
+                }
+            }
+            Event::ToolOutput { .. } => {}
+            Event::ToolEnded(ref end) if end.quiet() => {}
             Event::Text(_)
             | Event::Proposal(_)
             | Event::Plan(_)
             | Event::Progress(_)
             | Event::Tool(_)
+            | Event::ToolEnded(_)
+            | Event::Thinking { .. }
             | Event::Edit(_) => {
                 self.began();
                 self.say(&e.line());
             }
         }
+    }
+
+    fn supports(&self, feature: Capability) -> bool {
+        self.agent.driver().capabilities().supports(feature)
     }
 
     fn began(&mut self) {
@@ -260,7 +298,7 @@ impl Talk {
     }
 
     fn ask(&mut self, ask: Ask) {
-        let asking = Asking::new(ask);
+        let asking = Asking::new(ask, self.supports(Capability::DenyReason));
         if !self.interactive {
             let (text, answer) = asking.unattended(self.agent.name());
             self.say(&text);
@@ -301,10 +339,14 @@ impl Talk {
     fn turn_ended(&mut self, ending: &Ending) {
         self.asks.clear();
         self.presses = 0;
-        let line = self.ending(Event::TurnEnded(ending.clone()).line());
-        if matches!(ending, Ending::Failed(_)) {
+        let line = if *ending == Ending::Completed && !self.tasks.is_empty() {
+            self.ending("· Background work is still running".into())
+        } else {
+            self.ending(Event::TurnEnded(ending.clone()).line())
+        };
+        if let Ending::Failed(failure) = ending {
             if !self.interactive {
-                return self.over(&line, false);
+                return self.failed(&line, failure);
             }
             if !self.queue.is_empty() {
                 self.queue.clear();
@@ -312,6 +354,9 @@ impl Talk {
             }
         }
         self.say(&line);
+        if let Ending::Failed(failure) = ending {
+            self.advise(failure);
+        }
         if matches!(self.phase, Phase::Sent | Phase::Working | Phase::Idle) {
             self.phase = Phase::Idle;
             self.next();
@@ -324,13 +369,15 @@ impl Talk {
             Ending::Completed if self.chat => self.ending("● session ended".to_owned()),
             _ => self.ending(Event::Ended(ending.clone()).line()),
         };
-        let fine = match ending {
-            Ending::Completed => true,
-            Ending::Stopped => self.chat && asked_to,
-            Ending::Failed(_) => false,
-        };
-        self.over(&line, fine);
-        if let (true, Some(session)) = (self.chat, &self.session) {
+        match ending {
+            Ending::Completed => self.over(&line, true),
+            Ending::Stopped => self.over(&line, self.chat && asked_to),
+            Ending::Failed(failure) => self.failed(&line, failure),
+        }
+        if self.chat
+            && self.supports(Capability::Resume)
+            && let Some(session) = &self.session
+        {
             let resume = format!(
                 "  continue with: gxm agents chat --agent {} {} --resume {}",
                 self.agent.id(),
@@ -349,10 +396,34 @@ impl Talk {
     }
 
     fn over(&mut self, line: &str, fine: bool) {
+        let result = if fine { Ok(()) } else { Err(format!("{} didn't finish", self.agent.name()).into()) };
+        self.close(line, result);
+    }
+
+    /// The agent failed: a limit and a rejected sign-in each end with a status of their own.
+    fn failed(&mut self, line: &str, failure: &Failure) {
+        let name = self.agent.name();
+        let (message, status) = match failure.cause {
+            Cause::Limit { .. } => (format!("{name} reached a usage limit"), Failed::LIMIT),
+            Cause::SignIn => (format!("{name} needs you to sign in again"), Failed::SIGN_IN),
+            Cause::Other => (format!("{name} didn't finish"), Failed::OTHER),
+        };
+        self.close(line, Err(Failed { message, status }));
+        self.advise(failure);
+    }
+
+    /// What the person can do that the agent can't.
+    fn advise(&mut self, failure: &Failure) {
+        if failure.cause == Cause::SignIn {
+            let login = format!("  sign in again with: {}", self.login);
+            self.say(&login);
+        }
+    }
+
+    fn close(&mut self, line: &str, result: Result<(), Failed>) {
         self.asks.clear();
         self.say(line);
         self.phase = Phase::Over;
-        let result = if fine { Ok(()) } else { Err(format!("{} didn't finish", self.agent.name())) };
         self.acts.push(Out::Exit(result));
     }
 
@@ -367,7 +438,7 @@ impl Talk {
                 self.phase = Phase::Waiting;
                 self.acts.push(Out::Send(Command::Inspect(topic)));
             }
-            None if self.closed => self.quit(),
+            None if self.closed && self.tasks.is_empty() => self.quit(),
             None => {}
         }
     }
@@ -428,88 +499,6 @@ impl Talk {
             self.say(&format!("  {message}"));
         } else {
             self.over(message, false);
-        }
-    }
-
-    fn command(&mut self, typed: Typed) {
-        let (phase, idle) = (self.phase, self.phase == Phase::Idle);
-        match typed {
-            Typed::Cancel if self.asks.is_empty() => self.say("  Nothing is being asked."),
-            Typed::Cancel => {
-                if let Some(ask) = self.asks.front() {
-                    self.answer(ask.dismiss());
-                }
-            }
-            _ if !self.chat => self.say("  Commands are for gxm agents chat: here Ctrl-C stops the agent."),
-            Typed::Help => self.say(HELP),
-            Typed::Quit => self.quit(),
-            Typed::Attach(path) if path.is_empty() => self.invalid_command("/attach takes an image path."),
-            Typed::Attach(path) => {
-                self.say(&format!("  Attached {path} to the next message."));
-                self.images.push(path.into());
-            }
-            Typed::Detach => {
-                self.images.clear();
-                self.say("  Cleared pending images.");
-            }
-            _ if phase == Phase::Opening => self.invalid_command("Send a message first."),
-            Typed::Interrupt if matches!(phase, Phase::Sent | Phase::Working) => self.interrupt(),
-            Typed::Interrupt => self.say("  Nothing is running."),
-            Typed::Steer(text) if text.is_empty() => self.say("  /steer takes a message, like /steer use the v2 API"),
-            Typed::Inspect(topic) => {
-                self.queue.push_back(Queued::Inspect(topic));
-                if !idle && self.interactive {
-                    self.say("  queued until the agent is ready");
-                }
-                self.next();
-            }
-            Typed::Checkpoints => {
-                if self.checkpoints.is_empty() {
-                    self.say("  No completed turns in this chat yet.");
-                } else if let Some(session) = self.session.clone() {
-                    for i in 0..self.checkpoints.len() {
-                        self.say(&format!(
-                            "  {}. --fork {} --through {}",
-                            i + 1,
-                            argument(&session),
-                            argument(&self.checkpoints[i])
-                        ));
-                    }
-                    self.say("  A fork copies the conversation. Files stay as they are.");
-                }
-            }
-            Typed::Steer(text) => self.acts.push(Out::Send(Command::Steer(text))),
-            Typed::Mode(_) | Typed::Model(_) | Typed::Plan(_) | Typed::Compact if !idle => {
-                self.invalid_command("Wait for this turn to end first.");
-            }
-            Typed::Plan(value) => {
-                let on = match value.as_str() {
-                    "on" => true,
-                    "off" => false,
-                    _ => return self.invalid_command("Use /plan on or /plan off."),
-                };
-                self.phase = Phase::Waiting;
-                self.acts.push(Out::Send(Command::SetPlanning(on)));
-            }
-            Typed::Mode(id) => match args::runtime_mode(&id) {
-                Ok(mode) => {
-                    self.phase = Phase::Waiting;
-                    self.acts.push(Out::Send(Command::SetMode(mode)));
-                }
-                Err(why) => self.invalid_command(&why),
-            },
-            Typed::Model(name) if name.is_empty() => {
-                self.invalid_command("/model takes a name. See gxm agents models.");
-            }
-            Typed::Model(name) => {
-                self.phase = Phase::Waiting;
-                self.acts.push(Out::Send(Command::SetModel(name)));
-            }
-            Typed::Compact => {
-                self.presses = 0;
-                self.acts.push(Out::Send(Command::Compact));
-                self.phase = Phase::Sent;
-            }
         }
     }
 

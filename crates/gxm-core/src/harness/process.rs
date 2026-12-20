@@ -1,13 +1,14 @@
 //! A CLI may start tool processes that keep working or hold either pipe open after its exit.
 
+use std::collections::{BTreeMap, BTreeSet};
 use std::io::{self, BufRead as _, Read};
 use std::os::unix::process::CommandExt as _;
 use std::process::{Child, Command, ExitStatus, Stdio};
-use std::sync::{Arc, Mutex, mpsc};
+use std::sync::{Arc, Mutex, OnceLock, mpsc};
 use std::time::{Duration, Instant};
 
 use nix::sys::signal::{Signal, killpg};
-use nix::unistd::Pid;
+use nix::unistd::{Pid, getpgid};
 
 const MAX_LINE: u64 = 32 * 1024 * 1024;
 const TAIL: usize = 8192;
@@ -19,13 +20,94 @@ pub(super) struct Process {
 }
 
 #[derive(Clone, Debug)]
-pub(super) struct Group(Arc<Mutex<Option<Pid>>>);
+pub(super) struct Group(Arc<Mutex<Option<Owner>>>);
+
+#[derive(Debug)]
+struct Owner {
+    leader: Pid,
+    tools: BTreeMap<Pid, BTreeSet<Pid>>,
+}
+
+impl Owner {
+    fn remember_tools(&mut self) {
+        if getpgid(Some(self.leader)) != Ok(self.leader) {
+            return;
+        }
+        #[cfg(target_os = "linux")]
+        if std::path::Path::new("/proc/thread-self/children").exists() {
+            return self.collect(thread_children);
+        }
+        self.collect(ps_children());
+    }
+
+    fn collect(&mut self, children: impl Fn(Pid) -> Vec<Pid>) {
+        let mut pending = vec![self.leader];
+        let mut seen = BTreeSet::from([self.leader]);
+        while let Some(parent) = pending.pop() {
+            for pid in children(parent) {
+                if !seen.insert(pid) {
+                    continue;
+                }
+                pending.push(pid);
+                // Never target a group just because a child joined it. Its
+                // leader must itself be a descendant of this session.
+                if let Ok(group) = getpgid(Some(pid)) {
+                    if group == pid && pid.as_raw() > 1 {
+                        self.tools.entry(group).or_default();
+                    }
+                    if let Some(members) = self.tools.get_mut(&group) {
+                        members.insert(pid);
+                    }
+                }
+            }
+        }
+    }
+}
+
+#[cfg(target_os = "linux")]
+fn thread_children(pid: Pid) -> Vec<Pid> {
+    let mut ids = Vec::new();
+    let Ok(tasks) = std::fs::read_dir(format!("/proc/{pid}/task")) else { return ids };
+    // The thread that spawned the child may be a runtime worker.
+    for task in tasks.flatten() {
+        if let Ok(text) = std::fs::read_to_string(task.path().join("children")) {
+            ids.extend(text.split_whitespace().filter_map(|s| s.parse().ok()).map(Pid::from_raw));
+        }
+    }
+    ids
+}
+
+fn ps_children() -> impl Fn(Pid) -> Vec<Pid> {
+    let mut by_parent = BTreeMap::<Pid, Vec<Pid>>::new();
+    if let Ok(output) = Command::new("/bin/ps").env_clear().args(["-axo", "pid=,ppid="]).output() {
+        for row in String::from_utf8_lossy(&output.stdout).lines() {
+            let mut ids = row.split_whitespace().filter_map(|s| s.parse().ok()).map(Pid::from_raw);
+            if let (Some(pid), Some(parent)) = (ids.next(), ids.next()) {
+                by_parent.entry(parent).or_default().push(pid);
+            }
+        }
+    }
+    move |pid| by_parent.get(&pid).cloned().unwrap_or_default()
+}
 
 impl Group {
+    /// Once interrupted, the provider can exit and leave tools reparented.
+    pub fn closing(&self) {
+        if let Some(owner) = self.0.lock().unwrap_or_else(|e| e.into_inner()).as_mut() {
+            owner.remember_tools();
+        }
+    }
+
     pub fn kill(&self) {
         let mut slot = self.0.lock().unwrap_or_else(|e| e.into_inner());
-        if let Some(group) = slot.take() {
-            killpg(group, Signal::SIGKILL).ok();
+        if let Some(mut owner) = slot.take() {
+            owner.remember_tools();
+            for (tool, members) in owner.tools {
+                if members.into_iter().any(|pid| getpgid(Some(pid)) == Ok(tool)) {
+                    killpg(tool, Signal::SIGKILL).ok();
+                }
+            }
+            killpg(owner.leader, Signal::SIGKILL).ok();
         }
     }
 }
@@ -34,6 +116,15 @@ impl Group {
 /// starting a session. Cancelling it also prevents any later step from spawning.
 #[derive(Clone, Debug)]
 pub struct Startup(Arc<Mutex<Option<Vec<Group>>>>);
+
+static DESKTOP: OnceLock<Startup> = OnceLock::new();
+
+/// Arm process-wide cleanup before opening any desktop windows. Use the returned
+/// function only when a forced exit will skip all the windows' shutdown handlers.
+pub fn emergency_shutdown() -> impl FnOnce() {
+    let desktop = DESKTOP.get_or_init(Startup::default);
+    move || desktop.cancel()
+}
 
 impl Default for Startup {
     fn default() -> Self {
@@ -59,17 +150,20 @@ impl Startup {
 
 impl Process {
     pub fn spawn(env: &crate::env::Env, cmd: &mut Command) -> io::Result<Self> {
-        let mut startup = env.agent_startup.as_ref().map(|s| s.0.lock().unwrap_or_else(|e| e.into_inner()));
-        if matches!(startup.as_deref(), Some(None)) {
+        let mut scopes = [env.agent_startup.as_ref(), DESKTOP.get()]
+            .map(|scope| scope.map(|s| s.0.lock().unwrap_or_else(|e| e.into_inner())));
+        if scopes.iter().flatten().any(|scope| scope.is_none()) {
             return Err(io::Error::new(io::ErrorKind::Interrupted, "Agent startup was cancelled."));
         }
         let mut child =
             cmd.stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped()).process_group(0).spawn()?;
-        let group = Group(Arc::new(Mutex::new(Some(Pid::from_raw(child.id() as i32)))));
-        if let Some(Some(groups)) = startup.as_deref_mut() {
+        let owner = Owner { leader: Pid::from_raw(child.id() as i32), tools: BTreeMap::new() };
+        let group = Group(Arc::new(Mutex::new(Some(owner))));
+        for groups in scopes.iter_mut().flatten().filter_map(|scope| scope.as_mut()) {
+            groups.retain(|group| group.0.lock().unwrap_or_else(|e| e.into_inner()).is_some());
             groups.push(group.clone());
         }
-        drop(startup);
+        drop(scopes);
         let (tx, stderr) = mpsc::channel();
         if let Some(mut err) = child.stderr.take() {
             std::thread::spawn(move || {

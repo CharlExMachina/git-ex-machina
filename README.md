@@ -19,7 +19,7 @@ Releases come from a `vX.Y.Z` tag: `.github/workflows/release.yml` builds the Ap
 
 ## Coding agents
 
-Choose your installed Codex or Claude Code in **Settings → Agents**. The [agent guide](docs/agents.md) covers sign-in, separate accounts, permissions and using `gxm agents chat` from the desktop download.
+Choose your installed Codex or Claude Code in **Settings → Agents**. Open **Agent chat** in a repository to review a plan, approve commands, or ask about a diff. The [agent guide](docs/agents.md) covers separate accounts, permissions, conversation history and the terminal commands in the desktop download.
 
 ## Contributions
 

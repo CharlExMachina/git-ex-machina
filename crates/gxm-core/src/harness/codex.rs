@@ -11,9 +11,14 @@
 mod asks;
 mod children;
 mod conversation;
+mod failure;
 mod files;
+mod history;
 mod inspect;
+mod notices;
 mod plan;
+mod tools;
+mod turn;
 
 use std::path::Path;
 
@@ -41,7 +46,15 @@ impl Driver for Codex {
     }
 
     fn capabilities(&self) -> super::Capabilities {
-        super::Capabilities::NATIVE
+        super::Capabilities::CODEX
+    }
+
+    fn modes(&self) -> &'static [RuntimeMode] {
+        &RuntimeMode::ALL
+    }
+
+    fn archive(&self) -> Option<&dyn super::Archive> {
+        Some(self)
     }
 
     fn name(&self) -> &'static str {
@@ -376,5 +389,7 @@ fn unstartable(program: &Path) -> String {
 
 #[cfg(test)]
 mod ask_tests;
+#[cfg(test)]
+mod failure_tests;
 #[cfg(test)]
 mod tests;

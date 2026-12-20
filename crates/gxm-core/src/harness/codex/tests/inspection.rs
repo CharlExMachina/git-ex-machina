@@ -22,7 +22,7 @@ fn model_and_mode_changes_respect_the_selected_profiles_catalog() {
         [Said::Event(Event::ModelChanged("provider-default".into()))]
     );
     assert_eq!(s.p.command(Command::SetModel("second".into())), [Said::Event(Event::ModelChanged("second".into()))]);
-    let next = sent(&s.p.command(Command::Prompt("next".into())));
+    let next = sent(&s.prompt("next"));
     assert_eq!(next[0]["params"]["model"], "second");
     assert_eq!(next[0]["params"]["approvalPolicy"], "untrusted");
 }
@@ -107,7 +107,7 @@ fn codex_uses_its_own_plan_instructions_and_clears_them_before_implementation() 
     assert_eq!(first["params"]["sandboxPolicy"]["type"], "readOnly");
     s.feed_all(&[TURN_ANSWER, COMPLETED]);
     assert_eq!(s.p.command(Command::SetPlanning(false)), [Said::Event(Event::PlanningChanged(false))]);
-    let next = sent(&s.p.command(Command::Prompt("implement".into())));
+    let next = sent(&s.prompt("implement"));
     assert_eq!(next[0]["params"]["collaborationMode"]["mode"], "default");
     assert_eq!(next[0]["params"]["sandboxPolicy"]["type"], "workspaceWrite");
 }

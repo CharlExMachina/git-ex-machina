@@ -20,6 +20,7 @@ pub fn all() -> Vec<Journey> {
         crate::settings::settings_without_admin(),
         crate::update::update_app(),
         crate::agents::agents_settings(),
+        crate::chat::agent_conversation(),
     ]
 }
 

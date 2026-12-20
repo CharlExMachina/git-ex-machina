@@ -19,11 +19,9 @@ const COMPLETED: &str = r#"{"method":"turn/completed","params":{"threadId":"01a0
 
 /// The same request under another id.
 fn as_id(frame: &str, id: u64) -> String {
-    frame.replacen(r#""id":0"#, &format!(r#""id":{id}"#), 1).replacen(
-        r#""id":1,"params""#,
-        &format!(r#""id":{id},"params""#),
-        1,
-    )
+    let mut message: Value = serde_json::from_str(frame).unwrap();
+    message["id"] = json!(id);
+    message.to_string()
 }
 
 fn answers(pairs: &[(&str, &[&str])]) -> Answer {
@@ -211,10 +209,19 @@ fn an_mcp_servers_elicitation_is_answered_as_the_server_asked() {
         }),
     );
     let ask = asked(&s.feed(&tool));
-    let detail = "codex_apps: Allow ChatGPT to use Linear?".to_owned();
-    assert_eq!(ask.request, Request::Approval { kind: ApprovalKind::Tool, detail, grants: Grants::OnceOrSession });
+    let detail = "codex_apps: Allow ChatGPT to use Linear?\nTool: linear_search".to_owned();
+    assert_eq!(
+        ask.request,
+        Request::Approval { kind: ApprovalKind::Tool, detail, grants: Grants::OnceOrAlways { session: true } }
+    );
     let reply = result(&s.p.command(Command::Answer(ask.id, Answer::AllowSession)));
     assert_eq!(reply["result"], json!({ "action": "accept", "content": {}, "_meta": { "persist": "session" } }));
+    let ask = asked(&s.feed(&as_id(&tool, 31)));
+    let reply = result(&s.p.command(Command::Answer(ask.id, Answer::AllowAlways)));
+    assert_eq!(reply["result"], json!({ "action": "accept", "content": {}, "_meta": { "persist": "always" } }));
+    let ask = asked(&s.feed(&as_id(&tool, 32)));
+    let reply = result(&s.p.command(Command::Answer(ask.id, Answer::Allow)));
+    assert_eq!(reply["result"], json!({ "action": "accept", "content": {} }));
 
     // A form, with each field's answer typed as its schema says.
     let form = elicitation(
@@ -284,6 +291,41 @@ fn an_mcp_servers_elicitation_is_answered_as_the_server_asked() {
     assert_eq!(s.feed(COMPLETED), [Said::TurnEnded(Ending::Completed)]);
     let said = s.feed(&tool.replace(r#""id":20"#, r#""id":24"#));
     assert_eq!(result(&said), json!({ "id": 24, "result": { "action": "cancel" } }));
+}
+
+#[test]
+fn remembering_an_mcp_decision_requires_an_explicit_offer_on_this_request() {
+    let mut s = live(RuntimeMode::ApprovalRequired);
+    for (n, meta) in [
+        json!({"allowPersistentApproval": true}),
+        json!({"persist": "always"}),
+        json!({"persist": "never_always"}),
+        json!({"allowPersistentApproval": "true"}),
+        json!({"persist": ["session"]}),
+        json!({}),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let frame = elicitation(
+            40 + n as u64,
+            json!({
+                "turnId": TURN, "serverName": "design", "mode": "form", "message": "List designs?",
+                "requestedSchema": { "type": "object", "properties": {} }, "_meta": meta,
+            }),
+        );
+        let ask = asked(&s.feed(&frame));
+        assert_eq!(ask.accepts(&Answer::AllowSession), n == 4);
+        assert_eq!(ask.accepts(&Answer::AllowAlways), n < 2);
+        if n >= 2 {
+            assert_eq!(
+                s.p.command(Command::Answer(ask.id, Answer::AllowAlways)),
+                [warning("That answer doesn't fit what Codex asked.")]
+            );
+        }
+        let reply = result(&s.p.command(Command::Answer(ask.id, Answer::Deny)));
+        assert_eq!(reply["result"], json!({ "action": "decline" }));
+    }
 }
 
 #[test]
@@ -411,4 +453,67 @@ fn every_command_answer_respects_the_offered_scope() {
     f["id"] = json!(104);
     f["params"]["availableDecisions"] = json!(["decline"]);
     assert_eq!(result(&s.feed(&f.to_string()))["result"]["decision"], "decline");
+}
+
+#[test]
+fn legacy_approvals_keep_argument_boundaries_and_use_the_active_conversation() {
+    let mut s = live(RuntimeMode::ApprovalRequired);
+    let mut frame = json!({"id":104, "method":"execCommandApproval", "params":{
+        "conversationId":THREAD, "callId":"exec-1", "cwd":"/repo", "reason":"Check status",
+        "command":["git","status","--","two words","a'b",""], "parsedCmd":[]
+    }});
+    for (n, (answer, decision)) in [
+        (Answer::Allow, json!("approved")),
+        (Answer::AllowSession, json!("approved_for_session")),
+        (Answer::Deny, json!({"denied":{"rejection":"User declined the request."}})),
+        (Answer::Cancel, json!("abort")),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        frame["id"] = json!(n + 104);
+        let ask = asked(&s.feed(&frame.to_string()));
+        assert!(ask.description().contains(r#"["git","status","--","two words","a'b",""]"#));
+        assert!(ask.description().contains("Check status"));
+        assert!(!ask.accepts(&Answer::AllowAlways));
+        assert_eq!(
+            result(&s.p.command(Command::Answer(ask.id, answer))),
+            json!({"id":n+104, "result":{"decision":decision}})
+        );
+    }
+    let denied = json!({"decision":{"denied":{"rejection":"User declined the request."}}});
+    frame["params"]["conversationId"] = json!("elsewhere");
+    assert_eq!(result(&s.feed(&frame.to_string()))["result"], denied);
+    frame["params"]["conversationId"] = json!(THREAD);
+    frame["params"]["command"] = json!(["git", null]);
+    assert_eq!(result(&s.feed(&frame.to_string()))["result"], denied);
+}
+
+#[test]
+fn legacy_patch_approval_shows_the_diff_and_refuses_a_request_after_the_turn_ends() {
+    let mut s = live(RuntimeMode::ApprovalRequired);
+    let mut frame = json!({"id":108, "method":"applyPatchApproval", "params":{
+        "conversationId":THREAD,"callId":"patch-1","reason":"Update app name",
+        "fileChanges":{
+            "old.md":{"type":"update","move_path":"new.md","unified_diff":"-foo\n+bar"},
+            "unused":{"type":"delete","content":"goodbye"},
+            "added":{"type":"add","content":"hello"}
+        }
+    }});
+    let ask = asked(&s.feed(&frame.to_string()));
+    assert!(matches!(ask.request, Request::Approval { kind: ApprovalKind::Edit, .. }));
+    for part in ["old.md", "new.md", "-foo\n+bar", "Delete", "unused", "added", "hello", "Update app name"] {
+        assert!(ask.description().contains(part), "{part} missing from {}", ask.description());
+    }
+    assert!(ask.accepts(&Answer::Allow));
+    assert_eq!(result(&s.p.command(Command::Answer(ask.id, Answer::Allow)))["result"]["decision"], "approved");
+    frame["id"] = json!(109);
+    frame["params"]["grantRoot"] = json!("/other");
+    let ask = asked(&s.feed(&frame.to_string()));
+    assert!(ask.description().contains("/other"));
+    assert!(!ask.accepts(&Answer::Allow));
+    assert!(ask.accepts(&Answer::AllowSession));
+    s.feed(COMPLETED);
+    frame["id"] = json!(110);
+    assert!(result(&s.feed(&frame.to_string()))["result"]["decision"]["denied"].is_object());
 }

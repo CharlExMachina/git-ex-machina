@@ -42,7 +42,11 @@ impl Session {
     }
 
     pub fn send(&self, command: Command) -> Result<(), String> {
-        self.harness.driver().capabilities().check_command(&command)?;
+        let driver = self.harness.driver();
+        driver.capabilities().check_command(&command)?;
+        if let Command::SetMode(mode) = &command {
+            driver.check_mode(*mode)?;
+        }
         self.inputs.send(Input::Command(command)).map_err(|_| "The agent session ended.".to_owned())
     }
 
@@ -106,7 +110,7 @@ pub(super) fn spawn(
     }
     let machine = Machine::new(launch.protocol, ongoing);
     std::thread::spawn(move || {
-        Worker { machine, process, feed, lines, write: Some(write), emit, wake }.drive();
+        Worker { machine, process, feed, lines, write: Some(write), emit, wake, alarms: Vec::new() }.drive();
     });
     Ok(Session { harness, inputs, events, group })
 }
@@ -119,6 +123,7 @@ struct Worker {
     write: Option<mpsc::SyncSender<String>>,
     emit: Sender<Event>,
     wake: Wake,
+    alarms: Vec<(Instant, String)>,
 }
 
 impl Worker {
@@ -135,6 +140,11 @@ impl Worker {
             } else {
                 session::step(&mut self.machine, input)
             };
+            if matches!(self.machine.state, State::Stopping { close: true, .. })
+                && !matches!(before, State::Stopping { close: true, .. })
+            {
+                self.process.group.closing();
+            }
             for effect in effects {
                 match effect {
                     Effect::Write(line) => {
@@ -150,7 +160,11 @@ impl Worker {
                         }
                         (self.wake)();
                     }
+                    Effect::Alarm(after, key) => self.alarms.push((Instant::now() + after, key)),
                     Effect::Finish(ending) => {
+                        if !matches!(before, State::Stopping { close: true, .. }) {
+                            self.process.group.closing();
+                        }
                         self.write = None;
                         let grace = if ending == Ending::Completed { DRAIN } else { Duration::ZERO };
                         self.process.finish(grace);
@@ -180,6 +194,9 @@ impl Worker {
             }
             if let Ok(input) = self.feed.try_recv() {
                 return input;
+            }
+            if let Some(at) = self.alarms.iter().position(|(due, _)| *due <= Instant::now()) {
+                return Input::Alarm(self.alarms.swap_remove(at).1);
             }
             match self.lines.recv_timeout(TICK) {
                 Ok(Ok(line)) => return Input::Line(line),

@@ -1,3 +1,4 @@
+use std::io::Write as _;
 use std::process::ExitCode;
 
 fn main() -> ExitCode {
@@ -8,6 +9,11 @@ fn main() -> ExitCode {
     // What Wayland and X11 report the window as, so the desktop matches it to the AppImage's
     // desktop entry (`com.charlexmachina.GitExMachina.desktop`) and its icon.
     rune::set_app_id(gxm_app::APP_ID);
-    gxm_app::app().run();
-    ExitCode::SUCCESS
+    match gxm_app::run(gxm_app::app()) {
+        Ok(()) => ExitCode::SUCCESS,
+        Err(error) => {
+            writeln!(std::io::stderr(), "git-ex-machina: cannot listen for shutdown signals: {error}").ok();
+            ExitCode::FAILURE
+        }
+    }
 }

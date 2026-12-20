@@ -1,5 +1,5 @@
 use super::*;
-use crate::harness::{Answer, Command, Grants, Request};
+use crate::harness::{Answer, Command, Ending, Grants, Request};
 
 fn ask(stream: &mut Stream, id: &str, request: &Value) -> crate::harness::Ask {
     let frame = json!({"type":"control_request","request_id":id,"request":request});
@@ -99,6 +99,7 @@ fn a_follow_up_reuses_the_thread_and_only_its_own_result_can_end_it() {
 fn a_queued_steer_can_start_after_the_result_for_the_first_prompt() {
     let mut s = Stream::new("First");
     s.open();
+    s.line(r#"{"type":"control_response","response":{"request_id":"gxm-settings","subtype":"error"}}"#);
     let user = response(&s.line(
         r#"{"type":"control_response","response":{"subtype":"success","request_id":"gxm-initialize","response":{}}}"#,
     ));
@@ -129,7 +130,9 @@ fn a_refused_steer_is_visible_and_finishes_the_waiting_turn() {
     assert!(held.contains(&Said::AwaitTurn));
     let refused =
         s.line(&json!({"type":"command_lifecycle","state":"refused","command_uuid":sent["uuid"]}).to_string());
-    assert!(matches!(&refused[..], [Said::Event(Event::Warning(_)), Said::TurnEnded(Ending::Completed)]));
+    assert!(
+        matches!(&refused[..], [Said::Event(Event::SteerRejected { text, .. }), Said::TurnEnded(Ending::Completed)] if text=="Later")
+    );
 }
 
 #[test]
@@ -196,13 +199,14 @@ fn a_managed_permission_downgrade_is_reported_before_any_prompt() {
     let (_, mut s) = ClaudeCode.launch(&start);
     s.open();
     let events=s.line(r#"{"type":"control_response","response":{"subtype":"success","request_id":"gxm-initialize","response":{"current_permission_mode":"default","bypass_permissions_disabled":true}}}"#);
-    assert!(matches!(&events[..], [Said::TurnEnded(Ending::Failed(why))] if why.contains("Full access")));
+    assert!(matches!(&events[..], [Said::TurnEnded(Ending::Failed(why))] if why.why().contains("Full access")));
 }
 
 #[test]
 fn model_and_mode_changes_wait_for_their_own_acknowledgement() {
     let mut s = Stream::new("First");
     s.open();
+    s.line(r#"{"type":"control_response","response":{"request_id":"gxm-settings","subtype":"error"}}"#);
     s.line(r#"{"type":"control_response","response":{"request_id":"gxm-initialize","subtype":"success","response":{"models":[{"value":"sonnet"},{"value":"default"}]}}}"#);
     assert!(matches!(&s.command(Command::SetModel("invented".into()))[..], [Said::Event(Event::SettingRejected(_))]));
     let first = response(&s.command(Command::SetModel("sonnet".into())));
@@ -282,6 +286,7 @@ fn the_next_instruction_waits_for_claude_to_leave_plan_mode() {
     let (args, mut s) = ClaudeCode.launch(&start);
     assert!(args.windows(2).any(|p| p == ["--permission-mode", "plan"]));
     s.open();
+    s.line(r#"{"type":"control_response","response":{"request_id":"gxm-settings","subtype":"error"}}"#);
     let reply = json!({"type":"control_response","response":{"subtype":"success","request_id":"gxm-initialize","response":{"current_permission_mode":"plan"}}});
     assert_eq!(response(&s.line(&reply.to_string()))["message"]["content"], "outline");
     let change = response(&s.command(Command::SetPlanning(false)));
@@ -319,4 +324,33 @@ fn dismissing_a_question_does_not_interrupt_the_turn() {
     let sent = &answer["response"]["response"];
     assert_eq!(sent["behavior"], "deny");
     assert_ne!(sent["interrupt"], true);
+}
+
+#[test]
+fn first_prompt_waits_for_optional_display_settings_at_most_once() {
+    let init =
+        r#"{"type":"control_response","response":{"subtype":"success","request_id":"gxm-initialize","response":{}}}"#;
+    let settings = r#"{"type":"control_response","response":{"subtype":"success","request_id":"gxm-settings","response":{"effective":{}}}}"#;
+    for key in ["settings", "timeout", "cancel"] {
+        let mut s = Stream::new("first");
+        s.open();
+        let after = s.line(init);
+        let [Said::Alarm(limit, id)] = &after[..] else { panic!("prompt sent before settings: {after:?}") };
+        assert!(*limit <= std::time::Duration::from_secs(1));
+        assert!(s.line(init).is_empty());
+        match key {
+            "settings" => {
+                let sent = s.line(settings);
+                assert_eq!(sent.len(), 2);
+                assert_eq!(response(&sent)["request"]["thinking_display"], "summarized");
+                assert_eq!(response(&sent[1..])["message"]["content"], "first");
+            }
+            "timeout" => {
+                assert_eq!(response(&s.alarm(id))["message"]["content"], "first");
+            }
+            _ => assert!(s.cancel_unsent()),
+        }
+        assert!(s.alarm(id).is_empty());
+        assert!(!s.line(settings).iter().any(|msg| matches!(msg,Said::Reply(text) if text.contains("first"))));
+    }
 }

@@ -46,6 +46,11 @@ pub fn command(env: &Env, program: &Path) -> Command {
         "OWD",
         "GXM_GITHUB_TOKEN",
         "CLAUDECODE",
+        "CLAUDE_CODE_ENTRYPOINT",
+        "CLAUDE_CODE_SESSION_ID",
+        "CODEX_INTERNAL_ORIGINATOR_OVERRIDE",
+        "CODEX_SESSION_ID",
+        "CODEX_TOOL_CALL_ID",
         "CODEX_THREAD_ID",
     ] {
         cmd.env_remove(name);
