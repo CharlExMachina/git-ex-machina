@@ -5,6 +5,23 @@
 
 use crate::{flag, git, root, stdout};
 
+/// Drive an agent through the copy that ships, in a disposable home with fixture CLIs.
+pub fn try_cli(cmd: &mut std::process::Command) -> Result<(), String> {
+    let world = gxm_world::World::new();
+    gxm_world::fixtures::agents::codex(&world, true);
+    let output = stdout(
+        cmd.args(["--cli", "agents", "run", "--agent", "codex", "Resolve the conflicts"])
+            .envs(world.env().child_vars())
+            .current_dir(world.code()),
+    )?;
+    let contents = std::fs::read_to_string(world.code().join("README.md")).map_err(|e| e.to_string())?;
+    if !output.contains("✓ done") || contents != "Resolved by Codex.\n" {
+        return Err(format!("The packaged agent command did not complete in its folder. It said\n{output}"));
+    }
+    println!("release: the packaged CLI ran the fixture agent in its folder");
+    Ok(())
+}
+
 /// The version to build. With `--tag` (as the release workflow passes it) that's the tag's, written
 /// into the workspace's `Cargo.toml` so every crate, and the app's updater, builds as it; without,
 /// it's the workspace's.
