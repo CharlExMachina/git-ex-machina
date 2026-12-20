@@ -49,7 +49,6 @@ fn pull(number: u64, author: User, created: Timestamp) -> Pull {
         body: String::new(),
         created,
         commits: 1,
-        pushed: Some(created),
         mergeable: Mergeable::Clean,
         reviewers: Vec::new(),
         checks: Vec::new(),
@@ -67,7 +66,13 @@ fn review(who: User, status: ReviewStatus) -> Reviewer {
 }
 
 fn reviewed_at(who: User, when: Timestamp) -> Event {
-    Event::Review { author: who, status: ReviewStatus::Commented, body: String::new(), at: when }
+    Event::Review {
+        author: who,
+        status: ReviewStatus::Commented,
+        body: String::new(),
+        at: when,
+        commit: Some("abc".to_owned()),
+    }
 }
 
 fn thread(resolved: bool, line: Option<u32>, said: &[(User, Timestamp)]) -> Thread {
@@ -126,7 +131,7 @@ fn a_review_waits_on_you_until_you_review_and_comes_back_when_asked_again_after_
     p.reviewers.push(asked(ana(), ago(2)));
     assert_eq!(asked_since(&p, "ana-ruiz"), None, "nothing new to review since her review");
     // New commits, then a new request: it's back, aged from the new request.
-    p.pushed = Some(ago(1));
+    p.summary.head_sha = "def".to_owned();
     p.reviewers = vec![asked(ana(), ago(1))];
     assert_eq!(asked_since(&p, "ana-ruiz"), Some(ago(1)));
     // Someone else's draft, or one's own pull request, never waits on a review from them.

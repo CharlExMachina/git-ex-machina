@@ -83,10 +83,6 @@ pub struct Pull {
     pub body: String,
     pub created: Timestamp,
     pub commits: u32,
-    /// When its branch last moved: its newest commit's date. A review from before it is a
-    /// review of older code.
-    #[serde(default)]
-    pub pushed: Option<Timestamp>,
     pub mergeable: Mergeable,
     /// Who reviewed it, in the order they did, then who's still asked to.
     pub reviewers: Vec<Reviewer>,
@@ -179,7 +175,15 @@ pub struct Comment {
 /// An entry in a pull request's conversation.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Event {
-    Review { author: User, status: ReviewStatus, body: String, at: Timestamp },
+    Review {
+        author: User,
+        status: ReviewStatus,
+        body: String,
+        at: Timestamp,
+        /// The head the reviewer saw. Commit dates don't tell us when someone pushed.
+        #[serde(default)]
+        commit: Option<String>,
+    },
     Comment(Comment),
 }
 

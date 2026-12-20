@@ -94,11 +94,11 @@ const FULL: &str = "fragment full on PullRequest {
   timelineItems(itemTypes: [REVIEW_REQUESTED_EVENT], last: 50) { nodes {
     ... on ReviewRequestedEvent { createdAt requestedReviewer { ... on User { login } } } } }
   latestReviews(first: 20) { nodes { author { login ... on User { name } } state submittedAt } }
-  reviews(first: 100) { nodes { author { login ... on User { name } } state body submittedAt } }
+  reviews(first: 100) { nodes { author { login ... on User { name } } state body submittedAt commit { oid } } }
   comments(first: 100) { nodes { author { login ... on User { name } } body createdAt } }
   reviewThreads(first: 100) { nodes { id isResolved path line diffSide
     comments(first: 100) { nodes { author { login ... on User { name } } body createdAt } } } }
-  lastCommit: commits(last: 1) { nodes { commit { committedDate statusCheckRollup { id contexts(first: 100) { nodes {
+  lastCommit: commits(last: 1) { nodes { commit { statusCheckRollup { id contexts(first: 100) { nodes {
     __typename
     ... on CheckRun { name status conclusion title startedAt completedAt databaseId
       checkSuite { workflowRun { databaseId event workflow { name } } } }
@@ -471,7 +471,13 @@ fn pull(v: &Value, checks: Vec<Check>) -> Result<Pull, ForgeError> {
     for r in nodes(&v["reviews"]) {
         let Some(status) = r["state"].as_str().and_then(status) else { continue };
         let body = r["body"].as_str().unwrap_or_default().to_owned();
-        conversation.push(Event::Review { author: user(&r["author"])?, status, body, at: time(&r["submittedAt"])? });
+        conversation.push(Event::Review {
+            author: user(&r["author"])?,
+            status,
+            body,
+            at: time(&r["submittedAt"])?,
+            commit: r["commit"]["oid"].as_str().map(str::to_owned),
+        });
     }
     for c in nodes(&v["comments"]) {
         conversation.push(Event::Comment(comment(&c)?));
@@ -490,14 +496,12 @@ fn pull(v: &Value, checks: Vec<Check>) -> Result<Pull, ForgeError> {
             })
         })
         .collect::<Result<Vec<_>, ForgeError>>()?;
-    let last = &v["lastCommit"]["nodes"][0]["commit"];
     Ok(Pull {
         summary: summary(v)?,
         id: text(&v["id"])?,
         body: v["body"].as_str().unwrap_or_default().to_owned(),
         created: time(&v["createdAt"])?,
         commits: v["commits"]["totalCount"].as_u64().and_then(|n| u32::try_from(n).ok()).unwrap_or(0),
-        pushed: time(&last["committedDate"]).ok(),
         mergeable: match v["mergeable"].as_str() {
             Some("MERGEABLE") => Mergeable::Clean,
             Some("CONFLICTING") => Mergeable::Conflicts,

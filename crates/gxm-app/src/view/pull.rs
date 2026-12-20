@@ -177,7 +177,7 @@ fn conversation(s: &App, p: &Pull, t: &Theme) -> El {
     let mut c = col().w_full().padding(20.0).gap(14.0);
     for (_, item) in items {
         c = c.child(match item {
-            Item::Event(Event::Review { author, status, body, at }) => {
+            Item::Event(Event::Review { author, status, body, at, .. }) => {
                 let did = match status {
                     ReviewStatus::Approved => "approved",
                     ReviewStatus::ChangesRequested => "requested changes",

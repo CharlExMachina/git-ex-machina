@@ -109,13 +109,13 @@ fn ana_reads_her_work_reruns_failed_checks_and_merges_what_is_ready() {
     // Asked again with nothing new to see, it stays away.
     Hub::of(&w).request_review("studio", "atlas-web", 122, hub::ANA, now);
     assert!(!rows(&read()).contains(&(Section::Review, "#122".to_owned())));
-    // Lea pushes an hour later, and asks again: it's back, aged from the new request.
+    // Lea pushes an earlier commit after the review. Its date predates Ana's review.
     let later = now + jiff::SignedDuration::from_hours(1);
     let wt = w.root().join("lea-split");
     let atlas = w.open(&m.atlas_web);
     atlas.git(&["worktree", "add", "--quiet", "--detach", &wt.display().to_string(), "origin/feat/split-memory"]);
     let lea = w.open(&wt);
-    let pushed = lea.commit(gxm_world::fixtures::LEA, later, "Keep widths per display", &["src/split.rs"]);
+    let pushed = lea.commit(gxm_world::fixtures::LEA, w.ago(hours(2)), "Keep widths per display", &["src/split.rs"]);
     lea.git(&["push", "--quiet", "origin", "HEAD:refs/heads/feat/split-memory"]);
     Hub::of(&w).moved("studio", "atlas-web", 122, &pushed);
     Hub::of(&w).request_review("studio", "atlas-web", 122, hub::ANA, later);

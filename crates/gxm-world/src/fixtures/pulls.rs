@@ -23,6 +23,7 @@ pub fn atlas_pulls(w: &World, atlas: &Path) {
     let sha = |rev: &str| w.git(atlas, &["rev-parse", rev]).trim().to_owned();
     let comment = |author, at: &str, body: &str| CommentData { author, body: body.to_owned(), at: t(at), review: None };
     let review = |id: &str, author, at: &str| ReviewData {
+        commit: None,
         id: id.to_owned(),
         author,
         verdict: Some(if id == "PRR_kenji" { Verdict::Approve } else { Verdict::Comment }),
@@ -109,6 +110,7 @@ pub fn atlas_pulls(w: &World, atlas: &Path) {
             requested: Vec::new(),
             reviews: vec![ReviewData {
                 id: "PRR_ana".to_owned(),
+                commit: None,
                 author: ANA,
                 verdict: Some(Verdict::Approve),
                 body: String::new(),

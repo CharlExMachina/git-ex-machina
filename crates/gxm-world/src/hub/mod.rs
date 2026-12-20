@@ -87,6 +87,7 @@ pub struct Request {
 
 #[derive(Clone, Debug)]
 pub struct ReviewData {
+    pub commit: Option<String>,
     pub id: String,
     pub author: Person,
     /// None while the review is pending (being written, not yet submitted).

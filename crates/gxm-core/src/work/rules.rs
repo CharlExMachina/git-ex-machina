@@ -104,24 +104,17 @@ pub fn first_name(u: &User) -> &str {
 }
 
 /// When the viewer was asked to review `pull`, if it's waiting on them: they're asked, it isn't
-/// theirs or a draft, and they haven't reviewed it since its branch last moved. A request made
+/// theirs or a draft, and they haven't reviewed its current commit. A request made
 /// again after new commits brings it back.
 pub fn asked_since(pull: &Pull, viewer: &str) -> Option<Timestamp> {
     if pull.summary.author.login == viewer || pull.summary.state != PullState::Open {
         return None;
     }
     let asked = pull.reviewers.iter().find(|r| r.user.login == viewer && r.status == ReviewStatus::Requested)?;
-    let reviewed = pull
-        .conversation
-        .iter()
-        .filter_map(|e| match e {
-            Event::Review { author, at, .. } if author.login == viewer => Some(*at),
-            _ => None,
-        })
-        .max();
-    if let (Some(reviewed), Some(pushed)) = (reviewed, pull.pushed)
-        && reviewed >= pushed
-    {
+    if pull.conversation.iter().any(|event| {
+        matches!(event, Event::Review {author, commit: Some(sha), ..}
+            if author.login == viewer && *sha == pull.summary.head_sha)
+    }) {
         return None;
     }
     Some(asked.requested_at.unwrap_or(pull.created))

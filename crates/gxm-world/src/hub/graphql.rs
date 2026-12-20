@@ -258,15 +258,6 @@ fn mergeable(s: &State, owner: &str, name: &str, p: &PullData) -> &'static str {
     }
 }
 
-/// When the pull request's head commit was made, if the world's remote has it.
-fn committed(s: &State, owner: &str, name: &str, p: &PullData) -> Value {
-    let bare = s.remotes.join("github.com").join(owner).join(format!("{name}.git"));
-    gxm_core::git::run(&s.env, &bare, &["log", "-1", "--format=%cI", &p.head_sha])
-        .ok()
-        .and_then(|d| d.trim().parse::<jiff::Timestamp>().ok())
-        .map_or(Value::Null, |t| json!(t.to_string()))
-}
-
 /// The id of `p`'s check rollup: that of its head commit, so a push makes it another one.
 fn rollup_id(owner: &str, name: &str, p: &PullData) -> String {
     format!("SCR_{owner}_{name}_{}_{}", p.number, p.head_sha)
@@ -334,6 +325,7 @@ fn pull(s: &State, owner: &str, name: &str, p: &PullData, checks: usize) -> Valu
             "state": r.verdict.map_or("PENDING", verdict_state),
             "body": r.body,
             "submittedAt": r.at.to_string(),
+            "commit": r.commit.as_ref().map(|oid| json!({ "oid": oid })),
         })
     };
     let comment_json =
@@ -362,8 +354,7 @@ fn pull(s: &State, owner: &str, name: &str, p: &PullData, checks: usize) -> Valu
     // GitHub has no rollup for a commit nothing reported on.
     let rollup = (!p.checks.is_empty())
         .then(|| json!({ "id": rollup_id(owner, name, p), "contexts": contexts(s, owner, name, p, 0, checks) }));
-    v["lastCommit"] = json!({ "nodes": [{ "commit": { "committedDate": committed(s, owner, name, p),
-        "statusCheckRollup": rollup } }] });
+    v["lastCommit"] = json!({ "nodes": [{ "commit": { "statusCheckRollup": rollup } }] });
     v
 }
 
@@ -396,7 +387,15 @@ fn add_review(s: &mut State, vars: &Value) -> Value {
         next += 1;
         sent.push(SentComment { path: path.to_owned(), line: Some(line), body: body.to_owned(), thread: None });
     }
-    p.reviews.push(ReviewData { id: id.clone(), author: viewer, verdict: None, body: String::new(), at: now, sent });
+    p.reviews.push(ReviewData {
+        id: id.clone(),
+        commit: Some(p.head_sha.clone()),
+        author: viewer,
+        verdict: None,
+        body: String::new(),
+        at: now,
+        sent,
+    });
     s.next_id = next;
     json!({ "data": { "addPullRequestReview": { "pullRequestReview": { "id": id } } } })
 }

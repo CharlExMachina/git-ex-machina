@@ -173,6 +173,7 @@ pub fn atlas_work(w: &World, atlas: &Path) {
         comments,
     };
     let reviewed = |id: &str, author, verdict, at| ReviewData {
+        commit: None,
         id: id.to_owned(),
         author,
         verdict: Some(verdict),
