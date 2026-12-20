@@ -9,6 +9,7 @@
 //! `configRequirements/read`, read on request from a server of its own.
 
 mod asks;
+mod children;
 mod conversation;
 
 use std::path::Path;

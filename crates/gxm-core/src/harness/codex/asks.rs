@@ -64,6 +64,18 @@ pub(super) struct Asked {
 }
 
 impl Asked {
+    pub fn by_child(&mut self, name: &str) {
+        let prefix = format!("Subagent {name}\n");
+        match &mut self.ask.request {
+            Request::Approval { detail, .. } => detail.insert_str(0, &prefix),
+            Request::Questions(qs) => {
+                for q in qs {
+                    q.prompt.insert_str(0, &prefix);
+                }
+            }
+        }
+    }
+
     /// Refuses it in Codex's terms, with a warning that says what was refused and why.
     pub(super) fn refuse(&self, rpc: &Value, why: &str) -> Vec<Said> {
         vec![reply(rpc, self.kind.refusal()), warn(format!("{why}: {}", self.ask.description()))]
@@ -155,7 +167,9 @@ fn file_change(p: &Value, cwd: &Path, changes: &HashMap<String, String>) -> Requ
 /// The agent's own questions (`request_user_input`): one answer each, a choice or its own words.
 fn questions(p: &Value) -> Option<Request> {
     let asked = p["questions"].as_array().filter(|q| !q.is_empty())?;
+    let mut ids = std::collections::HashSet::new();
     let questions = asked.iter().map(|q| {
+        let id = q["id"].as_str().filter(|s| !s.is_empty() && ids.insert(*s))?;
         let options: Vec<Choice> = q["options"]
             .as_array()
             .into_iter()
@@ -168,7 +182,7 @@ fn questions(p: &Value) -> Option<Request> {
         let free_text = q["isOther"].as_bool() == Some(true) || options.is_empty();
         let prompt = q["question"].as_str()?.to_owned();
         Some(Question {
-            id: q["id"].as_str()?.to_owned(),
+            id: id.to_owned(),
             prompt,
             options,
             multiple: false,
@@ -386,6 +400,7 @@ pub(super) struct Asks {
 
 struct Open {
     rpc: Value,
+    thread: String,
     turn: String,
     ask: Ask,
     reply: Reply,
@@ -395,7 +410,7 @@ impl Asks {
     /// Puts `asked`, from `turn`, to the person.
     pub(super) fn open(&mut self, rpc: &Value, turn: String, asked: Asked) -> Said {
         let event = Said::Event(Event::Ask(asked.ask.clone()));
-        self.open.push(Open { rpc: rpc.clone(), turn, ask: asked.ask, reply: asked.reply });
+        self.open.push(Open { rpc: rpc.clone(), thread: asked.thread, turn, ask: asked.ask, reply: asked.reply });
         event
     }
 
@@ -419,8 +434,12 @@ impl Asks {
     }
 
     /// Codex settled a request itself (`serverRequest/resolved`).
-    pub(super) fn resolved(&mut self, rpc: &Value) -> Vec<Said> {
-        self.close(|o| o.rpc == *rpc)
+    pub(super) fn resolved(&mut self, thread: &str, rpc: &Value) -> Vec<Said> {
+        self.close(|o| o.thread == thread && o.rpc == *rpc)
+    }
+
+    pub(super) fn close_thread(&mut self, thread: &str) -> Vec<Said> {
+        self.close(|o| o.thread == thread)
     }
 
     /// A turn ended: what it asked can't be answered any more.

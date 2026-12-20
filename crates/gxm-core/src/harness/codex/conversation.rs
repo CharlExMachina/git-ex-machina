@@ -10,6 +10,7 @@ use std::path::{Path, PathBuf};
 use serde_json::{Value, json};
 
 use super::asks::{self, Asks, Kind};
+use super::children::Children;
 use super::{already_initialized, client, initialized, policy, refusal};
 use crate::harness::event::{Change, Ending, Event, FileEdit, Tool, Usage};
 use crate::harness::session::{Protocol, Said};
@@ -67,6 +68,7 @@ pub(super) struct Conversation {
 /// What the live turn has said so far.
 #[derive(Default)]
 struct Turn {
+    children: Children,
     /// The last error Codex didn't retry, for a turn that then fails without saying why.
     error: Option<String>,
     /// Messages that streamed, so each ends with its final text even when that's empty.
@@ -275,20 +277,24 @@ impl Conversation {
     /// anything else is refused in Codex's terms, so nothing waits on an answer that won't come.
     fn request(&mut self, rpc: &Value, method: &str, params: &Value) -> Vec<Said> {
         let Some(kind) = Kind::of(method) else { return vec![asks::unknown(rpc, method)] };
-        let asked = match asks::read(kind, params, &self.cwd, &self.turn.changes) {
+        let child = params["threadId"].as_str().and_then(|id| self.turn.children.get(id));
+        let changes = child.map_or(&self.turn.changes, |c| &c.changes);
+        let mut asked = match asks::read(kind, params, &self.cwd, changes) {
             Ok(asked) => asked,
             Err(why) => return asks::refuse(rpc, kind, why),
         };
+        let Phase::Live(live) = &self.phase else {
+            return asked.refuse(rpc, "Declined a request from a turn that's over");
+        };
         if self.thread.as_deref() != Some(asked.thread.as_str()) {
-            return asked.refuse(rpc, "Declined a subagent's request");
+            let Some(child) = child.filter(|c| c.allows(asked.turn.as_deref())) else {
+                return asked.refuse(rpc, "Declined a subagent's request");
+            };
+            asked.by_child(&child.name);
+        } else if asked.turn.as_ref().is_some_and(|t| t != live) {
+            return asked.refuse(rpc, "Declined a request from a turn that's over");
         }
-        match &self.phase {
-            Phase::Live(live) if asked.turn.as_ref().is_none_or(|t| t == live) => {
-                let live = live.clone();
-                vec![self.asks.open(rpc, live, asked)]
-            }
-            _ => asked.refuse(rpc, "Declined a request from a turn that's over"),
-        }
+        vec![self.asks.open(rpc, live.clone(), asked)]
     }
 
     fn notification(&mut self, method: &str, p: &Value) -> Vec<Said> {
@@ -297,12 +303,20 @@ impl Conversation {
             Phase::Live(turn) => Some(turn.as_str()),
             _ => None,
         };
+        if !ours
+            && live.is_some()
+            && let Some(parent) = self.thread.as_deref()
+        {
+            return self.turn.children.notification(parent, method, p, &self.cwd, &mut self.asks);
+        }
         let in_turn = ours && live.is_some() && p["turnId"].as_str() == live;
         let ends_turn = ours && live.is_some() && p["turn"]["id"].as_str() == live;
         match method {
             "turn/started" if ours => p["turn"]["id"].as_str().map(|t| self.named(t, false)).unwrap_or_default(),
             "turn/completed" if ends_turn => self.end_turn(&p["turn"]),
-            "serverRequest/resolved" if ours => self.asks.resolved(&p["requestId"]),
+            "serverRequest/resolved" if ours => {
+                self.asks.resolved(p["threadId"].as_str().unwrap_or_default(), &p["requestId"])
+            }
             "warning" if ours => p["message"].as_str().map(|m| vec![warn(m.to_owned())]).unwrap_or_default(),
             "item/started" if in_turn => self.item_started(&p["item"]),
             "item/completed" if in_turn => self.item_completed(&p["item"]),
@@ -339,22 +353,27 @@ impl Conversation {
             }
             "mcpToolCall" => tool(&format!("{}.{}", text("server"), text("tool")), ""),
             "dynamicToolCall" => tool(text("tool"), ""),
-            "subAgentActivity" if text("kind") == "started" => tool("subagent", text("agentPath")),
+            "subAgentActivity" => self.activity(item),
             "fileChange" => {
-                let preview = changes(item, &self.cwd)
-                    .map(|(file, patch)| format!("Change files: {} {}\n{patch}", file.change.word(), file.path))
-                    .collect::<Vec<_>>()
-                    .join("\n");
-                self.turn.changes.insert(text("id").to_owned(), preview);
+                self.turn.changes.insert(text("id").to_owned(), preview(item, &self.cwd));
                 Vec::new()
             }
             _ => Vec::new(),
         }
     }
 
+    fn activity(&mut self, item: &Value) -> Vec<Said> {
+        let mut out = self.turn.children.activity(item, &mut self.asks);
+        if item["kind"] == "started" {
+            out.extend(tool("subagent", item["agentPath"].as_str().unwrap_or_default()));
+        }
+        out
+    }
+
     fn item_completed(&mut self, item: &Value) -> Vec<Said> {
         let id = item["id"].as_str().unwrap_or_default();
         match item["type"].as_str().unwrap_or_default() {
+            "subAgentActivity" => self.activity(item),
             "agentMessage" => {
                 let text = item["text"].as_str().unwrap_or_default();
                 let streamed = self.turn.streamed.remove(id);
@@ -463,6 +482,13 @@ fn warn(why: impl Into<String>) -> Said {
 fn tool(name: &str, detail: &str) -> Vec<Said> {
     let detail = detail.lines().next().unwrap_or_default().to_owned();
     vec![event(Event::Tool(Tool { name: if name.is_empty() { "tool" } else { name }.to_owned(), detail }))]
+}
+
+pub(super) fn preview(item: &Value, cwd: &Path) -> String {
+    changes(item, cwd)
+        .map(|(file, patch)| format!("Change files: {} {}\n{patch}", file.change.word(), file.path))
+        .collect::<Vec<_>>()
+        .join("\n")
 }
 
 /// The files a change item touches, as the session's folder names them.

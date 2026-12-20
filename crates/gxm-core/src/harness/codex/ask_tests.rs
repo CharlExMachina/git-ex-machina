@@ -332,3 +332,41 @@ fn a_request_no_one_should_answer_is_refused_without_leaving_codex_waiting() {
     let after = s.feed(&as_id(APPROVAL, 46));
     assert_eq!(result(&after), json!({ "id": 46, "result": { "decision": "decline" } }));
 }
+
+#[test]
+fn a_known_subagent_can_ask_but_cannot_resolve_or_end_the_parent_turn() {
+    let mut s = live(RuntimeMode::ApprovalRequired);
+    let parent = asked(&s.feed(&as_id(APPROVAL, 100)));
+    let child = |method: &str, params: Value| json!({"method":method,"params":params}).to_string();
+    s.feed(&child("thread/started", json!({"thread":{"id":CHILD,"parentThreadId":THREAD,"agentNickname":"Ada"}})));
+    s.feed(&child("turn/started", json!({"threadId":CHILD,"turn":{"id":"child-turn"}})));
+    let frame = |text: &str| elsewhere(text, CHILD, "child-turn");
+    s.feed(&frame(CHANGING));
+    let ask = asked(&s.feed(&frame(FILE_APPROVAL)));
+    let desc = ask.description();
+    assert!(desc.contains("Ada") && desc.contains("codex app-server approval fixture."), "{desc}");
+    let resolved = |thread: &str, id: u64| child("serverRequest/resolved", json!({"threadId":thread,"requestId":id}));
+    assert!(s.feed(&resolved(THREAD, 1)).is_empty());
+    assert!(s.feed(&resolved(CHILD, 100)).is_empty());
+    assert_eq!(s.feed(&resolved(CHILD, 1)), [Said::Event(Event::Resolved(ask.id))]);
+    let second = asked(&s.feed(&frame(&as_id(APPROVAL, 101))));
+    assert_eq!(s.feed(&frame(COMPLETED)), [Said::Event(Event::Resolved(second.id))]);
+    let stale = s.feed(&frame(&as_id(APPROVAL, 102)));
+    assert_eq!(result(&stale)["result"]["decision"], "decline");
+    assert_eq!(result(&s.p.command(Command::Answer(parent.id, Answer::Deny)))["id"], 100);
+    assert_eq!(s.feed(COMPLETED), [Said::TurnEnded(Ending::Completed)]);
+}
+
+#[test]
+fn secrets_are_marked_and_duplicate_question_ids_are_declined() {
+    let mut s = live(RuntimeMode::ApprovalRequired);
+    let mut frame: Value = serde_json::from_str(QUESTIONS).unwrap();
+    let q = &mut frame["params"]["questions"][0];
+    q["isSecret"] = json!(true);
+    let copy = q.clone();
+    let ask = asked(&s.feed(&frame.to_string()));
+    assert!(matches!(ask.request, Request::Questions(ref fields) if fields[0].secret));
+    frame["id"] = json!(15);
+    frame["params"]["questions"].as_array_mut().unwrap().push(copy);
+    assert_eq!(result(&s.feed(&frame.to_string()))["result"]["answers"], json!({}));
+}
