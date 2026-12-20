@@ -7,6 +7,7 @@ pub struct Response {
     pub ask: Ask,
     pub fields: Vec<Field>,
     pub sending: bool,
+    pub confirm_always: bool,
     pub reason: TextEdit,
 }
 
@@ -26,6 +27,7 @@ impl Response {
             ask,
             fields: (0..count).map(|_| Field::default()).collect(),
             sending: false,
+            confirm_always: false,
             reason: TextEdit::default(),
         }
     }

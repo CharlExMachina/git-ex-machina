@@ -70,6 +70,9 @@ impl Asking {
                 if grants.session() {
                     text.push_str("  s  allow for the rest of this session\n");
                 }
+                if grants.always() {
+                    text.push_str("  always  allow in this and future sessions\n");
+                }
                 text.push_str(if self.reasons { "  d  deny, or d REASON to tell it why" } else { "  d  deny" });
                 text
             }
@@ -98,6 +101,8 @@ impl Asking {
             Request::Approval { grants: Grants::OnceOrSession, .. } => "a, s or d › ",
             Request::Approval { grants: Grants::Once, .. } => "a or d › ",
             Request::Approval { grants: Grants::Session, .. } => "s or d › ",
+            Request::Approval { grants: Grants::OnceOrAlways { session: false }, .. } => "a, always or d › ",
+            Request::Approval { grants: Grants::OnceOrAlways { session: true }, .. } => "a, s, always or d › ",
             Request::Questions(_) => "› ",
         }
     }
@@ -118,8 +123,12 @@ impl Asking {
             Request::Approval { grants, .. } => match line.to_lowercase().as_str() {
                 "a" | "allow" if grants.once() => Taken::Answer(Answer::Allow),
                 "s" | "session" if grants.session() => Taken::Answer(Answer::AllowSession),
-                "s" | "session" => Taken::Again("This can't be allowed for the whole session: a or d".to_owned()),
+                "always" if grants.always() => Taken::Answer(Answer::AllowAlways),
                 "d" | "deny" => Taken::Answer(Answer::Deny),
+                _ if grants.always() => {
+                    Taken::Again("Choose a listed option. Type always in full to include future sessions.".into())
+                }
+                "s" | "session" => Taken::Again("This can't be allowed for the whole session: a or d".to_owned()),
                 _ if !grants.once() => Taken::Again("Type s for this session, or d to deny".into()),
                 _ if grants.session() => {
                     Taken::Again("Type a to allow once, s for this session, or d to deny".to_owned())
@@ -192,6 +201,7 @@ fn said(answer: &Answer) -> &'static str {
     match answer {
         Answer::Allow => "  allowed once",
         Answer::AllowSession => "  allowed for the rest of this session",
+        Answer::AllowAlways => "  allowed in this and future sessions",
         Answer::Deny => "  denied",
         Answer::DenyWithReason(_) => "  denied, and told why",
         Answer::Cancel => "  dismissed",
@@ -260,6 +270,31 @@ mod tests {
         match a.take(line) {
             Taken::Answer(answer) => Ok(answer),
             Taken::Next(text) | Taken::Again(text) => Err(text),
+        }
+    }
+
+    #[test]
+    fn allowing_future_sessions_needs_the_full_word_and_an_explicit_offer() {
+        assert!(answer(&mut approval(true), "always").is_err());
+        for session in [false, true] {
+            let mut a = Asking::new(
+                Ask {
+                    id: AskId::fresh(),
+                    request: Request::Approval {
+                        kind: ApprovalKind::Tool,
+                        detail: "List designs".into(),
+                        grants: Grants::OnceOrAlways { session },
+                    },
+                },
+                false,
+            );
+            assert!(a.show("Codex").contains("future sessions"));
+            assert_eq!(a.hint().contains("s, always"), session);
+            assert_eq!(answer(&mut a, "s").is_ok(), session);
+            assert!(answer(&mut a, "alw").is_err());
+            assert_eq!(answer(&mut a, "a"), Ok(Answer::Allow));
+            assert_eq!(answer(&mut a, "deny"), Ok(Answer::Deny));
+            assert_eq!(answer(&mut a, "always"), Ok(Answer::AllowAlways));
         }
     }
 

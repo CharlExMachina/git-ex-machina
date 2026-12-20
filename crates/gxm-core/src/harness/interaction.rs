@@ -162,6 +162,7 @@ pub enum Grants {
     Once,
     OnceOrSession,
     Session,
+    OnceOrAlways { session: bool },
 }
 
 impl Grants {
@@ -173,7 +174,10 @@ impl Grants {
         self != Self::Session
     }
     pub fn session(self) -> bool {
-        self != Self::Once
+        matches!(self, Self::OnceOrSession | Self::Session | Self::OnceOrAlways { session: true })
+    }
+    pub fn always(self) -> bool {
+        matches!(self, Self::OnceOrAlways { .. })
     }
 }
 
@@ -207,6 +211,7 @@ pub struct Choice {
 pub enum Answer {
     Allow,
     AllowSession,
+    AllowAlways,
     Deny,
     /// Deny, and tell the agent why, so it doesn't retry blind.
     DenyWithReason(String),
@@ -233,6 +238,10 @@ impl Ask {
             (_, Answer::Deny | Answer::Cancel) => true,
             (Request::Approval { grants, .. }, Answer::Allow) => grants.once(),
             (Request::Approval { grants, .. }, Answer::AllowSession) => grants.session(),
+            (
+                Request::Approval { kind: ApprovalKind::Tool | ApprovalKind::Elicitation, grants, .. },
+                Answer::AllowAlways,
+            ) => grants.always(),
             (Request::Questions(qs), Answer::Submit(values)) => {
                 !qs.is_empty()
                     && values.keys().all(|id| qs.iter().any(|q| &q.id == id))

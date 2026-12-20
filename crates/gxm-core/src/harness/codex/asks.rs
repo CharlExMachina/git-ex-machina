@@ -278,15 +278,23 @@ fn elicitation(p: &Value) -> Result<(Request, Reply), String> {
             let form = Form::read(&p["requestedSchema"])?;
             let questions = form.questions(&head);
             if questions.is_empty() {
-                let persist = &p["_meta"]["persist"];
-                let session =
-                    persist == "session" || persist.as_array().is_some_and(|p| p.iter().any(|p| p == "session"));
-                let tool = p["_meta"]["codex_approval_kind"] == "mcp_tool_call";
+                let meta = &p["_meta"];
+                let persist = &meta["persist"];
+                let offers =
+                    |scope: &str| persist == scope || persist.as_array().is_some_and(|p| p.iter().any(|p| p == scope));
+                let session = offers("session");
+                let grants = if offers("always") || meta["allowPersistentApproval"] == true {
+                    Grants::OnceOrAlways { session }
+                } else {
+                    Grants::with_session(session)
+                };
+                let tool = meta["codex_approval_kind"] == "mcp_tool_call";
                 let kind = if tool { ApprovalKind::Tool } else { ApprovalKind::Elicitation };
-                return Ok((
-                    Request::Approval { kind, detail: head, grants: Grants::with_session(session) },
-                    Reply::Consent { session },
-                ));
+                let detail = match meta["tool_name"].as_str().filter(|name| tool && !name.is_empty()) {
+                    Some(name) => format!("{head}\nTool: {name}"),
+                    None => head,
+                };
+                return Ok((Request::Approval { kind, detail, grants }, Reply::Consent(grants)));
             }
             Ok((Request::Questions(questions), Reply::Form(form)))
         }
@@ -302,8 +310,8 @@ enum Reply {
     Grant(Profile),
     /// An MCP link: accepting is the person's consent to open it.
     Url,
-    /// An MCP yes or no, which can hold for the session when the server says it may.
-    Consent { session: bool },
+    /// An MCP approval with the scopes the server actually offered.
+    Consent(Grants),
     /// An MCP form's fields, typed as the server asked.
     Form(Form),
     /// The agent's questions, answered by question id.
@@ -320,12 +328,15 @@ impl Reply {
             (Reply::Grant(p), Answer::Allow) => json!({ "permissions": grant(p)?, "scope": "turn" }),
             (Reply::Grant(p), Answer::AllowSession) => json!({ "permissions": grant(p)?, "scope": "session" }),
             (Reply::Grant(_), Answer::Deny | Answer::Cancel) => json!({ "permissions": {}, "scope": "turn" }),
-            (Reply::Url | Reply::Consent { .. } | Reply::Form(_), Answer::Deny) => json!({ "action": "decline" }),
-            (Reply::Url | Reply::Consent { .. } | Reply::Form(_), Answer::Cancel) => json!({ "action": "cancel" }),
+            (Reply::Url | Reply::Consent(_) | Reply::Form(_), Answer::Deny) => json!({ "action": "decline" }),
+            (Reply::Url | Reply::Consent(_) | Reply::Form(_), Answer::Cancel) => json!({ "action": "cancel" }),
             (Reply::Url, Answer::Allow) => json!({ "action": "accept" }),
-            (Reply::Consent { .. }, Answer::Allow) => json!({ "action": "accept", "content": {} }),
-            (Reply::Consent { session: true }, Answer::AllowSession) => {
+            (Reply::Consent(_), Answer::Allow) => json!({ "action": "accept", "content": {} }),
+            (Reply::Consent(grants), Answer::AllowSession) if grants.session() => {
                 json!({ "action": "accept", "content": {}, "_meta": { "persist": "session" } })
+            }
+            (Reply::Consent(grants), Answer::AllowAlways) if grants.always() => {
+                json!({ "action": "accept", "content": {}, "_meta": { "persist": "always" } })
             }
             (Reply::Form(form), Answer::Submit(values)) => {
                 json!({ "action": "accept", "content": form.content(values)? })

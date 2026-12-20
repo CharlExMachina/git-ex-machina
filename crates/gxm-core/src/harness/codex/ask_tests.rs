@@ -211,10 +211,19 @@ fn an_mcp_servers_elicitation_is_answered_as_the_server_asked() {
         }),
     );
     let ask = asked(&s.feed(&tool));
-    let detail = "codex_apps: Allow ChatGPT to use Linear?".to_owned();
-    assert_eq!(ask.request, Request::Approval { kind: ApprovalKind::Tool, detail, grants: Grants::OnceOrSession });
+    let detail = "codex_apps: Allow ChatGPT to use Linear?\nTool: linear_search".to_owned();
+    assert_eq!(
+        ask.request,
+        Request::Approval { kind: ApprovalKind::Tool, detail, grants: Grants::OnceOrAlways { session: true } }
+    );
     let reply = result(&s.p.command(Command::Answer(ask.id, Answer::AllowSession)));
     assert_eq!(reply["result"], json!({ "action": "accept", "content": {}, "_meta": { "persist": "session" } }));
+    let ask = asked(&s.feed(&as_id(&tool, 31)));
+    let reply = result(&s.p.command(Command::Answer(ask.id, Answer::AllowAlways)));
+    assert_eq!(reply["result"], json!({ "action": "accept", "content": {}, "_meta": { "persist": "always" } }));
+    let ask = asked(&s.feed(&as_id(&tool, 32)));
+    let reply = result(&s.p.command(Command::Answer(ask.id, Answer::Allow)));
+    assert_eq!(reply["result"], json!({ "action": "accept", "content": {} }));
 
     // A form, with each field's answer typed as its schema says.
     let form = elicitation(
@@ -284,6 +293,41 @@ fn an_mcp_servers_elicitation_is_answered_as_the_server_asked() {
     assert_eq!(s.feed(COMPLETED), [Said::TurnEnded(Ending::Completed)]);
     let said = s.feed(&tool.replace(r#""id":20"#, r#""id":24"#));
     assert_eq!(result(&said), json!({ "id": 24, "result": { "action": "cancel" } }));
+}
+
+#[test]
+fn remembering_an_mcp_decision_requires_an_explicit_offer_on_this_request() {
+    let mut s = live(RuntimeMode::ApprovalRequired);
+    for (n, meta) in [
+        json!({"allowPersistentApproval": true}),
+        json!({"persist": "always"}),
+        json!({"persist": "never_always"}),
+        json!({"allowPersistentApproval": "true"}),
+        json!({"persist": ["session"]}),
+        json!({}),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let frame = elicitation(
+            40 + n as u64,
+            json!({
+                "turnId": TURN, "serverName": "design", "mode": "form", "message": "List designs?",
+                "requestedSchema": { "type": "object", "properties": {} }, "_meta": meta,
+            }),
+        );
+        let ask = asked(&s.feed(&frame));
+        assert_eq!(ask.accepts(&Answer::AllowSession), n == 4);
+        assert_eq!(ask.accepts(&Answer::AllowAlways), n < 2);
+        if n >= 2 {
+            assert_eq!(
+                s.p.command(Command::Answer(ask.id, Answer::AllowAlways)),
+                [warning("That answer doesn't fit what Codex asked.")]
+            );
+        }
+        let reply = result(&s.p.command(Command::Answer(ask.id, Answer::Deny)));
+        assert_eq!(reply["result"], json!({ "action": "decline" }));
+    }
 }
 
 #[test]

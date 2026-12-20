@@ -49,6 +49,37 @@ pub(super) fn card<S: Host>(chat: &Chat, form: &Response, t: &Theme) -> El {
                     c.input(Input::Answer(id, reason.map_or(Answer::Deny, Answer::DenyWithReason)));
                 }))
                 .child(el().grow(1.));
+            if grants.always() {
+                if form.confirm_always {
+                    detail = detail
+                        .child(
+                            text("This permission can carry over to future sessions.")
+                                .font(ty::BODY)
+                                .color(t.ink)
+                                .wrap(),
+                        )
+                        .child(row().child(button::<S>(
+                            t,
+                            "agent-confirm-always",
+                            "Allow in future sessions",
+                            Variant::Secondary,
+                            open,
+                            move |c| c.input(Input::Answer(id, Answer::AllowAlways)),
+                        )));
+                }
+                actions = actions.child(button::<S>(
+                    t,
+                    "agent-always",
+                    if form.confirm_always { "Go back" } else { "Always allow…" },
+                    Variant::Secondary,
+                    open,
+                    move |c| {
+                        if let Some(response) = front(c, id) {
+                            response.confirm_always = !response.confirm_always;
+                        }
+                    },
+                ));
+            }
             if grants.session() {
                 actions = actions.child(button::<S>(
                     t,
