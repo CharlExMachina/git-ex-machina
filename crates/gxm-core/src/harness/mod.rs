@@ -6,6 +6,7 @@ mod claude;
 mod codex;
 mod event;
 mod form;
+mod history;
 mod inspection;
 mod interaction;
 mod probe;
@@ -20,6 +21,7 @@ use serde::{Deserialize, Serialize};
 
 pub use capabilities::{Capabilities, Capability};
 pub use event::{Change, Ending, Event, FileEdit, Step, StepStatus, Tool, Usage};
+pub use history::{Archive, Exchange, PastSession, Transcript};
 pub use inspection::{Inspection, Limit, Report, Server};
 pub use interaction::{
     Answer, ApprovalKind, Ask, AskId, Catalog, Choice, Command, Grants, History, Model, Prompt, Question, Request,
@@ -122,6 +124,9 @@ pub type Prepared = (Vec<String>, Box<dyn session::Protocol>);
 pub trait Driver: Send + Sync {
     fn harness(&self) -> Harness;
     fn capabilities(&self) -> Capabilities;
+    fn archive(&self) -> Option<&dyn Archive> {
+        None
+    }
     /// `Claude Code`.
     fn name(&self) -> &'static str;
     /// The command on the path: `claude`.

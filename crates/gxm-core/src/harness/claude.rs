@@ -18,6 +18,7 @@ use crate::env::Env;
 mod contract;
 mod control;
 mod delivery;
+mod history;
 mod inspect;
 mod stream;
 
@@ -38,6 +39,10 @@ impl Driver for ClaudeCode {
 
     fn capabilities(&self) -> super::Capabilities {
         super::Capabilities::NATIVE
+    }
+
+    fn archive(&self) -> Option<&dyn super::Archive> {
+        Some(self)
     }
 
     fn name(&self) -> &'static str {

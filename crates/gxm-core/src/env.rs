@@ -44,6 +44,7 @@ pub struct Env {
     pub(crate) shell: Option<PathBuf>,
     pub(crate) login_path: Arc<OnceLock<Vec<PathBuf>>>,
     pub(crate) agent_startup: Option<crate::harness::Startup>,
+    pub(crate) provider_dirs: Vec<(&'static str, PathBuf)>,
     pub(crate) agent_config: Option<(crate::harness::ConfigBinding, PathBuf)>,
 }
 
@@ -219,6 +220,18 @@ impl Env {
             shell,
             login_path: Arc::default(),
             agent_startup: None,
+            provider_dirs: crate::harness::Harness::ALL
+                .into_iter()
+                .filter_map(|h| {
+                    let crate::harness::ConfigBinding::Environment(key) = h.driver().config_binding() else {
+                        return None;
+                    };
+                    if isolated {
+                        return None;
+                    }
+                    var(key).map(|value| (key, PathBuf::from(value)))
+                })
+                .collect(),
             agent_config: None,
         }
     }
@@ -239,6 +252,7 @@ impl Env {
             shell: None,
             login_path: Arc::default(),
             agent_startup: None,
+            provider_dirs: Vec::new(),
             agent_config: None,
             ui_thread: None,
         }

@@ -54,6 +54,10 @@ Read the entire request, including the folder and any additional access. Answer 
 
 ## Continue a conversation
 
+Run `gxm agents sessions --agent codex` or `gxm agents sessions --agent claude-code` to find a conversation in this folder. Read it with `gxm agents history SESSION --agent NAME`. Both commands take `--in DIR`, `--profile NAME` and `--json`. They don't send a prompt.
+
+When you resume or fork in chat, the terminal shows the earlier prompts and replies up to the selected turn. It leaves out tool payloads and private reasoning. Codex lists conversations visible to the current account in the exact folder. Claude Code keeps [project transcripts](https://code.claude.com/docs/en/sessions) in its own configuration folder. Accounts that share this folder also share local history. Use separate profile folders to keep them apart. Git Ex Machina doesn't save another copy.
+
 `run` sends one prompt. In `chat`, a message typed while the agent is working waits for its next turn. Use `/steer TEXT` for the current turn. A provider may have to finish a running tool first.
 
 | In chat | What happens |

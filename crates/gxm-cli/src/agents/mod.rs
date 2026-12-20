@@ -3,6 +3,7 @@
 
 mod args;
 mod ask;
+mod history;
 mod live;
 mod screen;
 mod setup;
@@ -23,6 +24,10 @@ Usage:
   gxm agents login NAME [--profile PROFILE]
                                   Use the agent's sign-in (Codex also takes --device-auth,
                                   Claude Code --claudeai, --console or --sso)
+  gxm agents sessions [--agent NAME] [--profile PROFILE] [--in DIR] [--json]
+                                  Find earlier conversations in this folder
+  gxm agents history SESSION [--agent NAME] [--profile PROFILE] [--in DIR] [--json]
+                                  Read messages and fork checkpoints without a model call
   gxm agents run [OPTIONS] [--] PROMPT
                                   Run PROMPT once and stream the session
   gxm agents chat [OPTIONS] [--] [PROMPT]
@@ -48,6 +53,7 @@ pub fn agents(env: &Env, args: &[String], out: &mut impl Write) -> Result<(), St
     match args.first().map(String::as_str) {
         None => list(&live::discovery(env)?, false, out),
         Some("--json") if args.len() == 1 => list(&live::discovery(env)?, true, out),
+        Some("sessions" | "history") => history::run(&live::discovery(env)?, args, out),
         Some("models") => setup::run(&live::discovery(env)?, args, out),
         Some("login") => setup::run(env, args, out),
         Some("profiles") => setup::profiles(env, &args[1..], out),

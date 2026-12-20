@@ -12,6 +12,7 @@ mod asks;
 mod children;
 mod conversation;
 mod files;
+mod history;
 mod inspect;
 mod plan;
 
@@ -42,6 +43,10 @@ impl Driver for Codex {
 
     fn capabilities(&self) -> super::Capabilities {
         super::Capabilities::NATIVE
+    }
+
+    fn archive(&self) -> Option<&dyn super::Archive> {
+        Some(self)
     }
 
     fn name(&self) -> &'static str {

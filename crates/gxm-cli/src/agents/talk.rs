@@ -8,6 +8,7 @@ use std::path::{Path, PathBuf};
 use gxm_core::harness::{Answer, Ask, AskId, Command, Ending, Event, Harness, Inspection, Profile, Prompt, Usage};
 
 mod command;
+mod history;
 use command::{HELP, Typed, argument, quote};
 
 use super::args;
@@ -81,6 +82,7 @@ pub struct Talk {
     /// The input marker is the last thing on screen.
     marked: bool,
     session: Option<String>,
+    previous: Option<String>,
     checkpoints: Vec<String>,
     usage: Option<Usage>,
     screen: Screen,
@@ -103,6 +105,7 @@ impl Talk {
             presses: 0,
             marked: false,
             session: None,
+            previous: None,
             checkpoints: Vec::new(),
             usage: None,
             screen: Screen::default(),
@@ -181,7 +184,7 @@ impl Talk {
                 if self.session.as_ref() != Some(session) {
                     self.say(&e.line());
                     self.session = Some(session.clone());
-                    self.checkpoints.clear();
+                    self.restore_points(session);
                 }
                 self.began();
             }
@@ -463,21 +466,7 @@ impl Talk {
                 }
                 self.next();
             }
-            Typed::Checkpoints => {
-                if self.checkpoints.is_empty() {
-                    self.say("  No completed turns in this chat yet.");
-                } else if let Some(session) = self.session.clone() {
-                    for i in 0..self.checkpoints.len() {
-                        self.say(&format!(
-                            "  {}. --fork {} --through {}",
-                            i + 1,
-                            argument(&session),
-                            argument(&self.checkpoints[i])
-                        ));
-                    }
-                    self.say("  A fork copies the conversation. Files stay as they are.");
-                }
-            }
+            Typed::Checkpoints => self.show_checkpoints(),
             Typed::Steer(text) => self.acts.push(Out::Send(Command::Steer(text))),
             Typed::Mode(_) | Typed::Model(_) | Typed::Plan(_) | Typed::Compact if !idle => {
                 self.invalid_command("Wait for this turn to end first.");
