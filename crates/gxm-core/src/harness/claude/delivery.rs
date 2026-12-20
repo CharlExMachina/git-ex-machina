@@ -230,6 +230,7 @@ mod tests {
     fn turn() -> Stream {
         let mut s = Stream::new("Run the suite");
         s.open();
+        s.line(r#"{"type":"control_response","response":{"request_id":"gxm-settings","subtype":"error"}}"#);
         s.line(INIT);
         s.line(r#"{"type":"system","subtype":"init","session_id":"s"}"#);
         s

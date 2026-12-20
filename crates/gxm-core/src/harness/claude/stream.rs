@@ -1,4 +1,5 @@
 use std::path::PathBuf;
+use std::time::Duration;
 
 use base64::Engine as _;
 use serde_json::{Value, json};
@@ -10,6 +11,13 @@ use super::notices::{self, Notices};
 use super::results::Calls;
 use super::{INIT_ID, initialize, inspect, mode};
 
+const SETTINGS: &str = "gxm-settings";
+
+enum FirstPrompt {
+    Initializing(String),
+    AwaitingSettings(String),
+}
+
 enum Control {
     Plan(bool),
     Inspect(Inspection),
@@ -18,7 +26,7 @@ enum Control {
 }
 
 pub(super) struct Stream {
-    prompt: Option<String>,
+    prompt: Option<FirstPrompt>,
     delivery: super::delivery::Delivery,
     pub images: Vec<PathBuf>,
     pub model: Option<String>,
@@ -47,7 +55,7 @@ pub(super) struct Stream {
 impl Stream {
     pub fn new(prompt: &str) -> Stream {
         Stream {
-            prompt: Some(prompt.to_owned()),
+            prompt: Some(FirstPrompt::Initializing(prompt.to_owned())),
             delivery: Default::default(),
             images: Vec::new(),
             model: None,
@@ -124,30 +132,48 @@ impl Stream {
         Ok(())
     }
 
+    fn release_prompt(&mut self) -> Vec<Said> {
+        if let Some(FirstPrompt::AwaitingSettings(text)) =
+            self.prompt.take_if(|p| matches!(p, FirstPrompt::AwaitingSettings(_)))
+        {
+            return self.message(text, false);
+        }
+        Vec::new()
+    }
+
     fn response(&mut self, reply: &Value) -> Vec<Said> {
         let reason = || reply["error"].as_str().unwrap_or("Claude Code refused the request.").to_owned();
         match reply["request_id"].as_str() {
             Some(INIT_ID) => {
-                let Some(prompt) = self.prompt.take() else { return Vec::new() };
+                let Some(FirstPrompt::Initializing(prompt)) =
+                    self.prompt.take_if(|p| matches!(p, FirstPrompt::Initializing(_)))
+                else {
+                    return Vec::new();
+                };
                 if reply["subtype"] != "success" {
                     return vec![Said::TurnEnded(Ending::Failed(reason().into()))];
                 }
                 if let Err(why) = self.validate(&reply["response"]) {
                     return vec![Said::TurnEnded(Ending::Failed(why.into()))];
                 }
-                self.message(prompt, false)
+                if self.summaries.is_some() {
+                    return self.message(prompt, false);
+                }
+                self.prompt = Some(FirstPrompt::AwaitingSettings(prompt));
+                vec![Said::Alarm(Duration::from_millis(500), SETTINGS.into())]
             }
-            Some("gxm-settings") if self.summaries.is_none() => {
+            Some(SETTINGS) if self.summaries.is_none() => {
                 let settings = &reply["response"]["effective"];
                 let enabled = settings["alwaysThinkingEnabled"] != false && settings["showThinkingSummaries"] != false;
                 self.summaries = Some(enabled);
+                let mut out = Vec::new();
                 if enabled && reply["subtype"] == "success" && settings.is_object() {
                     // Only change display. The profile controls its own thinking budget.
                     let request = json!({"subtype":"set_max_thinking_tokens","thinking_display":"summarized"});
-                    vec![control("gxm-summaries", &request)]
-                } else {
-                    Vec::new()
+                    out.push(control("gxm-summaries", &request));
                 }
+                out.extend(self.release_prompt());
+                out
             }
             Some(id) if self.waiting.as_ref().is_some_and(|(key, _)| key == id) => {
                 let Some((_, setting)) = self.waiting.take() else { return Vec::new() };
@@ -295,8 +321,7 @@ impl Protocol for Stream {
     }
 
     fn open(&mut self) -> Vec<Said> {
-        // The prompt waits only for initialize. Older versions may ignore get_settings.
-        vec![Said::Reply(initialize()), control("gxm-settings", &json!({"subtype":"get_settings"}))]
+        vec![Said::Reply(initialize()), control(SETTINGS, &json!({"subtype":"get_settings"}))]
     }
 
     fn line(&mut self, line: &str) -> Vec<Said> {
@@ -355,10 +380,17 @@ impl Protocol for Stream {
     }
 
     fn alarm(&mut self, key: &str) -> Vec<Said> {
+        if key == SETTINGS {
+            return self.release_prompt();
+        }
         if let Some(update) = self.tasks.alarm(key) {
             return vec![update];
         }
         self.delivery.alarm(key)
+    }
+
+    fn cancel_unsent(&mut self) -> bool {
+        self.prompt.take().is_some()
     }
 
     fn interrupt(&mut self) -> Vec<Said> {
