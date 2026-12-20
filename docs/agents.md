@@ -53,6 +53,8 @@ gxm agents chat --agent claude-code --image ./layout.png "What differs from this
 
 The first three commands also take `--json`. Use model IDs and effort levels from the selected profile's list with `--model` and `--effort`. Options go before the prompt. Use `--` before a prompt that starts with a dash. Relative folders and images resolve from your terminal's working directory.
 
+For scripts, `gxm agents run` and noninteractive `gxm agents chat` return **0** on success, **75** when the provider reports a usage or rate limit, **77** for a rejected sign-in or a signed-out selected profile, and **1** for other failures. Interactive chat stays open after a failed turn when the provider session is still available. A provider may omit a structured failure code, in which case GXM reports a general failure.
+
 ## Choose how much the agent can do
 
 The provider enforces the mode. Its organization and project settings can restrict what is available. **Full access can change files outside the project and run commands without asking.** Only enable it for a task and environment you trust.

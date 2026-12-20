@@ -1,5 +1,5 @@
 use std::collections::BTreeMap;
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 
 use gxm_core::harness::Capability;
 use rune::{Key, KeyEvent, TextEdit, Tx, Waker};
@@ -39,7 +39,8 @@ impl Desk {
         self.chats.values().any(|chat| chat.jobs.busy())
     }
 
-    pub fn owns(&self, dir: &Path) -> bool {
+    #[cfg(test)]
+    pub fn owns(&self, dir: &std::path::Path) -> bool {
         self.chats.get(dir).is_some_and(|c| c.flow.active())
     }
 }
@@ -75,7 +76,7 @@ impl Host for App {
 impl App {
     pub fn open_chat(&mut self) {
         if let Some(r) = self.repo() {
-            self.chat_in(r.summary.path.clone());
+            self.chat_in(r.summary.worktree.clone());
         }
     }
 
@@ -121,7 +122,7 @@ impl App {
     pub fn land_chats(&mut self, tx: &mut Tx) -> bool {
         let mut changed = false;
         let mut reread = false;
-        let selected = self.repo().map(|r| r.summary.path.clone());
+        let selected = self.repo().map(|r| r.summary.worktree.clone());
         for (dir, chat) in &mut self.chats.chats {
             let was_busy = chat.flow.active();
             let waiting = chat.flow.asks.is_empty();

@@ -270,6 +270,7 @@ fn someone_checks_their_agents_and_runs_a_prompt_from_the_terminal() {
     assert_eq!(gxm(&w, &["agents", "prefer", "claude-code"]), "Claude Code is preferred\n");
     w.install_tool("codex", "#!/bin/sh\necho unrelated > \"$HOME/probed-unrelated-account\"\nexit 1\n");
     let unready = gxm_run(&w, &["agents", "run", "--in", "site", "Resolve"]);
+    assert_eq!(unready.status.code(), Some(77));
     assert!(
         String::from_utf8_lossy(&unready.stderr)
             .contains("Claude Code is preferred but isn't ready: Claude Code is not authenticated."),

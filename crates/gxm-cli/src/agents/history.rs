@@ -34,7 +34,7 @@ pub(super) fn run(env: &Env, args: &[String], out: &mut impl Write) -> Result<()
     let settings = harness::settings(env)?;
     let provider = match agent.or(settings.preferred) {
         Some(h) => setup::selected(&settings, h, profile)?,
-        None => super::agent(env, None, None)?,
+        None => super::agent(env, None, None).map_err(|error| error.message)?,
     };
     let dir = dir.unwrap_or(cwd);
     let text = if let Some(id) = session {

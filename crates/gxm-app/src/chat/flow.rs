@@ -5,7 +5,7 @@ use std::collections::{BTreeMap, VecDeque};
 use std::path::PathBuf;
 
 use gxm_core::harness::{
-    Answer, AskId, Command, Ending, Event, History, Inspection, Prompt, RuntimeMode, Start, Usage,
+    Answer, AskId, Cause, Command, Ending, Event, History, Inspection, Prompt, RuntimeMode, Start, Usage,
 };
 use rune::TextEdit;
 
@@ -303,7 +303,11 @@ impl Flow {
 
     fn finish(&mut self, ending: Ending, phase: Phase) {
         if let Ending::Failed(why) = &ending {
-            self.error = Some(why.to_string());
+            self.error = Some(match why.cause {
+                Cause::SignIn => format!("Sign in again with this profile in Settings → Agents. {why}"),
+                Cause::Limit { .. } => format!("Usage limit reached. {why}"),
+                Cause::Other => why.to_string(),
+            });
         }
         if ending != Ending::Completed {
             self.unsent();

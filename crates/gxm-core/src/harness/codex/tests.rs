@@ -5,7 +5,7 @@
 //! Frames come from T3 Code's recorded fixtures (`message_steering`, `turn_interrupt`,
 //! `tool_call_restricted_granular`, `plan_questions`, `subagent_v2_approval`,
 //! `provider_thread_resume`), sanitized and trimmed, with request ids as this driver numbers
-//! them: `initialize` 1, the thread 2, the first turn 3.
+//! them: `initialize` 1, the thread 2, config 3, the first turn 4.
 
 use std::path::PathBuf;
 
@@ -607,3 +607,23 @@ mod inspection;
 mod effort;
 mod summary;
 mod tools;
+
+#[test]
+fn codex_can_reject_a_sign_in_or_limit_before_a_turn_starts() {
+    use crate::harness::{Cause, Failure};
+    let mut s = session(RuntimeMode::ApprovalRequired, |_| {});
+    s.p.open();
+    s.feed(INITIALIZED);
+    let denied = s.feed(
+        r#"{"id":2,"error":{"code":-32603,"message":"Request refused","data":{"codexErrorInfo":"unauthorized"}}}"#,
+    );
+    assert_eq!(denied, [Said::TurnEnded(Ending::Failed(Failure::new(Cause::SignIn, "Request refused")))]);
+    let mut s = session(RuntimeMode::ApprovalRequired, |_| {});
+    s.open_thread();
+    let limited = s.feed(r#"{"id":4,"error":{"code":-32603,"message":"Request refused","data":{"codexErrorInfo":"usageLimitExceeded"}}}"#);
+    assert_eq!(
+        limited,
+        [Said::TurnEnded(Ending::Failed(Failure::new(Cause::Limit { reset: None }, "Request refused")))]
+    );
+    assert_eq!(sent(&s.prompt("Try again"))[0]["method"], "turn/start");
+}

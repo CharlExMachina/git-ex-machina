@@ -50,6 +50,12 @@ fn cause(info: &Value) -> Option<Cause> {
     }
 }
 
+/// A thread or turn can be refused before Codex sends a turn notification.
+pub(super) fn refused(error: &Value, message: &str) -> Failure {
+    let reason = cause(&error["data"]["codexErrorInfo"]).unwrap_or(Cause::Other);
+    Failure::new(reason, message)
+}
+
 /// The failure a turn ended with: its completion's error, or the last one Codex didn't retry.
 pub(super) fn ending(done: Reported, told: Option<Reported>, reset: Option<Timestamp>) -> Failure {
     let told = told.unwrap_or_default();

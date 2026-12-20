@@ -122,7 +122,7 @@ fn work(env: &Env, args: &[String], chat: bool, out: &mut impl Write) -> Result<
 }
 
 /// The harness named, or else the preferred one. Never another in its place.
-fn agent(env: &Env, named: Option<Harness>, account: Option<&str>) -> Result<Profile, String> {
+fn agent(env: &Env, named: Option<Harness>, account: Option<&str>) -> Result<Profile, Failed> {
     let settings = harness::settings(env)?;
     if let Some(h) = named.or(settings.preferred) {
         let profile = setup::selected(&settings, h, account)?;
@@ -131,20 +131,22 @@ fn agent(env: &Env, named: Option<Harness>, account: Option<&str>) -> Result<Pro
             return Ok(profile);
         }
         let reason = status.problem.unwrap_or_else(|| format!("{} isn't ready", h.name()));
-        return Err(if named.is_some() {
+        let message = if named.is_some() {
             reason
         } else {
             format!(
                 "{} is preferred but isn't ready: {reason} Name another with --agent, or change it with gxm agents prefer.",
                 h.name()
             )
-        });
+        };
+        let status = if status.auth == Auth::SignedOut { Failed::SIGN_IN } else { Failed::OTHER };
+        return Err(Failed { message, status });
     }
     Harness::ALL
         .into_iter()
         .map(|h| settings.active(h))
         .find(|profile| profile.status(env).usable())
-        .ok_or_else(|| "no agent harness is ready: gxm agents says why".to_owned())
+        .ok_or_else(|| "no agent harness is ready: gxm agents says why".to_owned().into())
 }
 
 fn list(env: &Env, json: bool, out: &mut impl Write) -> Result<(), String> {

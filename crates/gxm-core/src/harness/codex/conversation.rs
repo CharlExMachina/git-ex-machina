@@ -19,7 +19,7 @@ use super::{already_initialized, client, initialized, policy, refusal};
 use crate::harness::event::{Ending, Event, Usage};
 use crate::harness::redact::redact;
 use crate::harness::session::{Protocol, Said};
-use crate::harness::{Catalog, Command, History, Inspection, RuntimeMode, Start};
+use crate::harness::{Catalog, Command, Failure, History, Inspection, RuntimeMode, Start};
 
 /// Where the conversation is.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -139,7 +139,7 @@ impl Conversation {
             },
             (Call::Initialize, None) => self.handshaken(),
             (Call::Initialize, Some(_)) if already_initialized(v) => self.handshaken(),
-            (Call::Initialize | Call::Open, Some(why)) => self.fail(why),
+            (Call::Initialize | Call::Open, Some(why)) => self.fail(failure::refused(&v["error"], &why)),
             (Call::Open, None) => self.opened(&v["result"]),
             (Call::Config(input), _) => {
                 let summary = match &v["result"]["config"]["model_reasoning_summary"] {
@@ -153,9 +153,9 @@ impl Conversation {
             }
             (Call::Turn, None) => match v["result"]["turn"]["id"].as_str() {
                 Some(turn) => self.named(turn, true),
-                None => self.not_started("Codex started no turn".to_owned()),
+                None => self.not_started("Codex started no turn"),
             },
-            (Call::Turn | Call::Compact, Some(why)) => self.not_started(why),
+            (Call::Turn | Call::Compact, Some(why)) => self.not_started(failure::refused(&v["error"], &why)),
             (Call::Steer(text), Some(why)) => vec![event(Event::SteerRejected { text, reason: why })],
             (Call::Interrupt, Some(why)) if matches!(self.phase, Phase::Live(_)) => {
                 vec![warn(format!("Codex couldn't stop the turn: {why}"))]
@@ -203,14 +203,14 @@ impl Conversation {
     /// Codex opened a thread: it must be the one asked for, in the session's folder.
     fn opened(&mut self, r: &Value) -> Vec<Said> {
         let Some(thread) = r["thread"]["id"].as_str().filter(|t| !t.is_empty()) else {
-            return self.fail("Codex opened no thread".to_owned());
+            return self.fail("Codex opened no thread");
         };
         match &self.history {
             History::Resume(asked) if asked != thread => {
                 return self.fail(format!("Codex opened thread {thread}, not {asked}"));
             }
             History::Fork { session, .. } if session == thread => {
-                return self.fail("Codex returned the original thread instead of a fork.".into());
+                return self.fail("Codex returned the original thread instead of a fork.");
             }
             _ => {}
         }
@@ -228,7 +228,7 @@ impl Conversation {
         }
         self.native_effort = r["reasoningEffort"].as_str().filter(|s| !s.is_empty()).map(str::to_owned);
         if self.planning && self.model.is_none() {
-            return self.fail("Codex did not name a model for Plan mode.".into());
+            return self.fail("Codex did not name a model for Plan mode.");
         }
         self.thread = Some(thread.to_owned());
         self.phase = Phase::Idle;
@@ -242,7 +242,7 @@ impl Conversation {
     }
 
     /// The session couldn't open its thread, so its opening turn is over before it began.
-    fn fail(&mut self, why: String) -> Vec<Said> {
+    fn fail(&mut self, why: impl Into<Failure>) -> Vec<Said> {
         self.phase = Phase::Closed;
         self.opening = None;
         vec![Said::TurnEnded(if std::mem::take(&mut self.stop) { Ending::Stopped } else { Ending::Failed(why.into()) })]
@@ -305,7 +305,7 @@ impl Conversation {
     }
 
     /// Codex wouldn't start the turn asked for.
-    fn not_started(&mut self, why: String) -> Vec<Said> {
+    fn not_started(&mut self, why: impl Into<Failure>) -> Vec<Said> {
         if self.phase != Phase::Starting {
             return Vec::new();
         }

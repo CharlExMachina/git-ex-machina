@@ -263,3 +263,46 @@ fn interleaved_commands_each_keep_one_output_and_their_own_result() {
     assert_eq!(feed.entries.len(), 3);
     assert!(feed.entries[2].text.contains("Outside the project"));
 }
+
+#[test]
+fn a_symlink_to_a_worktree_reopens_the_same_chat() -> Result<(), Box<dyn std::error::Error>> {
+    use crate::state::{App, RepoEntry};
+    use gxm_core::repo::RepoSummary;
+
+    let world = gxm_world::World::new();
+    let repo = world.repo("github.com", "studio", "calc");
+    let alias = world.code().join("alias");
+    std::os::unix::fs::symlink(repo.path(), &alias)?;
+    let mut app = App::new(world.env().clone());
+    for path in [repo.path(), &alias] {
+        let summary = RepoSummary::read(world.env(), path)?;
+        assert_eq!(summary.path, path);
+        app.repos.push(RepoEntry { summary, pinned: false });
+    }
+    app.selected_repo = Some(0);
+    app.open_chat();
+    app.chats.active_mut().unwrap_or_else(|| panic!("chat for repo")).flow.prompt.text = "unfinished".into();
+    app.back_from_chat();
+    app.selected_repo = Some(1);
+    app.open_chat();
+    let reopened = app.chats.active().unwrap_or_else(|| panic!("chat from link"));
+    assert_eq!(reopened.flow.prompt.text, "unfinished");
+    assert_eq!(reopened.dir, repo.path().canonicalize()?);
+    Ok(())
+}
+
+#[test]
+fn a_failed_turn_explains_what_to_fix_in_chat() {
+    use gxm_core::harness::{Cause, Failure};
+
+    for (cause, hint) in [(Cause::SignIn, "Sign in"), (Cause::Limit { reset: None }, "limit")] {
+        let mut f = Flow::default();
+        f.prompt.text = "hello".into();
+        f.step(Input::Send);
+        f.step(Input::Received(Event::Started { session: "one".into() }));
+        let failure = Failure::new(cause, "Request refused");
+        f.step(Input::Received(Event::TurnEnded(Ending::Failed(failure))));
+        let message = f.error.as_deref().unwrap_or_default();
+        assert!(message.contains("Request refused") && message.contains(hint), "{message}");
+    }
+}
