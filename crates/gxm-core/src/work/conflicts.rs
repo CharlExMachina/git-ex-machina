@@ -54,26 +54,14 @@ pub fn find(env: &Env, repo: &Path, base: &Base, head: &str) -> Conflict {
 /// newest a pull request merged is the culprit.
 pub fn suspects(env: &Env, repo: &Path, base: &Base, head: &str, files: &[String]) -> Vec<String> {
     let Some(here) = base.here.as_deref().filter(|_| !files.is_empty()) else { return Vec::new() };
-    // Each commit's change against its first parent, merges included, which `-- <path>` would
-    // leave out: they take the file from their other parent.
-    let args = ["log", "--first-parent", "--diff-merges=first-parent", "--name-only", "--format=%x00%H", here];
-    let Ok(out) = git::run(env, repo, &[&args[..], &[&format!("^{head}")]].concat()) else { return Vec::new() };
-    let mut found: Vec<String> = Vec::new();
-    let mut commit = None;
-    for line in out.lines() {
-        if let Some(c) = line.strip_prefix('\0') {
-            commit = Some(c);
-        } else if let Some(c) = commit
-            && files.iter().any(|f| f == line)
-            && found.last().map(String::as_str) != Some(c)
-        {
-            found.push(c.to_owned());
-            if found.len() == SUSPECTS {
-                break;
-            }
-        }
-    }
-    found
+    // With `--first-parent`, git compares a merge with its first parent only, so a merge counts as
+    // the change it brought in. Each file is a literal path from the top: a name with `[` or `*`
+    // would otherwise be a pattern. Git diffs only those paths, and prints only the newest few.
+    let (newest, since) = (format!("--max-count={SUSPECTS}"), format!("^{head}"));
+    let paths: Vec<String> = files.iter().map(|f| format!(":(top,literal){f}")).collect();
+    let mut args = vec!["rev-list", "--first-parent", &newest, here, &since, "--"];
+    args.extend(paths.iter().map(String::as_str));
+    git::run(env, repo, &args).map(|out| out.lines().map(str::to_owned).collect()).unwrap_or_default()
 }
 
 /// The files merging `head` into `base` conflicts in: empty when it merges cleanly, None when
@@ -83,22 +71,20 @@ fn conflicting_files(env: &Env, repo: &Path, base: &str, head: &str) -> Option<V
     for rev in [base, head] {
         git::run(env, repo, &["cat-file", "-e", &format!("{rev}^{{commit}}")]).ok()?;
     }
-    let out = git::command(env, repo, &["merge-tree", "--write-tree", "--name-only", "--no-messages", base, head])
-        .output()
-        .ok()?;
+    let merge = ["merge-tree", "--write-tree", "--name-only", "--no-messages", "-z", base, head];
+    let out = git::command(env, repo, &merge).output().ok()?;
     match out.status.code() {
         Some(0) => Some(Vec::new()),
-        // The tree it wrote, then each conflicting file once per stage.
-        Some(1) => {
-            let mut files: Vec<String> = String::from_utf8_lossy(&out.stdout)
-                .lines()
+        // The tree it wrote, then each conflicting file once, each ending in NUL and as it's
+        // named, where without `-z` git would quote a name with an accent.
+        Some(1) => Some(
+            String::from_utf8_lossy(&out.stdout)
+                .split('\0')
                 .skip(1)
-                .filter(|l| !l.is_empty())
+                .filter(|f| !f.is_empty())
                 .map(str::to_owned)
-                .collect();
-            files.dedup();
-            Some(files)
-        }
+                .collect(),
+        ),
         _ => None,
     }
 }

@@ -129,7 +129,10 @@ fn ana_reads_stacked_pull_requests_against_their_own_bases_past_githubs_first_pa
     let w = World::new();
     let r = w.repo("github.com", "studio", "calc");
     let at = |h| w.ago(hours(h));
-    r.commit(ANA, at(200), "Start the calculator", &["src/lexer.rs", "README.md"]);
+    // A name with a space, an accent and brackets: git quotes it unless asked not to, and reads
+    // it as a pattern unless told it's a path.
+    const GUIDE: &str = "docs/guía [v2].md";
+    r.commit(ANA, at(200), "Start the calculator", &["src/lexer.rs", GUIDE]);
     r.push("main");
     let main = r.head();
     // Kenji's #201, pushed from a detached checkout: Ana's copy has it only as origin/feat/tokens.
@@ -147,7 +150,13 @@ fn ana_reads_stacked_pull_requests_against_their_own_bases_past_githubs_first_pa
     let spans = r.commit(KENJI, at(60), "Track token spans", &["src/lexer.rs"]);
     r.git(&["push", "--quiet", &remote, "HEAD:refs/heads/feat/tokens"]);
     r.checkout(&main);
-    r.commit(KENJI, at(40), "Cut 2.0", &["README.md"]);
+    let cut = r.commit(KENJI, at(40), "Cut 2.0", &["CHANGES.md"]);
+    // On it, Lea's #207 lands as a merge commit, at the end of the guide where Ana's #204 adds
+    // too. Then her #208 adds a file whose name the guide's matches as a pattern.
+    let table = r.commit(LEA, at(39), "Fix the guide's table", &[GUIDE]);
+    r.checkout(&cut);
+    let table_merged = r.merge(LEA, at(38), &table, "Merge pull request #207");
+    let notes = r.commit(LEA, at(37), "Add version notes", &["docs/guía v.md"]);
     r.git(&["push", "--quiet", &remote, "HEAD:refs/heads/release/2.0"]);
     // Lea's tidy-ups land on main from her machine.
     r.git(&["checkout", "--quiet", "--detach", &main]);
@@ -156,7 +165,7 @@ fn ana_reads_stacked_pull_requests_against_their_own_bases_past_githubs_first_pa
     r.git(&["push", "--quiet", &remote, "HEAD:refs/heads/main"]);
     // Ana's #204 goes into the release branch.
     r.git(&["checkout", "--quiet", "-b", "fix/escape", &main]);
-    let escape = r.commit(ANA, at(30), "Escape pipes in the README", &["README.md"]);
+    let escape = r.commit(ANA, at(30), "Escape pipes in the guide", &[GUIDE]);
     r.push("fix/escape");
     // Her worktrees: #202's, the one #150 came from two months ago, and a spike with no PR.
     let worktree = |name: &str, args: &[&str]| {
@@ -239,7 +248,10 @@ fn ana_reads_stacked_pull_requests_against_their_own_bases_past_githubs_first_pa
     let (first_build, late_build) = (hub::job_id(202, 3), hub::job_id(202, 125));
     add(PullData { checks, ..pull(202, "Parse sums", hub::ANA, "feat/parse", &parse, "feat/tokens", at(100)) });
     add(merged(pull(203, "Track token spans", hub::KENJI, "kenji/spans", &spans, "feat/tokens", at(60)), &spans));
-    add(pull(204, "Escape pipes in the README", hub::ANA, "fix/escape", &escape, "release/2.0", at(30)));
+    add(pull(204, "Escape pipes in the guide", hub::ANA, "fix/escape", &escape, "release/2.0", at(30)));
+    let table_pull = pull(207, "Fix the guide's table", hub::LEA, "lea/table", &table, "release/2.0", at(39));
+    add(merged(table_pull, &table_merged));
+    add(merged(pull(208, "Add version notes", hub::LEA, "lea/notes", &notes, "release/2.0", at(37)), &notes));
     // A fork has a branch called spike/precedence too. It cannot claim Ana's checkout.
     add(PullData {
         fork_owner: Some("lea"),
@@ -299,8 +311,9 @@ fn ana_reads_stacked_pull_requests_against_their_own_bases_past_githubs_first_pa
     assert_eq!(failing, want);
     assert_eq!(late_build.to_string().len(), 12, "a job id as long as GitHub's are");
 
-    // Once Ana fetches, both say where, and #202 since which merge into its base, though more
-    // than a page of others merged since.
+    // Once Ana fetches, both say where, and since which merge into its base: #202's though more
+    // than a page of others merged since, and #204's in the file named as written, by the merge
+    // on release/2.0's own line, not the note whose name matches the guide's as a pattern.
     r.git(&["fetch", "--quiet", "origin"]);
     let work = read();
     assert_eq!(conflict(&work, 202), "Conflicts with feat/tokens in src/lexer.rs, since #203 landed");
@@ -308,7 +321,7 @@ fn ana_reads_stacked_pull_requests_against_their_own_bases_past_githubs_first_pa
     assert_eq!(tile(&work, 202).as_deref(), Some("parse (clean · 1 behind feat/tokens)"));
     assert_eq!(
         (stats(&work, 204), conflict(&work, 204)),
-        (Some((1, 0)), "Conflicts with release/2.0 in README.md".to_owned())
+        (Some((1, 0)), "Conflicts with release/2.0 in docs/guía [v2].md, since #207 landed".to_owned())
     );
 
     // The late build runs again by its own id, not by its namesake's on the first page. A job
