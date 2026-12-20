@@ -131,10 +131,14 @@ impl Machine {
                 }
                 let id = *id;
                 let said = self.protocol.command(command);
-                if said.iter().any(|s| matches!(s, Said::Reply(_))) {
+                let answered = said.iter().any(|s| matches!(s, Said::Reply(_)));
+                if answered {
                     self.resolve(id, out);
                 }
                 self.settle(said, out);
+                if !answered && let Some(ask) = self.pending.get(&id) {
+                    out.push(Effect::Emit(Event::Ask(ask.clone())));
+                }
                 return;
             }
             Command::Prompt(text) | Command::Steer(text) if text.trim().is_empty() => {
@@ -161,7 +165,11 @@ impl Machine {
         }
         let begins_turn = matches!(command, Command::Prompt(_) | Command::Compact);
         let said = self.protocol.command(command);
-        if begins_turn && said.iter().any(|s| matches!(s, Said::Reply(_) | Said::TurnStarted)) {
+        if begins_turn {
+            if let [Said::Event(Event::Warning(why))] = &said[..] {
+                out.push(Effect::Emit(Event::PromptRejected(why.clone())));
+                return;
+            }
             self.state = State::Starting;
         }
         self.settle(said, out);
@@ -359,7 +367,11 @@ mod tests {
         let [Effect::Emit(Event::Ask(a))] = &asked[..] else { panic!("{asked:?}") };
         let answer = |a1| Input::Command(Command::Answer(a.id, a1));
         assert!(matches!(step(&mut m, answer(Answer::AllowSession))[0], Effect::Emit(Event::Warning(_))));
-        assert_eq!(step(&mut m, answer(Answer::Cancel)), [warning("Retry")], "a rejected answer stays open");
+        assert_eq!(
+            step(&mut m, answer(Answer::Cancel)),
+            [warning("Retry"), Effect::Emit(Event::Ask(a.clone()))],
+            "a rejected answer stays open"
+        );
         let reply = step(&mut m, answer(Answer::Allow));
         assert_eq!(reply[0], Effect::Emit(Event::Resolved(a.id)));
         assert!(matches!(reply[1], Effect::Write(_)));

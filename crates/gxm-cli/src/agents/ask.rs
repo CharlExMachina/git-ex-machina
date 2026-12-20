@@ -27,6 +27,10 @@ impl Asking {
         Asking { ask, at: 0, answers: BTreeMap::new() }
     }
 
+    pub fn hidden(&self) -> bool {
+        matches!(&self.ask.request, Request::Questions(qs) if qs.get(self.at).is_some_and(|q| q.secret))
+    }
+
     pub fn id(&self) -> AskId {
         self.ask.id
     }
@@ -72,7 +76,7 @@ impl Asking {
     }
 
     pub fn take(&mut self, line: &str) -> Taken {
-        let line = line.trim();
+        let line = if self.hidden() { line } else { line.trim() };
         match &self.ask.request {
             Request::Approval { allow_session, .. } => match line.to_lowercase().as_str() {
                 "a" | "allow" => Taken::Answer(Answer::Allow),
@@ -86,10 +90,13 @@ impl Asking {
             },
             Request::Questions(qs) => {
                 let Some(q) = qs.get(self.at) else { return Taken::Answer(Answer::Cancel) };
-                match pick(q, line) {
+                let answer = if line.is_empty() && !q.required { Ok(Vec::new()) } else { pick(q, line) };
+                match answer {
                     Err(why) => Taken::Again(why),
                     Ok(values) => {
-                        self.answers.insert(q.id.clone(), values);
+                        if !values.is_empty() {
+                            self.answers.insert(q.id.clone(), values);
+                        }
                         self.at += 1;
                         if self.at < qs.len() {
                             return Taken::Next(self.question(qs));
@@ -124,6 +131,12 @@ impl Asking {
             (false, false, true) => "  Type a number, or your own answer",
             (false, true, true) => "  Type one or more numbers, or your own answer",
         });
+        if !q.required {
+            text.push_str(" or press Enter to skip");
+        }
+        if q.secret {
+            text.push_str(" (input hidden)");
+        }
         text
     }
 }
@@ -225,6 +238,22 @@ mod tests {
     }
 
     #[test]
+    fn enter_skips_an_optional_question_without_sending_an_empty_string() {
+        let q = Question {
+            id: "a".into(),
+            prompt: "Any notes?".into(),
+            multiple: false,
+            free_text: true,
+            required: false,
+            secret: false,
+            options: Vec::new(),
+        };
+        let mut form = Asking::new(Ask { id: AskId::fresh(), request: Request::Questions(vec![q]) });
+        assert!(form.show("Codex").contains("skip"));
+        assert!(matches!(form.take(""), Taken::Answer(Answer::Submit(values)) if values.is_empty()));
+    }
+
+    #[test]
     fn questions_are_asked_in_turn_and_answered_together() {
         let choice = |label: &str, description: &str| Choice { label: label.into(), description: description.into() };
         let q = |id: &str, options: Vec<Choice>, multiple, free_text| Question {
@@ -233,6 +262,8 @@ mod tests {
             options,
             multiple,
             free_text,
+            required: true,
+            secret: false,
         };
         let qs = vec![
             q("db", vec![choice("Postgres", "battle-tested"), choice("SQLite", "")], false, false),

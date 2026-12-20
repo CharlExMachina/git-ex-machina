@@ -12,13 +12,13 @@ path = "src/main.rs"
 
 [dependencies]
 async-signal.workspace = true
+nix = { workspace = true, features = ["term"] }
 futures-lite.workspace = true
 gxm-core.workspace = true
 serde_json.workspace = true
 
 [dev-dependencies]
 gxm-world.workspace = true
-nix.workspace = true
 
 [lints]
 workspace = true

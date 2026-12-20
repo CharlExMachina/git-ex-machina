@@ -10,7 +10,7 @@ mod talk;
 use std::io::Write;
 
 use gxm_core::env::Env;
-use gxm_core::harness::{self, Auth, Harness};
+use gxm_core::harness::{self, Auth, Harness, Profile};
 
 pub const USAGE: &str = "\
 Usage:
@@ -68,18 +68,19 @@ fn work(env: &Env, args: &[String], chat: bool, out: &mut impl Write) -> Result<
 }
 
 /// The harness named, or else the preferred one. Never another in its place.
-fn agent(env: &Env, named: Option<Harness>) -> Result<Harness, String> {
+fn agent(env: &Env, named: Option<Harness>) -> Result<Profile, String> {
+    let settings = harness::settings(env)?;
     let not_ready =
         |s: &harness::HarnessStatus| s.problem.clone().unwrap_or_else(|| format!("{} isn't ready", s.harness.name()));
     if let Some(h) = named {
-        let driver = harness::DRIVERS.iter().find(|d| d.harness() == h).ok_or("no driver for that agent")?;
-        let status = harness::status(env, *driver);
-        return if status.usable() { Ok(h) } else { Err(not_ready(&status)) };
+        let profile = settings.active(h);
+        let status = profile.status(env);
+        return if status.usable() { Ok(profile) } else { Err(not_ready(&status)) };
     }
-    let statuses = harness::available(env);
-    let chosen = harness::choice(env);
+    let statuses = settings.statuses(env);
+    let chosen = settings.preferred;
     match (harness::pick(chosen, &statuses), chosen.and_then(|c| statuses.iter().find(|s| s.harness == c))) {
-        (Some(h), _) => Ok(h),
+        (Some(h), _) => Ok(settings.active(h)),
         (None, Some(s)) => Err(format!(
             "{} is preferred but isn't ready: {} Name another with --agent, or change it with gxm agents prefer.",
             s.harness.name(),
@@ -90,8 +91,9 @@ fn agent(env: &Env, named: Option<Harness>) -> Result<Harness, String> {
 }
 
 fn list(env: &Env, json: bool, out: &mut impl Write) -> Result<(), String> {
-    let statuses = harness::available(env);
-    let preferred = harness::pick(harness::choice(env), &statuses);
+    let settings = harness::settings(env)?;
+    let statuses = settings.statuses(env);
+    let preferred = harness::pick(settings.preferred, &statuses);
     let w = |out: &mut dyn Write, s: String| writeln!(out, "{s}").map_err(|e| e.to_string());
     if json {
         let list: Vec<_> = statuses

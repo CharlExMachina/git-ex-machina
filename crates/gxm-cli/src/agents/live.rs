@@ -4,6 +4,7 @@
 
 use std::collections::VecDeque;
 use std::io::{self, BufRead as _, IsTerminal as _, Write};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::mpsc::{self, RecvTimeoutError, Sender};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, Instant};
@@ -11,7 +12,8 @@ use std::time::{Duration, Instant};
 use async_signal::Signal;
 use futures_lite::{StreamExt as _, future};
 use gxm_core::env::Env;
-use gxm_core::harness::{self, Harness, Session, Start};
+use gxm_core::harness::{Profile, Session, Start};
+use nix::sys::termios::{self, LocalFlags, SetArg, Termios};
 
 use super::args::Options;
 use super::talk::{Input, Out, Talk};
@@ -24,7 +26,7 @@ enum Msg {
     Woke,
     /// The session's worker is gone.
     Gone,
-    Line(String),
+    Line(u64, String),
     Closed,
     Signal(Signal),
 }
@@ -34,8 +36,9 @@ pub fn converse(env: &Env, o: Options, chat: bool, out: &mut impl Write) -> Resu
     let agent = super::agent(env, o.agent)?;
     let interactive = io::stdin().is_terminal() && io::stdout().is_terminal();
     let (tx, rx) = mpsc::channel();
+    let mut echo = Echo::default();
     if chat || interactive {
-        read_lines(tx.clone());
+        read_lines(tx.clone(), echo.request.clone());
     }
     let place = env.tilde(&o.dir);
     let mut start = Start {
@@ -47,15 +50,16 @@ pub fn converse(env: &Env, o: Options, chat: bool, out: &mut impl Write) -> Resu
         effort: o.effort,
         images: o.images,
     };
-    let mut talk = Talk::new(agent, chat, interactive, !start.prompt.is_empty());
+    let mut talk = Talk::new(agent.harness, chat, interactive, !start.prompt.is_empty());
     let mut session = None;
     if !start.prompt.is_empty() {
-        session = Some(signals.open(env, agent, &start, chat, &tx)?);
+        session = Some(signals.open(env, &agent, &start, chat, &tx)?);
     }
     let mut outs = talk.greet(&place);
     let mut pending = VecDeque::new();
     let mut heard = Instant::now();
     loop {
+        echo.sync(&talk)?;
         for o in outs.drain(..) {
             match o {
                 Out::Print(text) => {
@@ -63,7 +67,7 @@ pub fn converse(env: &Env, o: Options, chat: bool, out: &mut impl Write) -> Resu
                 }
                 Out::Open(prompt) => {
                     start.prompt = prompt;
-                    session = Some(signals.open(env, agent, &start, chat, &tx)?);
+                    session = Some(signals.open(env, &agent, &start, chat, &tx)?);
                 }
                 // An ended session says so with its last event.
                 Out::Send(command) => {
@@ -87,7 +91,8 @@ pub fn converse(env: &Env, o: Options, chat: bool, out: &mut impl Write) -> Resu
                     pending.extend(events(session.as_ref()));
                     pending.push_back(Input::Gone);
                 }
-                Ok(Msg::Line(line)) => pending.push_back(Input::Line(line)),
+                Ok(Msg::Line(id, line)) if id == echo.active() => pending.push_back(Input::Line(line)),
+                Ok(Msg::Line(..)) => continue,
                 Ok(Msg::Closed) => pending.push_back(Input::Closed),
                 Ok(Msg::Signal(Signal::Int)) => pending.push_back(Input::Interrupt),
                 Ok(Msg::Signal(_)) => pending.push_back(Input::Terminate),
@@ -110,7 +115,7 @@ fn events(session: Option<&Session>) -> impl Iterator<Item = Input> + '_ {
 }
 
 /// Lines typed, until the input closes. Bytes that aren't UTF-8 are kept as replacement marks.
-fn read_lines(tx: Sender<Msg>) {
+fn read_lines(tx: Sender<Msg>, request: Arc<AtomicU64>) {
     std::thread::spawn(move || {
         let mut stdin = io::stdin().lock();
         loop {
@@ -122,7 +127,8 @@ fn read_lines(tx: Sender<Msg>) {
                 }
                 Ok(_) => {
                     let line = String::from_utf8_lossy(&bytes);
-                    if tx.send(Msg::Line(line.trim_end_matches(['\n', '\r']).to_owned())).is_err() {
+                    let id = request.load(Ordering::Acquire);
+                    if tx.send(Msg::Line(id, line.trim_end_matches(['\n', '\r']).to_owned())).is_err() {
                         return;
                     }
                 }
@@ -173,13 +179,59 @@ impl Signals {
 
     /// Starts the session while holding signals back, so one can't end gxm with an agent just
     /// started and no one to stop it.
-    fn open(&self, env: &Env, agent: Harness, start: &Start, chat: bool, tx: &Sender<Msg>) -> Result<Session, String> {
+    fn open(&self, env: &Env, agent: &Profile, start: &Start, chat: bool, tx: &Sender<Msg>) -> Result<Session, String> {
         let mut live = self.0.lock().unwrap_or_else(PoisonError::into_inner);
         let waker = Waker(tx.clone());
         let wake = Box::new(move || waker.ring());
-        let session =
-            if chat { harness::connect(env, agent, start, wake)? } else { harness::start(env, agent, start, wake)? };
+        let session = agent.open(env, start, wake, chat)?;
         *live = Some(tx.clone());
         Ok(session)
+    }
+}
+
+/// Tie hidden input to the active question so a remote cancellation cannot turn an
+/// answer into the next chat prompt. Restore echo even on error or interruption.
+#[derive(Default)]
+struct Echo {
+    request: Arc<AtomicU64>,
+    original: Option<Termios>,
+}
+
+impl Echo {
+    fn active(&self) -> u64 {
+        self.request.load(Ordering::Acquire)
+    }
+
+    fn sync(&mut self, talk: &Talk) -> Result<(), String> {
+        let id = talk.hidden().map_or(0, |id| id.key());
+        if id == self.active() {
+            return Ok(());
+        }
+        self.restore().map_err(|e| format!("Could not restore terminal echo: {e}"))?;
+        if id != 0 {
+            let fail = |e| format!("Cannot hide this answer: {e}");
+            let original = termios::tcgetattr(std::io::stdin()).map_err(fail)?;
+            let mut masked = original.clone();
+            masked.local_flags.remove(LocalFlags::ECHO);
+            masked.local_flags.insert(LocalFlags::ECHONL);
+            termios::tcsetattr(std::io::stdin(), SetArg::TCSANOW, &masked).map_err(fail)?;
+            self.original = Some(original);
+        }
+        self.request.store(id, Ordering::Release);
+        Ok(())
+    }
+
+    fn restore(&mut self) -> nix::Result<()> {
+        if let Some(original) = &self.original {
+            termios::tcsetattr(std::io::stdin(), SetArg::TCSAFLUSH, original)?;
+            self.original = None;
+        }
+        Ok(())
+    }
+}
+
+impl Drop for Echo {
+    fn drop(&mut self) {
+        self.restore().ok();
     }
 }

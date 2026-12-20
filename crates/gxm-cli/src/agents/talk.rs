@@ -108,6 +108,10 @@ impl Talk {
         matches!(self.phase, Phase::Sent | Phase::Working) && self.asks.is_empty()
     }
 
+    pub fn hidden(&self) -> Option<AskId> {
+        self.asks.front().filter(|a| self.interactive && a.hidden()).map(Asking::id)
+    }
+
     pub fn greet(&mut self, place: &str) -> Vec<Out> {
         if self.interactive && self.chat {
             self.say(&format!("{} in {place} · /help lists commands · Ctrl-C interrupts", self.agent.name()));
@@ -176,7 +180,9 @@ impl Talk {
             Event::Delta { item, text } => {
                 self.began();
                 self.marked = false;
-                self.screen.delta(&item, &text);
+                if self.interactive {
+                    self.screen.delta(&item, &text);
+                }
             }
             Event::Message { item, text } => {
                 self.began();
@@ -191,16 +197,16 @@ impl Talk {
             Event::Resolved(id) => self.resolved(id),
             Event::TurnEnded(ending) => self.turn_ended(&ending),
             Event::Ended(ending) => self.ended(&ending),
-            Event::Warning(_) => {
+            Event::Warning(_) => self.say(&e.line()),
+            Event::PromptRejected(_) => {
                 self.say(&e.line());
-                // A message the session refused draws a warning and starts no turn.
                 if self.phase == Phase::Sent {
                     self.phase = Phase::Idle;
                     self.next();
                 }
             }
             Event::ModeChanged(_) => self.say(&e.line()),
-            Event::Text(_) | Event::Progress(_) | Event::Tool(_) | Event::Edit(_) | Event::Approval { .. } => {
+            Event::Text(_) | Event::Progress(_) | Event::Tool(_) | Event::Edit(_) => {
                 self.began();
                 self.say(&e.line());
             }
@@ -325,7 +331,9 @@ impl Talk {
         if matches!(self.phase, Phase::Ending | Phase::Over) {
             return;
         }
-        if let Some(typed) = Typed::read(&text) {
+        if (self.hidden().is_none() || text == "/cancel")
+            && let Some(typed) = Typed::read(&text)
+        {
             return self.command(typed);
         }
         if let Some(asking) = self.asks.front_mut() {
@@ -523,8 +531,17 @@ mod tests {
     }
 
     #[test]
+    fn a_retry_warning_does_not_send_the_next_prompt_early() {
+        let mut t = Talk::new(Harness::Codex, true, false, true);
+        let (_, acts) = feed(&mut t, vec![typed("next"), ev(Event::Warning("Retrying…".into()))]);
+        assert!(acts.is_empty(), "the agent is still working");
+        let (_, acts) = feed(&mut t, vec![ev(Event::TurnEnded(Ending::Completed))]);
+        assert_eq!(acts, [Out::Send(Command::Prompt("next".into()))]);
+    }
+
+    #[test]
     fn a_run_streams_its_messages_once_and_ends() {
-        let mut t = Talk::new(Harness::Codex, false, false, true);
+        let mut t = Talk::new(Harness::Codex, false, true, true);
         let delta = |text: &str| ev(Event::Delta { item: "m1".to_owned(), text: text.to_owned() });
         let (text, acts) = feed(
             &mut t,
@@ -556,6 +573,8 @@ mod tests {
             options: vec![Choice { label: "main".to_owned(), description: String::new() }],
             multiple: false,
             free_text: false,
+            secret: false,
+            required: true,
         };
         let asked = Ask { id: AskId::fresh(), request: Request::Questions(vec![question]) };
         let (text, acts) = feed(&mut t, vec![ev(Event::Ask(push.clone())), ev(Event::Ask(asked.clone()))]);
@@ -619,7 +638,7 @@ mod tests {
         assert_eq!(acts, [Out::Send(Command::Prompt("also add tests".to_owned()))]);
 
         // A harness that can't take the message says so, and the chat is ready for another.
-        let refused = ev(Event::Warning("The requested action is unavailable in this session.".to_owned()));
+        let refused = ev(Event::PromptRejected("The requested action is unavailable in this session.".to_owned()));
         let (text, _) = feed(&mut t, vec![refused]);
         assert_eq!(text, "! The requested action is unavailable in this session.\n› ");
 

@@ -417,6 +417,7 @@ echo $$ > "$HOME/agent.pid"
 [ -r /proc/$$/status ] && while read -r k v; do [ "$k" = SigBlk: ] && echo "$v" > "$HOME/agent.sigblk"; done < /proc/$$/status
 while IFS= read -r line; do
   case "$line" in
+    *'"subtype":"initialize"'*) echo '{"type":"control_response","response":{"subtype":"success","request_id":"gxm-initialize","response":{}}}' ;;
     *'"type":"user"'*)
       ( while :; do :; done ) &
       echo $! > "$HOME/tool.pid"
