@@ -24,7 +24,12 @@ fn start(w: &World, h: Harness) -> Session {
     let dir = w.code().join("site");
     std::fs::create_dir_all(&dir).unwrap_or_else(|e| panic!("make site: {e}"));
     std::fs::write(dir.join("README.md"), "# site\n").unwrap_or_else(|e| panic!("write README: {e}"));
-    let start = Start { dir, prompt: "Resolve the conflicts".to_owned(), mode: RuntimeMode::ApprovalRequired };
+    let start = Start {
+        dir,
+        prompt: "Resolve the conflicts".to_owned(),
+        mode: RuntimeMode::ApprovalRequired,
+        ..Start::default()
+    };
     harness::start(w.env(), h, &start, Box::new(|| {})).unwrap_or_else(|e| panic!("{e}"))
 }
 

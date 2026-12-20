@@ -2,12 +2,37 @@
 //! Code's stream-json, Codex's JSON-RPC notifications) into these, as T3 Code normalizes its
 //! providers' output into one runtime event stream.
 
-/// One thing the agent did or said.
+use super::{Ask, AskId, RuntimeMode};
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Usage {
+    pub input: u64,
+    pub output: u64,
+    pub cached: u64,
+    pub window: Option<u64>,
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Event {
     /// The harness is up, in the session it named.
-    Started { session: String },
-    /// Text the agent wrote to the person.
+    Started {
+        session: String,
+    },
+    /// Live preview. The final Message event replaces the preview for this message.
+    Delta {
+        item: String,
+        text: String,
+    },
+    Message {
+        item: String,
+        text: String,
+    },
+    Progress(String),
+    Usage(Usage),
+    Ask(Ask),
+    Resolved(AskId),
+    ModeChanged(RuntimeMode),
+    TurnEnded(Ending),
     Text(String),
     /// The agent used a tool: ran a command, searched, read a file, called an MCP server.
     Tool(Tool),
@@ -15,7 +40,9 @@ pub enum Event {
     Edit(Vec<FileEdit>),
     /// The harness wants approval for something the runtime mode doesn't allow by itself. The
     /// session declines it (see [`RuntimeMode`](super::RuntimeMode)).
-    Approval { what: String },
+    Approval {
+        what: String,
+    },
     /// A problem the harness reported that didn't end the session (a retried request).
     Warning(String),
     /// The session is over. Always the last event.
@@ -71,7 +98,13 @@ impl Event {
     pub fn line(&self) -> String {
         match self {
             Event::Started { session } => format!("● started session {session}"),
-            Event::Text(t) => t.trim_end().to_owned(),
+            Event::Delta { text, .. } => text.clone(),
+            Event::Text(t) | Event::Message { text: t, .. } => t.trim_end().to_owned(),
+            Event::Progress(detail) => format!("· {detail}"),
+            Event::Usage(u) => format!("{} input · {} output · {} cached tokens", u.input, u.output, u.cached),
+            Event::Ask(a) => format!("? {}", a.description()),
+            Event::Resolved(_) => String::new(),
+            Event::ModeChanged(mode) => format!("Permissions changed to {}", mode.name()),
             Event::Tool(t) if t.detail.is_empty() => format!("→ {}", t.name),
             Event::Tool(t) => format!("→ {}: {}", t.name, t.detail),
             Event::Edit(files) => {
@@ -80,9 +113,9 @@ impl Event {
             }
             Event::Approval { what } => format!("✋ declined (needs approval): {what}"),
             Event::Warning(w) => format!("! {w}"),
-            Event::Ended(Ending::Completed) => "✓ done".to_owned(),
-            Event::Ended(Ending::Stopped) => "■ stopped".to_owned(),
-            Event::Ended(Ending::Failed(why)) => format!("✗ failed: {why}"),
+            Event::TurnEnded(Ending::Completed) | Event::Ended(Ending::Completed) => "✓ done".to_owned(),
+            Event::TurnEnded(Ending::Stopped) | Event::Ended(Ending::Stopped) => "■ stopped".to_owned(),
+            Event::TurnEnded(Ending::Failed(why)) | Event::Ended(Ending::Failed(why)) => format!("✗ failed: {why}"),
         }
     }
 }

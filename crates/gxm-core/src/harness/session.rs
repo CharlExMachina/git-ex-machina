@@ -51,7 +51,7 @@ pub enum Said {
     /// A line to send back (a handshake step, the prompt, an answer to a request).
     Reply(String),
     Event(Event),
-    /// The turn is over: the agent finished, or failed.
+    TurnStarted,
     TurnEnded(Ending),
 }
 
@@ -62,7 +62,9 @@ pub trait Protocol: Send {
     /// What a line from its stdout means. A line it can't read is ignored, not an error:
     /// harnesses add message types faster than clients learn them.
     fn line(&mut self, line: &str) -> Vec<Said>;
-    /// What to write to stop the turn politely before the process is killed.
+    fn command(&mut self, _command: super::Command) -> Vec<Said> {
+        vec![Said::Event(Event::Warning("The requested action is unavailable in this session.".to_owned()))]
+    }
     fn interrupt(&mut self) -> Vec<Said> {
         Vec::new()
     }
@@ -135,6 +137,7 @@ fn settle(m: &mut Machine, said: Vec<Said>) -> Vec<Effect> {
                 }
                 out.push(Effect::Emit(e));
             }
+            Said::TurnStarted => m.state = State::Working,
             Said::TurnEnded(ending) => {
                 // A turn the person stopped is stopped, whatever the harness calls it.
                 let ending = if m.state == State::Stopping { Ending::Stopped } else { ending };

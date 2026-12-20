@@ -103,7 +103,7 @@ fn run(env: &Env, args: &[String], out: &mut impl Write) -> Result<(), String> {
         Some(h) => h,
         None => harness::preferred(env).ok_or("no agent harness is ready: gxm agents says why")?,
     };
-    let session = harness::start(env, h, &Start { dir, prompt, mode }, Box::new(|| {}))?;
+    let session = harness::start(env, h, &Start { dir, prompt, mode, ..Start::default() }, Box::new(|| {}))?;
     loop {
         let Some(e) = session.next_event(Duration::from_secs(3600)) else {
             return Err("the agent stopped answering".to_owned());

@@ -1,0 +1,172 @@
+//! Only the driver sees wire IDs. An ask belongs to one connection and can be answered once.
+
+use std::collections::BTreeMap;
+use std::path::PathBuf;
+use std::sync::atomic::{AtomicU64, Ordering};
+
+use serde::{Deserialize, Serialize};
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum RuntimeMode {
+    #[default]
+    #[serde(rename = "supervised")]
+    ApprovalRequired,
+    AutoAcceptEdits,
+    Auto,
+    FullAccess,
+}
+
+impl RuntimeMode {
+    pub const ALL: [Self; 4] = [Self::ApprovalRequired, Self::AutoAcceptEdits, Self::Auto, Self::FullAccess];
+
+    pub fn id(self) -> &'static str {
+        match self {
+            Self::ApprovalRequired => "supervised",
+            Self::AutoAcceptEdits => "auto-accept-edits",
+            Self::Auto => "auto",
+            Self::FullAccess => "full-access",
+        }
+    }
+
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::ApprovalRequired => "Supervised",
+            Self::AutoAcceptEdits => "Auto-accept edits",
+            Self::Auto => "Auto",
+            Self::FullAccess => "Full access",
+        }
+    }
+
+    pub fn summary(self) -> &'static str {
+        match self {
+            Self::ApprovalRequired => "Review commands and edits the agent asks to perform.",
+            Self::AutoAcceptEdits => "Allow workspace edits. Other actions may still need approval.",
+            Self::Auto => "Let the agent review actions using its own automatic checks.",
+            Self::FullAccess => "Allow commands and edits outside this worktree without asking.",
+        }
+    }
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Start {
+    pub dir: PathBuf,
+    pub prompt: String,
+    pub mode: RuntimeMode,
+    pub resume: Option<String>,
+    pub model: Option<String>,
+    pub effort: Option<String>,
+    pub images: Vec<PathBuf>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Command {
+    Prompt(String),
+    Steer(String),
+    Answer(AskId, Answer),
+    SetMode(RuntimeMode),
+    Compact,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct AskId(u64);
+
+impl AskId {
+    pub fn fresh() -> Self {
+        static NEXT: AtomicU64 = AtomicU64::new(1);
+        Self(NEXT.fetch_add(1, Ordering::Relaxed))
+    }
+
+    pub fn key(self) -> u64 {
+        self.0
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Ask {
+    pub id: AskId,
+    pub request: Request,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Request {
+    Approval { kind: ApprovalKind, detail: String, allow_session: bool },
+    Questions(Vec<Question>),
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ApprovalKind {
+    Command,
+    Edit,
+    Permissions,
+    Tool,
+    Elicitation,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Question {
+    pub id: String,
+    pub prompt: String,
+    pub options: Vec<Choice>,
+    pub multiple: bool,
+    pub free_text: bool,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Choice {
+    pub label: String,
+    pub description: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Answer {
+    Allow,
+    AllowSession,
+    Deny,
+    Cancel,
+    Submit(BTreeMap<String, Vec<String>>),
+}
+
+impl Ask {
+    pub fn description(&self) -> String {
+        match &self.request {
+            Request::Approval { detail, .. } => detail.clone(),
+            Request::Questions(qs) => qs.iter().map(|q| q.prompt.as_str()).collect::<Vec<_>>().join("\n"),
+        }
+    }
+
+    pub fn accepts(&self, answer: &Answer) -> bool {
+        match (&self.request, answer) {
+            (_, Answer::Deny | Answer::Cancel) | (Request::Approval { .. }, Answer::Allow) => true,
+            (Request::Approval { allow_session, .. }, Answer::AllowSession) => *allow_session,
+            (Request::Questions(qs), Answer::Submit(values)) => {
+                !qs.is_empty()
+                    && qs.len() == values.len()
+                    && qs.iter().all(|q| {
+                        values.get(&q.id).is_some_and(|items| {
+                            !items.is_empty()
+                                && (q.multiple || items.len() == 1)
+                                && items.iter().all(|item| {
+                                    !item.trim().is_empty()
+                                        && (q.free_text || q.options.iter().any(|o| o.label == *item))
+                                })
+                        })
+                    })
+            }
+            _ => false,
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Model {
+    pub id: String,
+    pub name: String,
+    pub efforts: Vec<String>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Catalog {
+    pub models: Vec<Model>,
+    pub modes: Vec<RuntimeMode>,
+}

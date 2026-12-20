@@ -83,6 +83,8 @@ impl Driver for ClaudeCode {
         // As T3 Code maps its runtime modes (`permissionModeForClaudeRuntimePolicy`).
         match start.mode {
             RuntimeMode::ApprovalRequired => args.extend(["--permission-mode".to_owned(), "default".to_owned()]),
+            RuntimeMode::AutoAcceptEdits => args.extend(["--permission-mode".to_owned(), "acceptEdits".to_owned()]),
+            RuntimeMode::Auto => args.extend(["--permission-mode".to_owned(), "auto".to_owned()]),
             RuntimeMode::FullAccess => args.push("--dangerously-skip-permissions".to_owned()),
         }
         (args, Box::new(Stream::new(&start.prompt)))
@@ -370,7 +372,7 @@ mod tests {
 
     #[test]
     fn runtime_modes_map_to_permission_modes() {
-        let start = |mode| Start { dir: "/w".into(), prompt: "p".to_owned(), mode };
+        let start = |mode| Start { dir: "/w".into(), prompt: "p".to_owned(), mode, ..Start::default() };
         let (asks, _) = ClaudeCode.launch(&start(RuntimeMode::ApprovalRequired));
         assert!(asks.windows(2).any(|w| w == ["--permission-mode", "default"]), "{asks:?}");
         let (free, _) = ClaudeCode.launch(&start(RuntimeMode::FullAccess));

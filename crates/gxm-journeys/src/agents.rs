@@ -120,6 +120,7 @@ fn run_lines(w: &World) -> Result<Vec<String>, String> {
         dir: w.code().join("atlas-web"),
         prompt: "Resolve the merge conflicts".to_owned(),
         mode: RuntimeMode::ApprovalRequired,
+        ..Start::default()
     };
     let session = harness::start(env, h, &start, Box::new(|| {}))?;
     let mut lines = Vec::new();

@@ -157,6 +157,7 @@ impl AppServer {
     fn policy(&self) -> (Value, Value) {
         match self.mode {
             RuntimeMode::ApprovalRequired => (json!("untrusted"), json!({ "type": "readOnly" })),
+            RuntimeMode::AutoAcceptEdits | RuntimeMode::Auto => (json!("on-request"), json!({"type":"workspaceWrite"})),
             RuntimeMode::FullAccess => (json!("never"), json!({ "type": "dangerFullAccess" })),
         }
     }
@@ -331,7 +332,12 @@ mod tests {
     const INTERRUPTED: &str = r#"{"method":"turn/completed","params":{"threadId":"01a0","turn":{"id":"01a0d5ed-38b3","items":[],"status":"interrupted","error":null}}}"#;
 
     fn server(mode: RuntimeMode) -> AppServer {
-        AppServer::new(&Start { dir: "/w".into(), prompt: "Resolve the conflicts".to_owned(), mode })
+        AppServer::new(&Start {
+            dir: "/w".into(),
+            prompt: "Resolve the conflicts".to_owned(),
+            mode,
+            ..Start::default()
+        })
     }
 
     fn replies(said: &[Said]) -> Vec<Value> {

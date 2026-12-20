@@ -13,6 +13,7 @@
 mod claude;
 mod codex;
 mod event;
+mod interaction;
 mod probe;
 mod run;
 pub mod session;
@@ -21,7 +22,10 @@ use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
 
-pub use event::{Change, Ending, Event, FileEdit, Tool};
+pub use event::{Change, Ending, Event, FileEdit, Tool, Usage};
+pub use interaction::{
+    Answer, ApprovalKind, Ask, AskId, Catalog, Choice, Command, Model, Question, Request, RuntimeMode, Start,
+};
 pub use run::{Session, Wake};
 
 use crate::env::Env;
@@ -64,26 +68,6 @@ impl Harness {
 
 /// Every driver, in the order settings lists them.
 pub const DRIVERS: [&dyn Driver; 2] = [&claude::ClaudeCode, &codex::Codex];
-
-/// How much an agent may do without asking, as T3 Code's runtime modes have it.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub enum RuntimeMode {
-    /// Reads and plans freely; anything that needs approval (a command, an edit outside what the
-    /// harness allows by itself) is declined, since no one is there to approve it.
-    #[default]
-    ApprovalRequired,
-    /// Edits and runs commands in the session's folder without asking.
-    FullAccess,
-}
-
-/// A prompt to run in a folder.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct Start {
-    /// Where the agent works: a worktree.
-    pub dir: PathBuf,
-    pub prompt: String,
-    pub mode: RuntimeMode,
-}
 
 /// One harness, as found on this computer.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -130,6 +114,9 @@ pub trait Driver: Send + Sync {
     fn install_hint(&self) -> &'static str;
     /// Asks the harness at `program` for its version and whether it's signed in.
     fn probe(&self, env: &Env, program: &Path) -> HarnessStatus;
+    fn catalog(&self, _env: &Env, _program: &Path) -> Result<Catalog, String> {
+        Ok(Catalog { models: Vec::new(), modes: RuntimeMode::ALL.into() })
+    }
     /// The arguments that start a session for `start`, and the protocol that reads it.
     fn launch(&self, start: &Start) -> (Vec<String>, Box<dyn session::Protocol>);
 }
