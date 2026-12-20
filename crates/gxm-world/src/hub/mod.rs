@@ -129,6 +129,8 @@ pub struct CheckData {
     pub seconds: i64,
     /// Asked to run again and not finished yet: GitHub shows it queued.
     pub queued: bool,
+    /// Which of the pull request's workflow runs it's a job of, counting from 0.
+    pub workflow: u32,
 }
 
 /// A comment a review carried: a new thread on a line, or a reply to `thread`.

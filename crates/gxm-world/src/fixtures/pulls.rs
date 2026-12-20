@@ -34,6 +34,7 @@ pub fn atlas_pulls(w: &World, atlas: &Path) {
         title: title.to_owned(),
         seconds,
         queued: false,
+        workflow: 0,
     };
     let mut kenjis =
         comment(KENJI, "2026-11-11T12:00:00Z", "Does `pop_min` stay O(log n) once the heap holds 10k avatars?");
@@ -132,6 +133,7 @@ pub fn dotfiles_pull(w: &World, dotfiles: &Path) {
         title: String::new(),
         seconds,
         queued: false,
+        workflow: 0,
     };
     w.hub().add_pull(
         "personal",

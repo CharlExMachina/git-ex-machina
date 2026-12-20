@@ -25,6 +25,24 @@ pub struct Local {
     pub worktrees: Vec<Worktree>,
 }
 
+/// The branch a pull request merges into, as the provider names it and as git here has it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Base {
+    /// `main`, or the branch of the pull request it's stacked on.
+    pub name: String,
+    /// Its copy fetched from `origin`, `refs/remotes/origin/main`, or None until it's fetched.
+    pub here: Option<String>,
+}
+
+impl Base {
+    /// `pull`'s base, looked for in what's been fetched from `origin`.
+    pub fn of(env: &Env, repo: &Path, pull: &PullSummary) -> Base {
+        let copy = format!("refs/remotes/origin/{}", pull.base_ref);
+        let fetched = git::run(env, repo, &["rev-parse", "--verify", "--quiet", &format!("{copy}^{{commit}}")]).is_ok();
+        Base { name: pull.base_ref.clone(), here: fetched.then_some(copy) }
+    }
+}
+
 /// What the provider says, and what git works out from it.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Open {
@@ -35,7 +53,7 @@ pub struct Open {
     pub branches: Vec<String>,
     /// For each pull request that conflicts with its base: in what, and since which merge.
     pub conflicts: HashMap<u64, Conflict>,
-    /// Lines added and removed, when its commits are here.
+    /// Lines added and removed since it forked from its base, when git here has both.
     pub stats: HashMap<u64, (u32, u32)>,
 }
 
@@ -66,7 +84,7 @@ impl Local {
 
 impl Open {
     /// Asks `forge` for the viewer and the open pull requests, then git for their conflicts
-    /// and sizes.
+    /// and sizes, each against its own base.
     pub fn read(env: &Env, local: &Local, forge: &dyn Forge) -> Result<Open, ForgeError> {
         let viewer = forge.viewer()?;
         let pulls = forge.open_pulls()?;
@@ -79,15 +97,12 @@ impl Open {
         let mut conflicts = HashMap::new();
         let mut stats = HashMap::new();
         for p in &pulls {
-            let head = &p.summary.head_sha;
-            let here = git::run(env, repo, &["cat-file", "-e", &format!("{head}^{{commit}}")]).is_ok();
-            if p.mergeable == Mergeable::Conflicts
-                && let Some(c) = conflicts::find(env, repo, &local.base_ref, &local.base, head, &merged)
-            {
-                conflicts.insert(p.summary.number, c);
+            let (base, head) = (Base::of(env, repo, &p.summary), &p.summary.head_sha);
+            if p.mergeable == Mergeable::Conflicts {
+                conflicts.insert(p.summary.number, conflicts::find(env, repo, &base, head, &merged));
             }
-            if here
-                && let Ok(out) = git::run(env, repo, &["diff", "--shortstat", &format!("{}...{head}", local.base_ref)])
+            if let Some(here) = &base.here
+                && let Ok(out) = git::run(env, repo, &["diff", "--shortstat", &format!("{here}...{head}")])
             {
                 stats.insert(p.summary.number, shortstat(&out));
             }

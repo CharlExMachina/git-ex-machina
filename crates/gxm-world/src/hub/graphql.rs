@@ -47,8 +47,20 @@ pub(super) fn answer(s: &mut State, body: &str) -> Value {
             };
             let mut open: Vec<&PullData> = pulls.iter().filter(|p| !p.merged).collect();
             open.sort_by_key(|p| p.created);
-            let nodes: Vec<Value> = open.into_iter().map(|p| pull(s, &owner, &name, p)).collect();
-            json!({ "data": { "repository": { "pullRequests": { "nodes": nodes } } } })
+            // One page, as GitHub cuts them: `first` pull requests after the cursor, here a position.
+            let Some(first) = vars["first"].as_u64().and_then(|n| usize::try_from(n).ok()) else {
+                return error("You must provide a `first` or `last` value to paginate the `pullRequests` connection.");
+            };
+            let from = match vars["after"].as_str().map(str::parse::<usize>) {
+                None => 0,
+                Some(Ok(n)) => n,
+                Some(Err(_)) => return error("`after` does not appear to be a valid cursor."),
+            };
+            let nodes: Vec<Value> = open.iter().skip(from).take(first).map(|p| pull(s, &owner, &name, p)).collect();
+            let end = from + nodes.len();
+            let page =
+                json!({ "hasNextPage": end < open.len(), "endCursor": (!nodes.is_empty()).then(|| end.to_string()) });
+            json!({ "data": { "repository": { "pullRequests": { "nodes": nodes, "pageInfo": page } } } })
         }
         "AddReview" => add_review(s, vars),
         "ReplyToThread" => reply(s, vars),
@@ -179,7 +191,7 @@ fn pull(s: &State, owner: &str, name: &str, p: &PullData) -> Value {
             json!({ "__typename": "CheckRun", "name": c.name, "status": status, "conclusion": conclusion,
                     "title": c.title, "startedAt": started.to_string(), "completedAt": done,
                     "databaseId": super::actions::job_id(p.number, i),
-                    "checkSuite": { "workflowRun": { "databaseId": super::actions::run_id(p.number) } } })
+                    "checkSuite": { "workflowRun": { "databaseId": super::actions::run_id(p.number, c.workflow) } } })
         })
         .collect();
     v["id"] = json!(node_id(owner, name, p.number));

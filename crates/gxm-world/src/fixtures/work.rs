@@ -156,6 +156,7 @@ pub fn atlas_work(w: &World, atlas: &Path) {
         title: if passed { String::new() } else { "1 test failed".to_owned() },
         seconds,
         queued: false,
+        workflow: 0,
     };
     let green = || vec![check("build", true, 123), check("test", true, 221), check("lint", true, 38)];
     let say =

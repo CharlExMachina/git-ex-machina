@@ -4,6 +4,7 @@
 
 use std::path::Path;
 
+use super::read::Base;
 use crate::env::Env;
 use crate::forge::model::PullSummary;
 use crate::git;
@@ -36,25 +37,20 @@ impl Conflict {
     }
 }
 
-/// The conflicts merging `head` into `base` (a ref here: `origin/main`) would hit, named after
-/// `base_name`, or None when it merges cleanly. `merged` are pull requests already merged, any
-/// of which may be the cause.
-pub fn find(
-    env: &Env,
-    repo: &Path,
-    base: &str,
-    base_name: &str,
-    head: &str,
-    merged: &[PullSummary],
-) -> Option<Conflict> {
-    let files = match conflicting_files(env, repo, base, head) {
-        Some(files) if files.is_empty() => return None,
-        Some(files) => files,
-        // The head commit isn't here (not fetched): the provider's word stands, without detail.
-        None => return Some(Conflict { base: base_name.to_owned(), files: Vec::new(), since: None }),
-    };
-    let since = culprit(env, repo, base, head, &files, merged);
-    Some(Conflict { base: base_name.to_owned(), files, since })
+/// What merging `head` into `base` conflicts in, for a pull request the provider says conflicts.
+/// `merged` are pull requests already merged, any of which may be the cause. When git here can't
+/// tell, because a side isn't fetched or its copy of the base is behind and merges cleanly, the
+/// provider's word stands, without detail.
+pub fn find(env: &Env, repo: &Path, base: &Base, head: &str, merged: &[PullSummary]) -> Conflict {
+    let mut conflict = Conflict { base: base.name.clone(), files: Vec::new(), since: None };
+    if let Some(here) = &base.here
+        && let Some(files) = conflicting_files(env, repo, here, head)
+        && !files.is_empty()
+    {
+        conflict.since = culprit(env, repo, here, head, &files, merged);
+        conflict.files = files;
+    }
+    conflict
 }
 
 /// The files merging `head` into `base` conflicts in: empty when it merges cleanly, None when

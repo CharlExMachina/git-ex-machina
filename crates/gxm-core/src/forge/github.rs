@@ -123,16 +123,32 @@ impl Forge for GitHub {
 
     fn open_pulls(&self) -> Result<Vec<Pull>, ForgeError> {
         let query = format!(
-            "query OpenPulls($owner: String!, $name: String!) {{
+            "query OpenPulls($owner: String!, $name: String!, $first: Int!, $after: String) {{
   repository(owner: $owner, name: $name) {{
-    pullRequests(states: [OPEN], first: 30, orderBy: {{field: CREATED_AT, direction: ASC}}) {{ nodes {{ ...full }} }}
+    pullRequests(states: [OPEN], first: $first, after: $after, orderBy: {{field: CREATED_AT, direction: ASC}}) {{
+      nodes {{ ...full }}
+      pageInfo {{ hasNextPage endCursor }}
+    }}
   }}
 }}
 {FULL}
 {SUMMARY}"
         );
-        let data = self.run("OpenPulls", &query, &self.repo_vars())?;
-        nodes(&data["repository"]["pullRequests"]).iter().map(pull).collect()
+        let mut vars = self.repo_vars();
+        // Thirty in full keeps each page under GitHub's limit of 500,000 nodes a query.
+        vars["first"] = json!(30);
+        let mut out = Vec::new();
+        loop {
+            let data = self.run("OpenPulls", &query, &vars)?;
+            let page = &data["repository"]["pullRequests"];
+            for p in nodes(page) {
+                out.push(pull(&p)?);
+            }
+            if page["pageInfo"]["hasNextPage"].as_bool() != Some(true) {
+                return Ok(out);
+            }
+            vars["after"] = json!(text(&page["pageInfo"]["endCursor"])?);
+        }
     }
 
     fn rerun_check(&self, check: &Check) -> Result<(), ForgeError> {
@@ -145,8 +161,9 @@ impl Forge for GitHub {
     }
 
     fn rerun_failed(&self, pull: &Pull) -> Result<(), ForgeError> {
-        let mut runs: Vec<&str> = pull.failing().filter_map(|c| c.run.as_deref()).collect();
-        runs.dedup();
+        // Ask each run once. GitHub refuses a second ask, as the run's failed jobs are queued by then.
+        let mut asked = std::collections::HashSet::new();
+        let runs: Vec<&str> = pull.failing().filter_map(|c| c.run.as_deref()).filter(|r| asked.insert(*r)).collect();
         if runs.is_empty() {
             return Err(ForgeError::Api("none of its failed checks can be run again from here".to_owned()));
         }

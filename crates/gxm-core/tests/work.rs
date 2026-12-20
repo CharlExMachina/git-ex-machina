@@ -1,6 +1,7 @@
 //! The work list against a world: atlas-web's worktrees and the world's GitHub, read as Ana,
 //! then the provider writes the list offers (running failed checks again, merging) checked on
-//! GitHub's side, and a review request coming back after new commits.
+//! GitHub's side, and a review request coming back after new commits. Then stacked pull
+//! requests in a busy repository, each read against its own base.
 
 use std::sync::Arc;
 
@@ -9,13 +10,16 @@ use gxm_core::forge::{self, Forge};
 use gxm_core::remote::Remote;
 use gxm_core::work::rules::{self, Next};
 use gxm_core::work::{Item, Section, Work};
-use gxm_world::World;
-use gxm_world::hub::{self, Hub};
+use gxm_world::fixtures::{ANA, KENJI};
+use gxm_world::hub::{self, CheckData, Hub, Person, PullData};
+use gxm_world::{World, days, hours};
 
-fn github(w: &World) -> Arc<dyn Forge> {
+/// The world's GitHub, for studio's repository `name`.
+fn github(w: &World, name: &str) -> Arc<dyn Forge> {
     let mut env = w.env().clone();
     env.forge.github_token = Some(hub::TOKEN.to_owned());
-    let remote = Remote::parse("git@github.com:studio/atlas-web.git").unwrap_or_else(|| panic!("the remote parses"));
+    let remote =
+        Remote::parse(&format!("git@github.com:studio/{name}.git")).unwrap_or_else(|| panic!("the remote parses"));
     forge::connect(&env, &remote).unwrap_or_else(|e| panic!("{}", e.message()))
 }
 
@@ -37,7 +41,7 @@ fn rows(work: &Work) -> Vec<(Section, String)> {
 fn ana_reads_her_work_reruns_failed_checks_and_merges_what_is_ready() {
     let w = World::new();
     let m = gxm_world::fixtures::mockup(&w);
-    let gh = github(&w);
+    let gh = github(&w, "atlas-web");
     let read = || Work::read(w.env(), &m.atlas_web, Some(&*gh)).unwrap_or_else(|e| panic!("read the work: {e}"));
 
     // Three sections, each oldest first; #129 merged, so it's nowhere.
@@ -117,4 +121,110 @@ fn ana_reads_her_work_reruns_failed_checks_and_merges_what_is_ready() {
     let work = read();
     let back = work.entries.iter().find(|e| e.item == Item::Pull(122)).unwrap_or_else(|| panic!("#122 is back"));
     assert_eq!((back.section, back.since), (Section::Review, later));
+}
+
+#[test]
+fn ana_reads_stacked_pull_requests_against_their_own_bases_past_githubs_first_page() {
+    let w = World::new();
+    let r = w.repo("github.com", "studio", "calc");
+    let at = |h| w.ago(hours(h));
+    r.commit(ANA, at(200), "Start the calculator", &["src/lexer.rs", "README.md"]);
+    r.push("main");
+    let main = r.head();
+    // Kenji's #201, pushed from a detached checkout: Ana's copy has it only as origin/feat/tokens.
+    r.git(&["checkout", "--quiet", "--detach"]);
+    r.commit(KENJI, at(150), "Read number tokens", &["src/lexer.rs"]);
+    r.git(&["push", "--quiet", "origin", "HEAD:refs/heads/feat/tokens"]);
+    // Ana's #202, stacked on it.
+    r.git(&["checkout", "--quiet", "-b", "feat/parse", "origin/feat/tokens"]);
+    let parse = r.commit(ANA, at(100), "Parse sums", &["src/parser.rs", "src/lexer.rs"]);
+    r.push("feat/parse");
+    // Since then, pushed from Kenji's machine so Ana hasn't fetched them: his #203 lands on
+    // feat/tokens, at the end of src/lexer.rs where #202 adds too, and he cuts a release branch.
+    let remote = w.remote("github.com", "studio", "calc").display().to_string();
+    r.git(&["checkout", "--quiet", "--detach", "origin/feat/tokens"]);
+    let spans = r.commit(KENJI, at(60), "Track token spans", &["src/lexer.rs"]);
+    r.git(&["push", "--quiet", &remote, "HEAD:refs/heads/feat/tokens"]);
+    r.checkout(&main);
+    r.commit(KENJI, at(40), "Cut 2.0", &["README.md"]);
+    r.git(&["push", "--quiet", &remote, "HEAD:refs/heads/release/2.0"]);
+    // Ana's #204 goes into the release branch.
+    r.git(&["checkout", "--quiet", "-b", "fix/escape", &main]);
+    let escape = r.commit(ANA, at(30), "Escape pipes in the README", &["README.md"]);
+    r.push("fix/escape");
+
+    let failed = |name: &str, workflow| CheckData {
+        name: name.to_owned(),
+        passed: false,
+        title: "1 test failed".to_owned(),
+        seconds: 60,
+        queued: false,
+        workflow,
+    };
+    let pull = |number, title: &str, author: Person, head: &str, head_sha: &str, base: &str, created| PullData {
+        number,
+        title: title.to_owned(),
+        body: String::new(),
+        merged: false,
+        draft: false,
+        author,
+        head_ref: head.to_owned(),
+        head_sha: head_sha.to_owned(),
+        base_ref: base.to_owned(),
+        merge_commit: None,
+        created,
+        commits: 1,
+        requested: Vec::new(),
+        reviews: Vec::new(),
+        comments: Vec::new(),
+        threads: Vec::new(),
+        checks: Vec::new(),
+    };
+    let add = |p: PullData| Hub::of(&w).add_pull("studio", "calc", p);
+    // Thirty older pull requests that don't involve Ana fill GitHub's first page.
+    for n in 1..=30 {
+        add(pull(n, &format!("Chore {n}"), hub::LEA, &format!("chore/{n}"), &main, "main", w.ago(days(60 - n as i64))));
+    }
+    add(pull(201, "Read number tokens", hub::KENJI, "feat/tokens", &spans, "main", at(150)));
+    // Its failed checks are jobs of two workflow runs, the first run's on either side.
+    add(PullData {
+        checks: vec![failed("lint", 0), failed("e2e", 1), failed("test", 0)],
+        ..pull(202, "Parse sums", hub::ANA, "feat/parse", &parse, "feat/tokens", at(100))
+    });
+    add(PullData {
+        merged: true,
+        merge_commit: Some(spans.clone()),
+        ..pull(203, "Track token spans", hub::KENJI, "kenji/spans", &spans, "feat/tokens", at(60))
+    });
+    add(pull(204, "Escape pipes in the README", hub::ANA, "fix/escape", &escape, "release/2.0", at(30)));
+
+    let gh = github(&w, "calc");
+    let read = || Work::read(w.env(), r.path(), Some(&*gh)).unwrap_or_else(|e| panic!("read the work: {e}"));
+    let conflict = |work: &Work, n| work.conflict(n).map(|c| c.sentence()).unwrap_or_else(|| panic!("#{n} conflicts"));
+    let stats = |work: &Work, n| work.open.as_ref().and_then(|o| o.stats.get(&n).copied());
+    let work = read();
+    // Every open pull request, past the first page; Ana's own two in her section.
+    assert_eq!(work.open.as_ref().map(|o| o.pulls.len()), Some(33));
+    assert_eq!(rows(&work), [(Section::Yours, "#202".to_owned()), (Section::Yours, "#204".to_owned())]);
+    // #202 is sized against feat/tokens, its own base, so only its own lines count; #201 against
+    // main. GitHub says #202 conflicts, which Ana's copy of feat/tokens, from before #203, can't
+    // show: it says so without detail.
+    assert_eq!((stats(&work, 202), stats(&work, 201)), (Some((2, 0)), Some((2, 0))));
+    assert_eq!(conflict(&work, 202), "Conflicts with feat/tokens");
+    // #204's base isn't here at all: no sizes, and GitHub's word on its conflict.
+    assert_eq!((stats(&work, 204), conflict(&work, 204)), (None, "Conflicts with release/2.0".to_owned()));
+
+    // Once Ana fetches, both say where, and #202 since which merge into its base.
+    r.git(&["fetch", "--quiet", "origin"]);
+    let work = read();
+    assert_eq!(conflict(&work, 202), "Conflicts with feat/tokens in src/lexer.rs, since #203 landed");
+    assert_eq!(
+        (stats(&work, 204), conflict(&work, 204)),
+        (Some((1, 0)), "Conflicts with release/2.0 in README.md".to_owned())
+    );
+
+    // Re-running #202's failed checks asks each workflow run once, for its own failed jobs.
+    let p202 = gh.pull(202).unwrap_or_else(|e| panic!("read #202: {e}"));
+    gh.rerun_failed(&p202).unwrap_or_else(|e| panic!("rerun #202's failed checks: {e}"));
+    assert_eq!(Hub::of(&w).reruns("studio", "calc", 202), ["lint", "test", "e2e"]);
 }
