@@ -207,3 +207,41 @@ fn closing_the_window_cleans_up_working_and_still_starting_chats() {
         }
     }
 }
+
+#[test]
+fn interleaved_commands_each_keep_one_output_and_their_own_result() {
+    use super::{Feed, Speaker};
+    use gxm_core::harness::{Tail, Tool, ToolEnd, ToolStatus};
+
+    let mut feed = Feed::default();
+    let tool = |id: &str| Tool { id: id.into(), by: None, name: "command".into(), detail: "make".into() };
+    let output = |id: &str, text: &str| Event::ToolOutput { id: id.into(), text: text.into() };
+    feed.record(&Event::Tool(tool("a")));
+    feed.record(&Event::Tool(tool("b")));
+    for i in 0..100 {
+        feed.record(&output("b", &format!("line {i}")));
+    }
+    feed.record(&output("a", "building"));
+    assert!(feed.entries[1].output.cut());
+    assert_eq!(feed.entries[1].output.text().lines().count(), Tail::LINES);
+    assert_eq!(feed.entries[0].output.text(), "building");
+    feed.entries[0].expanded = true;
+    feed.record(&Event::ToolEnded(ToolEnd::new(tool("b"), ToolStatus::Completed, "")));
+    let failed = ToolStatus::Failed { exit: Some(17), error: None };
+    feed.record(&Event::ToolEnded(ToolEnd::new(tool("a"), failed, "error: missing file\n")));
+    assert_eq!(feed.entries.len(), 2);
+    assert!(feed.entries[0].expanded && feed.entries[0].speaker == Speaker::Problem);
+    assert!(feed.entries[0].text.contains("exit code 17"));
+    assert_eq!(feed.entries[0].output.text(), "error: missing file");
+    assert!(feed.entries[1].output.text().ends_with("line 99"));
+    assert!(feed.entries[1].text.contains("done"));
+    feed.record(&output("b", "late"));
+    assert!(!feed.entries[1].output.text().contains("late"));
+    feed.record(&Event::ToolEnded(ToolEnd::new(
+        tool("c"),
+        ToolStatus::Declined { why: Some("Outside the project".into()) },
+        "",
+    )));
+    assert_eq!(feed.entries.len(), 3);
+    assert!(feed.entries[2].text.contains("Outside the project"));
+}

@@ -89,10 +89,11 @@ impl ToolEnd {
         matches!(self.status, ToolStatus::Completed | ToolStatus::Stopped | ToolStatus::Declined { why: None })
     }
 
-    /// `✗ command: cargo test · exit code 101`, then the last lines it printed.
-    pub fn line(&self) -> String {
-        const SHOWN: usize = 3;
-        let tail: Vec<&str> = self.output.text().lines().collect();
+    pub fn headline(&self) -> String {
+        self.describe().0
+    }
+
+    fn describe(&self) -> (String, bool) {
         let (outcome, show_tail) = match &self.status {
             ToolStatus::Completed => ("done".to_owned(), false),
             ToolStatus::Stopped => ("stopped".to_owned(), false),
@@ -100,24 +101,31 @@ impl ToolEnd {
             ToolStatus::Declined { why: Some(why) } => (format!("declined: {}", first_line(why)), false),
             ToolStatus::Failed { exit: Some(code), .. } => (format!("exit code {code}"), true),
             ToolStatus::Failed { exit: None, error: Some(e) } => (format!("failed: {}", first_line(e)), true),
-            ToolStatus::Failed { exit: None, error: None } if tail.len() == 1 => {
-                (format!("failed: {}", tail[0]), false)
+            ToolStatus::Failed { exit: None, error: None } if self.output.text().lines().count() == 1 => {
+                (format!("failed: {}", self.output.text()), false)
             }
             ToolStatus::Failed { exit: None, error: None } => ("failed".to_owned(), true),
         };
         let mark = if matches!(self.status, ToolStatus::Completed) { "✓" } else { "✗" };
         let call = self.tool.call();
-        let indent = if self.tool.by.is_some() { "    " } else { "  " };
-        let mut line = match &self.tool.by {
+        let line = match &self.tool.by {
             Some(by) => format!("  {by} {mark} {call} · {outcome}"),
             None => format!("{mark} {call} · {outcome}"),
         };
+        (line, show_tail)
+    }
+
+    /// `✗ command: cargo test · exit code 101`, then the last lines it printed.
+    pub fn line(&self) -> String {
+        const SHOWN: usize = 3;
+        let (mut line, show_tail) = self.describe();
+        let indent = if self.tool.by.is_some() { "    " } else { "  " };
         let error = match &self.status {
             ToolStatus::Failed { error: Some(e), .. } => first_line(e),
             _ => "",
         };
         if show_tail {
-            let lines: Vec<&&str> = tail.iter().filter(|l| l.trim() != error).collect();
+            let lines: Vec<&str> = self.output.text().lines().filter(|l| l.trim() != error).collect();
             for l in &lines[lines.len().saturating_sub(SHOWN)..] {
                 line.push('\n');
                 line.push_str(indent);

@@ -48,7 +48,7 @@ while IFS= read -r line; do
       esac ;;
     *'"decision":"accept"'*)
       note item/started '"item":{"type":"commandExecution","id":"cmd-1","command":"git status --short --branch","cwd":"'"$PWD"'","status":"inProgress"}'
-      note item/completed '"item":{"type":"commandExecution","id":"cmd-1","command":"git status --short --branch","status":"completed","exitCode":0,"aggregatedOutput":"## main...origin/main [ahead 4]"}'
+      note item/completed '"item":{"type":"commandExecution","id":"cmd-1","command":"git status --short --branch","status":"completed","exitCode":0,"aggregatedOutput":"## main...origin/main [ahead 4]\n M src/graph/selection.rs\n M src/theme/brass.json\n M src/toolbar/context.rs\n"}'
       note item/agentMessage/delta '"itemId":"m'"$turn"'","delta":"Your branch is"}'
       finish 'Your branch is four commits ahead of `origin/main`. Review your three uncommitted files before you push.' ;;
     *'"decision":"decline"'*) finish 'I skipped the command.' ;;

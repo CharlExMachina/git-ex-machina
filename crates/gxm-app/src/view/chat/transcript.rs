@@ -111,7 +111,52 @@ pub(super) fn log<S: Host>(chat: &Chat, t: &Theme) -> El {
             }
             Speaker::Activity | Speaker::Problem => {
                 let ink = if entry.speaker == Speaker::Problem { t.removed } else { t.ink_muted };
-                item = item.child(text(entry.text.clone()).font(ty::MONO).color(ink).wrap_anywhere());
+                let summary = text(entry.text.clone()).font(ty::MONO).color(ink).wrap_anywhere();
+                if entry.output.is_empty() {
+                    item = item.child(summary);
+                } else {
+                    let toggle = button::<S>(
+                        t,
+                        &format!("agent-result-{n}"),
+                        if entry.expanded { "Hide output" } else { "Show output" },
+                        Variant::Ghost,
+                        true,
+                        move |c| {
+                            if let Some(entry) = c.flow.feed.entries.get_mut(n) {
+                                entry.expanded = !entry.expanded;
+                            }
+                        },
+                    );
+                    let mut top = row().w_full().center_y().gap(8.).child(summary.min_w(0.).grow(1.)).child(toggle);
+                    if entry.expanded {
+                        top = top.child(
+                            ui::icon_button(t, Variant::Ghost, &icons::COPY, None, "Copy output", false)
+                                .key(format!("agent-copy-output-{n}"))
+                                .on_press_tx(move |s: &mut S, tx| {
+                                    if let Some(entry) = s.chat().and_then(|c| c.flow.feed.entries.get(n)) {
+                                        tx.copy(display::clean(entry.output.text()));
+                                    }
+                                }),
+                        );
+                    }
+                    item = item.child(top);
+                    if entry.expanded {
+                        let mut output = col()
+                            .key(format!("agent-output-{n}"))
+                            .w_full()
+                            .gap(6.)
+                            .padding(12.)
+                            .radius(size::RADIUS_MD)
+                            .fill(t.chrome);
+                        if entry.output.cut() {
+                            output = output
+                                .child(text("Showing the end of the output").font(ty::MONO_SM).color(t.ink_muted));
+                        }
+                        item = item.child(output.child(
+                            text(display::clean(entry.output.text())).font(ty::MONO).color(t.ink).wrap_anywhere(),
+                        ));
+                    }
+                }
             }
         }
         if let Some(id) = entry.checkpoint.clone()

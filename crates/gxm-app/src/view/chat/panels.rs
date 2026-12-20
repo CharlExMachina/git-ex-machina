@@ -194,7 +194,7 @@ fn models<S: Host>(chat: &Chat, t: &Theme) -> Vec<El> {
             "agent-model-default",
             if draft { "Profile defaults" } else { "Agent default" },
             "",
-            chat.flow.model.is_none(),
+            if draft { chat.flow.model.is_none() } else { selected.is_none() },
             true,
             |c| c.model(None),
         ));
