@@ -48,12 +48,41 @@ impl RuntimeMode {
     }
 }
 
+/// A fork gives the new session its own history. Its cursor is a provider-issued
+/// assistant message (Claude Code) or completed turn (Codex), never a display index.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub enum History {
+    #[default]
+    New,
+    Resume(String),
+    Fork {
+        session: String,
+        through: Option<String>,
+    },
+}
+
+impl History {
+    pub fn source(&self) -> Option<&str> {
+        match self {
+            Self::New => None,
+            Self::Resume(id) | Self::Fork { session: id, .. } => Some(id),
+        }
+    }
+
+    pub fn checkpoint(&self) -> Option<&str> {
+        match self {
+            Self::Fork { through, .. } => through.as_deref(),
+            _ => None,
+        }
+    }
+}
+
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Start {
     pub dir: PathBuf,
     pub prompt: String,
     pub mode: RuntimeMode,
-    pub resume: Option<String>,
+    pub history: History,
     pub model: Option<String>,
     pub effort: Option<String>,
     pub images: Vec<PathBuf>,

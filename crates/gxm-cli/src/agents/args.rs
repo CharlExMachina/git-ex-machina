@@ -3,7 +3,7 @@
 
 use std::path::{Path, PathBuf};
 
-use gxm_core::harness::{Harness, RuntimeMode};
+use gxm_core::harness::{Harness, History, RuntimeMode};
 
 use super::USAGE;
 
@@ -15,7 +15,7 @@ pub struct Options {
     pub mode: RuntimeMode,
     pub model: Option<String>,
     pub effort: Option<String>,
-    pub resume: Option<String>,
+    pub history: History,
     pub images: Vec<PathBuf>,
     /// The words after the options, joined; empty when none were given.
     pub prompt: String,
@@ -26,6 +26,7 @@ pub struct Options {
 pub fn parse(args: &[String], home: &Path, cwd: &Path) -> Result<Option<Options>, String> {
     let (mut dir, mut agent, mut mode, mut full) = (None, None, None, None);
     let (mut model, mut effort, mut resume, mut images) = (None, None, None, Vec::new());
+    let (mut fork, mut through) = (None, None);
     let mut words: Vec<String> = Vec::new();
     let mut rest = args.iter();
     while let Some(arg) = rest.next() {
@@ -68,6 +69,8 @@ pub fn parse(args: &[String], home: &Path, cwd: &Path) -> Result<Option<Options>
             ("--model", _) => once(&mut model, name, word(name, value("a model")?)?)?,
             ("--effort", _) => once(&mut effort, name, word(name, value("an effort level")?)?)?,
             ("--resume", _) => once(&mut resume, name, word(name, value("a session")?)?)?,
+            ("--fork", _) => once(&mut fork, name, word(name, value("a session")?)?)?,
+            ("--through", _) => once(&mut through, name, word(name, value("a checkpoint")?)?)?,
             ("--image", _) => images.push(resolve(home, cwd, &value("an image file")?)),
             ("--full-access", None) => once(&mut full, name, ())?,
             ("--help" | "-h", None) => return Ok(None),
@@ -80,13 +83,20 @@ pub fn parse(args: &[String], home: &Path, cwd: &Path) -> Result<Option<Options>
         (None, Some(())) => RuntimeMode::FullAccess,
         (None, None) => RuntimeMode::default(),
     };
+    let history = match (resume, fork, through) {
+        (Some(_), Some(_), _) => return Err("Choose either --resume or --fork.".into()),
+        (_, None, Some(_)) => return Err("--through needs --fork.".into()),
+        (Some(id), None, None) => History::Resume(id),
+        (None, Some(session), through) => History::Fork { session, through },
+        _ => History::New,
+    };
     Ok(Some(Options {
         dir: dir.map_or_else(|| cwd.to_owned(), |d| resolve(home, cwd, &d)),
         agent,
         mode,
         model,
         effort,
-        resume,
+        history,
         images,
         prompt: words.join(" "),
     }))
@@ -167,7 +177,7 @@ mod tests {
         assert_eq!(o.agent, Some(Harness::Codex));
         assert_eq!(o.mode, RuntimeMode::AutoAcceptEdits);
         assert_eq!(
-            (o.model.as_deref(), o.effort.as_deref(), o.resume.as_deref()),
+            (o.model.as_deref(), o.effort.as_deref(), o.history.source()),
             (Some("gpt-5"), Some("high"), Some("01a0"))
         );
         assert_eq!(o.prompt, "--explain this");
@@ -200,5 +210,22 @@ mod tests {
         assert_eq!(refused(&["--model", "gpt 5", "go"]), "--model takes one word, not \"gpt 5\"");
         let help = parse(&["--agent".to_owned(), "codex".to_owned(), "-h".to_owned()], Path::new("/"), Path::new("/"));
         assert_eq!(help, Ok(None));
+    }
+}
+
+#[cfg(test)]
+mod fork {
+    use super::*;
+
+    #[test]
+    fn a_checkpoint_belongs_to_a_fork_and_never_overwrites_the_parent() {
+        let parse_args = |words: &[&str]| {
+            parse(&words.iter().map(|s| s.to_string()).collect::<Vec<_>>(), Path::new("/home"), Path::new("/here"))
+        };
+        let opts = parse_args(&["--fork", "s1", "--through", "m1", "next"]).unwrap().unwrap();
+        assert_eq!(opts.history, History::Fork { session: "s1".into(), through: Some("m1".into()) });
+        assert!(parse_args(&["--resume", "s1", "--fork", "s2", "go"]).is_err());
+        assert!(parse_args(&["--resume", "s1", "--through", "m1", "go"]).is_err());
+        assert!(parse_args(&["--through", "m1", "go"]).is_err());
     }
 }

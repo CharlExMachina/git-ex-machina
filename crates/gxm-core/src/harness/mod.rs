@@ -18,7 +18,7 @@ use serde::{Deserialize, Serialize};
 
 pub use event::{Change, Ending, Event, FileEdit, Tool, Usage};
 pub use interaction::{
-    Answer, ApprovalKind, Ask, AskId, Catalog, Choice, Command, Model, Question, Request, RuntimeMode, Start,
+    Answer, ApprovalKind, Ask, AskId, Catalog, Choice, Command, History, Model, Question, Request, RuntimeMode, Start,
 };
 pub use profile::{Profile, Settings, choice, configure, prefer, settings};
 pub use run::{Session, Wake};

@@ -170,3 +170,22 @@ fn both_drivers_can_skip_optional_mcp_fields_and_submit_enum_values_by_label() {
     let sent = response(&s.command(Command::Answer(a.id, answer)));
     assert_eq!(sent["response"]["response"]["content"], json!({"place":"b"}));
 }
+
+#[test]
+fn a_native_fork_uses_the_last_assistant_uuid_and_never_the_parent_id() {
+    let mut s = Stream::new("First");
+    s.line(r#"{"type":"assistant","uuid":"m1","message":{"content":[{"type":"text","text":"Done"}]}}"#);
+    s.line(r#"{"type":"result","uuid":"r1","subtype":"success"}"#);
+    assert_eq!(s.checkpoint(), Some("m1"));
+    let req = Start {
+        history: crate::harness::History::Fork { session: "old".into(), through: Some("m1".into()) },
+        ..Start::default()
+    };
+    let (args, mut fork) = ClaudeCode.launch(&req);
+    assert!(args.contains(&"--fork-session".to_owned()));
+    assert!(args.windows(2).any(|pair| pair == ["--resume-session-at", "m1"]));
+    assert!(matches!(
+        &fork.line(r#"{"type":"system","subtype":"init","session_id":"old"}"#)[..],
+        [Said::TurnEnded(Ending::Failed(_))]
+    ));
+}

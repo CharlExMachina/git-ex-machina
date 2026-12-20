@@ -29,6 +29,8 @@ Options (before the prompt):
   --model MODEL     The model, as the agent names it
   --effort LEVEL    How hard it thinks, as the agent names it
   --resume SESSION  Continue an earlier session
+  --fork SESSION    Open a new conversation with a copy of the earlier history
+  --through ID      Copy up to this checkpoint from /checkpoints (requires --fork)
   --image FILE      Attach an image to the first prompt (again for more)
   --                The prompt follows, even words starting with -
 ";

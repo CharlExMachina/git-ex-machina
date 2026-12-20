@@ -45,7 +45,7 @@ pub fn converse(env: &Env, o: Options, chat: bool, out: &mut impl Write) -> Resu
         dir: o.dir,
         prompt: o.prompt,
         mode: o.mode,
-        resume: o.resume,
+        history: o.history,
         model: o.model,
         effort: o.effort,
         images: o.images,

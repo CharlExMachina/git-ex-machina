@@ -16,6 +16,8 @@ pub(super) struct Stream {
     pub edits: HashMap<String, (String, FileEdit)>,
     pending: Controls,
     session: Option<String>,
+    pub forked_from: Option<String>,
+    checkpoint: Option<String>,
     current: Option<String>,
     preview: Option<String>,
     changing: Option<RuntimeMode>,
@@ -31,6 +33,8 @@ impl Stream {
             edits: HashMap::new(),
             pending: Controls::default(),
             session: None,
+            forked_from: None,
+            checkpoint: None,
             current: None,
             preview: None,
             changing: None,
@@ -54,6 +58,9 @@ impl Stream {
         let mut message = json!({
             "type":"user","message":{"role":"user","content":content},"parent_tool_use_id":null,
         });
+        if !steer {
+            self.checkpoint = None;
+        }
         self.delivery.stamp(&mut message, steer);
         vec![Said::Reply(message.to_string())]
     }
@@ -85,6 +92,9 @@ impl Stream {
             return vec![Said::TurnEnded(Ending::Failed("Claude Code returned no session id.".into()))];
         };
         let mut said = Vec::new();
+        if self.forked_from.as_deref() == Some(id) {
+            return vec![Said::TurnEnded(Ending::Failed("Claude Code did not open a new session.".into()))];
+        }
         if self.session.as_deref() != Some(id) {
             self.session = Some(id.to_owned());
             said.push(Said::Event(Event::Started { session: id.to_owned() }));
@@ -151,6 +161,10 @@ impl Stream {
 }
 
 impl Protocol for Stream {
+    fn checkpoint(&self) -> Option<&str> {
+        self.checkpoint.as_deref()
+    }
+
     fn open(&mut self) -> Vec<Said> {
         vec![Said::Reply(initialize())]
     }
@@ -188,7 +202,10 @@ impl Protocol for Stream {
                 vec![Said::Event(Event::Warning(format!("Claude usage limit reached.{when}")))]
             }
             (Some("stream_event"), _) if root => self.partial(&v["event"]),
-            (Some("assistant"), _) if root => self.assistant(&v["message"]["content"]),
+            (Some("assistant"), _) if root => {
+                self.checkpoint = v["uuid"].as_str().map(str::to_owned);
+                self.assistant(&v["message"]["content"])
+            }
             (Some("user"), _) => self.results(&v["message"]["content"]),
             (Some("result"), _) if root => self.finish(&v),
             _ => Vec::new(),

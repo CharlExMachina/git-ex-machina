@@ -56,6 +56,7 @@ const HELP: &str = "\
   /steer TEXT   Add TEXT to the running turn
   /interrupt    Stop the running turn (or Ctrl-C)
   /mode MODE    Change permissions between turns: supervised, auto-accept-edits, auto, full-access
+  /checkpoints  Show the completed turns you can fork
   /compact      Summarise the conversation so far, to free up context
   /cancel       Dismiss the request being asked
   /quit         End the session (or Ctrl-D, or Ctrl-C twice)";
@@ -78,6 +79,7 @@ pub struct Talk {
     /// The input marker is the last thing on screen.
     marked: bool,
     session: Option<String>,
+    checkpoints: Vec<String>,
     usage: Option<Usage>,
     screen: Screen,
     acts: Vec<Out>,
@@ -97,6 +99,7 @@ impl Talk {
             presses: 0,
             marked: false,
             session: None,
+            checkpoints: Vec::new(),
             usage: None,
             screen: Screen::default(),
             acts: Vec::new(),
@@ -174,6 +177,7 @@ impl Talk {
                 if self.session.as_ref() != Some(session) {
                     self.say(&e.line());
                     self.session = Some(session.clone());
+                    self.checkpoints.clear();
                 }
                 self.began();
             }
@@ -195,6 +199,7 @@ impl Talk {
                 self.ask(ask);
             }
             Event::Resolved(id) => self.resolved(id),
+            Event::Checkpoint(id) => self.checkpoints.push(id),
             Event::TurnEnded(ending) => self.turn_ended(&ending),
             Event::Ended(ending) => self.ended(&ending),
             Event::Warning(_) => self.say(&e.line()),
@@ -371,8 +376,15 @@ impl Talk {
             Typed::Interrupt if matches!(phase, Phase::Sent | Phase::Working) => self.interrupt(),
             Typed::Interrupt => self.say("  Nothing is running."),
             Typed::Steer(text) if text.is_empty() => self.say("  /steer takes a message, like /steer use the v2 API"),
-            Typed::Steer(_) if phase == Phase::Sent => {
-                self.say("  The agent hasn't started yet: steer once it's working.");
+            Typed::Checkpoints => {
+                if self.checkpoints.is_empty() {
+                    self.say("  No completed turns in this chat yet.");
+                } else if let Some(session) = self.session.clone() {
+                    for i in 0..self.checkpoints.len() {
+                        self.say(&format!("  {}. --fork {session} --through {}", i + 1, self.checkpoints[i]));
+                    }
+                    self.say("  A fork copies the conversation. Files stay as they are.");
+                }
             }
             Typed::Steer(text) => self.acts.push(Out::Send(Command::Steer(text))),
             Typed::Mode(_) | Typed::Compact if !idle => self.say("  Wait for this turn to end first."),
@@ -475,6 +487,7 @@ enum Typed {
     Steer(String),
     Mode(String),
     Compact,
+    Checkpoints,
     Cancel,
 }
 
@@ -488,6 +501,7 @@ impl Typed {
             "/interrupt" => Typed::Interrupt,
             "/steer" => Typed::Steer(rest.to_owned()),
             "/mode" => Typed::Mode(rest.to_owned()),
+            "/checkpoints" => Typed::Checkpoints,
             "/compact" => Typed::Compact,
             "/cancel" => Typed::Cancel,
             _ => return None,

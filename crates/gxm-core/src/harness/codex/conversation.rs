@@ -14,7 +14,7 @@ use super::children::Children;
 use super::{already_initialized, client, initialized, policy, refusal};
 use crate::harness::event::{Change, Ending, Event, FileEdit, Tool, Usage};
 use crate::harness::session::{Protocol, Said};
-use crate::harness::{Command, RuntimeMode, Start};
+use crate::harness::{Command, History, RuntimeMode, Start};
 
 /// Where the conversation is.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -47,7 +47,8 @@ enum Call {
 pub(super) struct Conversation {
     /// The session's folder, as the filesystem names it.
     cwd: PathBuf,
-    resume: Option<String>,
+    history: History,
+    checkpoint: Option<String>,
     model: Option<String>,
     effort: Option<String>,
     mode: RuntimeMode,
@@ -83,7 +84,8 @@ impl Conversation {
         input.extend(start.images.iter().map(|i| json!({ "type": "localImage", "path": i.to_string_lossy() })));
         Conversation {
             cwd,
-            resume: start.resume.clone(),
+            history: start.history.clone(),
+            checkpoint: None,
             model: start.model.clone(),
             effort: start.effort.clone(),
             mode: start.mode,
@@ -149,7 +151,7 @@ impl Conversation {
         if let Some(effort) = &self.effort {
             params["config"] = json!({ "model_reasoning_effort": effort });
         }
-        let method = match &self.resume {
+        let method = match self.history.source() {
             Some(thread) => {
                 // Codex can carry on a thread's goal as it loads, before a turn sets the mode, so
                 // it loads no freer than the mode (T3 Code's `codexLoadPermissions`).
@@ -160,7 +162,14 @@ impl Conversation {
                 params["approvalPolicy"] = p.approval;
                 params["approvalsReviewer"] = json!(p.reviewer);
                 params["sandbox"] = json!(sandbox);
-                "thread/resume"
+                if let History::Fork { through, .. } = &self.history {
+                    if let Some(id) = through {
+                        params["lastTurnId"] = json!(id);
+                    }
+                    "thread/fork"
+                } else {
+                    "thread/resume"
+                }
             }
             None => "thread/start",
         };
@@ -172,9 +181,14 @@ impl Conversation {
         let Some(thread) = r["thread"]["id"].as_str().filter(|t| !t.is_empty()) else {
             return self.fail("Codex opened no thread".to_owned());
         };
-        let elsewhere = self.resume.as_deref().filter(|asked| *asked != thread);
-        if let Some(why) = elsewhere.map(|asked| format!("Codex opened thread {thread}, not {asked}")) {
-            return self.fail(why);
+        match &self.history {
+            History::Resume(asked) if asked != thread => {
+                return self.fail(format!("Codex opened thread {thread}, not {asked}"));
+            }
+            History::Fork { session, .. } if session == thread => {
+                return self.fail("Codex returned the original thread instead of a fork.".into());
+            }
+            _ => {}
         }
         let cwd = r["cwd"].as_str().or(r["thread"]["cwd"].as_str());
         if cwd.map(Path::new) != Some(self.cwd.as_path()) {
@@ -267,6 +281,7 @@ impl Conversation {
         };
         let Phase::Live(id) = std::mem::replace(&mut self.phase, Phase::Idle) else { return Vec::new() };
         let mut out = self.asks.end(&id);
+        self.checkpoint = (ending == Ending::Completed).then(|| id.clone());
         self.ended.insert(id);
         self.turn = Turn::default();
         out.push(Said::TurnEnded(ending));
@@ -399,6 +414,10 @@ impl Conversation {
 }
 
 impl Protocol for Conversation {
+    fn checkpoint(&self) -> Option<&str> {
+        self.checkpoint.as_deref()
+    }
+
     fn open(&mut self) -> Vec<Said> {
         vec![self.call(Call::Initialize, "initialize", client())]
     }

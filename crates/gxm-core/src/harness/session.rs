@@ -46,6 +46,9 @@ pub enum Said {
 
 pub trait Protocol: Send {
     fn open(&mut self) -> Vec<Said>;
+    fn checkpoint(&self) -> Option<&str> {
+        None
+    }
     fn line(&mut self, line: &str) -> Vec<Said>;
     fn command(&mut self, _command: Command) -> Vec<Said> {
         vec![Said::Event(Event::Warning("The requested action is unavailable in this session.".to_owned()))]
@@ -198,6 +201,13 @@ impl Machine {
                     }
                     self.resolve_all(out);
                     let interrupted = matches!(self.state, State::Stopping { .. });
+                    if !interrupted
+                        && ending == Ending::Completed
+                        && self.state != State::Idle
+                        && let Some(cursor) = self.protocol.checkpoint()
+                    {
+                        out.push(Effect::Emit(Event::Checkpoint(cursor.to_owned())));
+                    }
                     if !self.ongoing || !self.started || matches!(self.state, State::Stopping { close: true, .. }) {
                         self.end(ending, out);
                     } else if self.state != State::Idle {

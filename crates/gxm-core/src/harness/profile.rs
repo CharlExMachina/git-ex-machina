@@ -125,12 +125,14 @@ impl Profile {
         if request.prompt.trim().is_empty() {
             return Err("Enter a prompt.".into());
         }
-        if let Some(id) = &request.resume
-            && (id.is_empty()
+        for id in [request.history.source(), request.history.checkpoint()].into_iter().flatten() {
+            if id.is_empty()
                 || id.starts_with('-')
-                || !id.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.')))
-        {
-            return Err("Use the session id the agent returned.".into());
+                || matches!(id, "." | "..")
+                || !id.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.'))
+            {
+                return Err("Use the session or checkpoint id the agent returned.".into());
+            }
         }
         let dir = request.dir.canonicalize().map_err(|e| format!("{}: {e}", request.dir.display()))?;
         if !dir.is_dir() {

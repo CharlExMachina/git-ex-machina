@@ -179,7 +179,8 @@ fn runtime_modes_are_codexs_own_policies() {
 #[test]
 fn a_resumed_thread_must_be_the_one_asked_for_in_this_folder() {
     let resumed = "01a0d5ef-62bd-7c20-861b-0528ff7d86bd";
-    let mut s = session(RuntimeMode::AutoAcceptEdits, |st| st.resume = Some(resumed.to_owned()));
+    let mut s =
+        session(RuntimeMode::AutoAcceptEdits, |st| st.history = crate::harness::History::Resume(resumed.to_owned()));
     s.p.open();
     let load = &sent(&s.feed(INITIALIZED))[1];
     assert_eq!(load["method"], "thread/resume");
@@ -197,7 +198,8 @@ fn a_resumed_thread_must_be_the_one_asked_for_in_this_folder() {
     assert_eq!(opened[0], Said::Event(Event::Started { session: resumed.to_owned() }));
     assert_eq!(sent(&opened)[0]["params"]["threadId"], resumed);
 
-    let mut other = session(RuntimeMode::FullAccess, |st| st.resume = Some(resumed.to_owned()));
+    let mut other =
+        session(RuntimeMode::FullAccess, |st| st.history = crate::harness::History::Resume(resumed.to_owned()));
     other.p.open();
     assert_eq!(sent(&other.feed(INITIALIZED))[1]["params"]["sandbox"], "danger-full-access");
     let failed = other.feed(OPENED);
@@ -541,4 +543,28 @@ fn the_catalog_lists_every_model_page_and_the_modes_codex_allows() {
         ("\"method\":\"model/list\"", &[r#"{"id":3,"error":{"code":-32603,"message":"not signed in"}}"#]),
     ]);
     assert_eq!(Codex.catalog(&env, &program), Err("Codex couldn't list its models: not signed in".to_owned()));
+}
+
+#[test]
+fn a_fork_uses_the_native_turn_as_its_boundary_and_must_get_a_new_id() {
+    let mut original = live(RuntimeMode::ApprovalRequired);
+    original.feed(COMPLETED);
+    assert_eq!(original.p.checkpoint(), Some(TURN));
+    let fork = || {
+        session(RuntimeMode::ApprovalRequired, |start| {
+            start.history = crate::harness::History::Fork { session: THREAD.into(), through: Some(TURN.into()) };
+        })
+    };
+    let mut s = fork();
+    s.p.open();
+    let request = &sent(&s.feed(INITIALIZED))[1];
+    assert_eq!(request["method"], "thread/fork");
+    assert_eq!(request["params"]["threadId"], THREAD);
+    assert_eq!(request["params"]["lastTurnId"], TURN);
+    assert!(matches!(&s.feed(OPENED)[..], [Said::TurnEnded(Ending::Failed(_))]));
+    let mut other = fork();
+    other.p.open();
+    other.feed(INITIALIZED);
+    let opened = other.feed(&OPENED.replace(THREAD, CHILD));
+    assert_eq!(sent(&opened)[0]["params"]["threadId"], CHILD);
 }

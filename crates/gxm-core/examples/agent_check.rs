@@ -29,7 +29,7 @@ fn main() -> Result<(), String> {
     if session.next_event(Duration::from_secs(10)) != Some(Event::Ended(Ending::Completed)) {
         return Err("session failed to close cleanly".into());
     }
-    start.resume = Some(id);
+    start.history = harness::History::Resume(id);
     start.prompt = again;
     let resumed = harness::start(&env, h, &start, Box::new(|| {}))?;
     check(&resumed, &marker)?;

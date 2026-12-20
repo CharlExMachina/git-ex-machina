@@ -129,12 +129,23 @@ impl Driver for ClaudeCode {
         if start.mode == RuntimeMode::FullAccess {
             args.push("--allow-dangerously-skip-permissions".to_owned());
         }
-        for (flag, value) in [("--resume", &start.resume), ("--model", &start.model), ("--effort", &start.effort)] {
+        for (flag, value) in [
+            ("--resume", start.history.source()),
+            ("--model", start.model.as_deref()),
+            ("--effort", start.effort.as_deref()),
+        ] {
             if let Some(value) = value {
-                args.extend([flag.to_owned(), value.clone()]);
+                args.extend([flag.to_owned(), value.to_owned()]);
             }
         }
         let mut stream = Stream::new(&start.prompt);
+        if let super::History::Fork { session, through } = &start.history {
+            args.push("--fork-session".to_owned());
+            if let Some(cursor) = through {
+                args.extend(["--resume-session-at".to_owned(), cursor.clone()]);
+            }
+            stream.forked_from = Some(session.clone());
+        }
         stream.images.clone_from(&start.images);
         (args, Box::new(stream))
     }
