@@ -142,6 +142,28 @@ pub fn app() -> rune::App<App> {
     })
 }
 
+/// Ask every window to stop its agents when the launching terminal closes or the OS
+/// requests shutdown. The CLI installs its own handlers before entering a session.
+pub fn run(app: rune::App<App>) -> std::io::Result<()> {
+    let handle = app.handle();
+    quit_on_signal(move || handle.quit())?;
+    app.run();
+    Ok(())
+}
+
+fn quit_on_signal(quit: impl FnOnce() + Send + 'static) -> std::io::Result<()> {
+    use async_signal::{Signal, Signals};
+    use futures_lite::{StreamExt as _, future};
+
+    let mut signals = Signals::new([Signal::Int, Signal::Term, Signal::Hup])?;
+    std::thread::Builder::new().name("desktop shutdown".into()).spawn(move || {
+        if future::block_on(signals.next()).is_some() {
+            quit();
+        }
+    })?;
+    Ok(())
+}
+
 /// The main window alone, as journeys drive it (beside a tag window of their own).
 pub fn main_app() -> rune::App<App> {
     rune::App::new(AppSpec {
@@ -167,4 +189,32 @@ pub fn main_app() -> rune::App<App> {
     .font_smoothing(FONT_SMOOTHING)
     .on_close(chat::shutdown)
     .on_quit(chat::shutdown)
+}
+
+#[test]
+fn terminal_signals_request_a_normal_quit() -> std::io::Result<()> {
+    use std::process::Command;
+    use std::time::Duration;
+
+    // Signal registration is process-wide. Each case runs in its own test process.
+    const CASE: &str = "GXM_TEST_QUIT_SIGNAL";
+    if let Ok(signal) = std::env::var(CASE) {
+        let (tx, rx) = std::sync::mpsc::channel();
+        quit_on_signal(move || {
+            let _ = tx.send(());
+        })?;
+        let status = Command::new("kill").args([&signal, &std::process::id().to_string()]).status()?;
+        assert!(status.success());
+        assert!(rx.recv_timeout(Duration::from_secs(5)).is_ok(), "{signal} didn't request a quit");
+        return Ok(());
+    }
+    for signal in ["-INT", "-TERM", "-HUP"] {
+        let child = Command::new(std::env::current_exe()?)
+            .args(["--exact", "terminal_signals_request_a_normal_quit"])
+            .env(CASE, signal)
+            .output()?;
+        assert!(child.status.success(), "{signal}: {child:?}");
+        assert!(String::from_utf8_lossy(&child.stdout).contains("1 passed"));
+    }
+    Ok(())
 }
