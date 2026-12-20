@@ -125,13 +125,19 @@ impl World {
         let path = bin.join(name);
         // Written aside and moved in, so a run of the old one never reads half the new one.
         let fresh = bin.join(format!(".{name}.new"));
-        std::fs::write(&fresh, script).unwrap_or_else(|e| fail(&format!("write {name}"), e));
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::PermissionsExt as _;
-            std::fs::set_permissions(&fresh, std::fs::Permissions::from_mode(0o755))
-                .unwrap_or_else(|e| fail(&format!("make {name} executable"), e));
+        // Running tests fork concurrently. If a fork inherits a write handle on this file,
+        // Linux can refuse the next exec with ETXTBSY even after we close our own handle.
+        let mut writer = std::process::Command::new("/bin/sh")
+            .args(["-c", r#"cat > "$0" && chmod 755 "$0""#])
+            .arg(&fresh)
+            .stdin(std::process::Stdio::piped())
+            .spawn()
+            .unwrap_or_else(|e| fail("start tool installer", e));
+        if let Some(mut input) = writer.stdin.take() {
+            std::io::Write::write_all(&mut input, script.as_bytes()).unwrap_or_else(|e| fail("write tool", e));
         }
+        let status = writer.wait().unwrap_or_else(|e| fail("install tool", e));
+        assert!(status.success(), "install {name}: {status}");
         std::fs::rename(&fresh, &path).unwrap_or_else(|e| fail(&format!("install {name}"), e));
         path
     }
