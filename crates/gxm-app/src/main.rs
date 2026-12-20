@@ -1,3 +1,4 @@
+use std::io::Write as _;
 use std::process::ExitCode;
 
 fn main() -> ExitCode {
@@ -11,7 +12,7 @@ fn main() -> ExitCode {
     match gxm_app::run(gxm_app::app()) {
         Ok(()) => ExitCode::SUCCESS,
         Err(error) => {
-            eprintln!("git-ex-machina: couldn't listen for shutdown signals: {error}");
+            writeln!(std::io::stderr(), "git-ex-machina: cannot listen for shutdown signals: {error}").ok();
             ExitCode::FAILURE
         }
     }

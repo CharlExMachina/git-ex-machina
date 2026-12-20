@@ -198,14 +198,14 @@ fn terminal_signals_request_a_normal_quit() -> std::io::Result<()> {
 
     // Signal registration is process-wide. Each case runs in its own test process.
     const CASE: &str = "GXM_TEST_QUIT_SIGNAL";
-    if let Ok(signal) = std::env::var(CASE) {
+    if let Some(signal) = std::env::var_os(CASE) {
         let (tx, rx) = std::sync::mpsc::channel();
         quit_on_signal(move || {
-            let _ = tx.send(());
+            tx.send(()).ok();
         })?;
-        let status = Command::new("kill").args([&signal, &std::process::id().to_string()]).status()?;
+        let status = Command::new("kill").arg(&signal).arg(std::process::id().to_string()).status()?;
         assert!(status.success());
-        assert!(rx.recv_timeout(Duration::from_secs(5)).is_ok(), "{signal} didn't request a quit");
+        assert!(rx.recv_timeout(Duration::from_secs(5)).is_ok(), "{signal:?} didn't request a quit");
         return Ok(());
     }
     for signal in ["-INT", "-TERM", "-HUP"] {
