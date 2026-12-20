@@ -21,6 +21,7 @@ while IFS= read -r line; do
     *'"method":"initialize"'*) reply '{"userAgent":"codex_cli_rs/0.178.0 (Linux)"}' ;;
     *'"method":"account/read"'*) reply '{"account":{"type":"chatgpt","email":"ana@example.com"},"requiresOpenaiAuth":true}' ;;
     *'"method":"configRequirements/read"'*) reply '{"requirements":null}' ;;
+    *'"method":"config/read"'*) reply '{"config":{}}' ;;
     *'"method":"model/list"'*) reply '{"data":[{"model":"gpt-6","isDefault":true,"displayName":"GPT-6","supportedReasoningEfforts":[{"reasoningEffort":"medium"},{"reasoningEffort":"high"}]},{"model":"gpt-5.5","displayName":"GPT-5.5","supportedReasoningEfforts":[{"reasoningEffort":"high"}]}],"nextCursor":null}' ;;
     *'"method":"thread/list"'*) reply '{"data":[{"id":"earlier","preview":"Review the avatar cache","cwd":"'"$dir"'","updatedAt":100}]}' ;;
     *'"method":"thread/turns/list"'*) reply '{"data":[{"id":"at-cache","status":"completed","items":[{"type":"userMessage","content":[{"type":"text","text":"Review the avatar cache"}]},{"type":"agentMessage","text":"The cache evicts the least recently used avatar."}]}]}' ;;

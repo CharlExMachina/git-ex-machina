@@ -60,6 +60,10 @@ pub trait Protocol: Send {
     fn command(&mut self, _command: Command) -> Vec<Said> {
         vec![Said::Event(Event::Warning("The requested action is unavailable in this session.".to_owned()))]
     }
+    /// True only if the driver discarded the prompt before passing it to its provider.
+    fn cancel_unsent(&mut self) -> bool {
+        false
+    }
     fn interrupt(&mut self) -> Vec<Said> {
         Vec::new()
     }
@@ -127,6 +131,8 @@ impl Machine {
                 self.state = State::Stopping { close, sent };
                 if sent {
                     self.interrupt(out);
+                } else if self.protocol.cancel_unsent() {
+                    self.settle(vec![Said::TurnEnded(Ending::Stopped)], out);
                 }
             }
         }

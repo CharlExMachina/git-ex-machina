@@ -6,6 +6,7 @@
 
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
+use std::time::Duration;
 
 use serde_json::{Value, json};
 
@@ -27,6 +28,8 @@ enum Phase {
     Opening,
     /// The thread, with no turn running: it takes a prompt or a compaction.
     Idle,
+    /// Waiting for the worktree settings before sending the next prompt.
+    Reading(u64),
     /// A turn was asked for and Codex hasn't named it yet.
     Starting,
     /// The turn Codex named: what it says is the turn's, and it can be steered or interrupted.
@@ -40,6 +43,7 @@ enum Call {
     Initialize,
     Inspect(Inspection, inspect::Pages),
     Open,
+    Config(Vec<Value>),
     Turn,
     Compact,
     Steer,
@@ -114,7 +118,9 @@ impl Conversation {
         match self.phase {
             Phase::Idle => Ok(()),
             Phase::Handshake | Phase::Opening => Err("Codex is still starting."),
-            Phase::Starting | Phase::Live(_) => Err("Codex is working on a turn: steer it, or wait for it to end."),
+            Phase::Reading(_) | Phase::Starting | Phase::Live(_) => {
+                Err("Codex is working on a turn: steer it, or wait for it to end.")
+            }
             Phase::Closed => Err("Codex's session didn't start."),
         }
     }
@@ -133,6 +139,16 @@ impl Conversation {
             (Call::Initialize, Some(_)) if already_initialized(v) => self.handshaken(),
             (Call::Initialize | Call::Open, Some(why)) => self.fail(why),
             (Call::Open, None) => self.opened(&v["result"]),
+            (Call::Config(input), _) => {
+                let summary = match &v["result"]["config"]["model_reasoning_summary"] {
+                    Value::Null if v["result"]["config"].is_object() => Some("auto"),
+                    Value::String(s) if matches!(s.as_str(), "auto" | "none" | "detailed" | "concise") => {
+                        Some(s.as_str())
+                    }
+                    _ => None,
+                };
+                vec![self.start(input, summary)]
+            }
             (Call::Turn, None) => match v["result"]["turn"]["id"].as_str() {
                 Some(turn) => self.named(turn, true),
                 None => self.not_started("Codex started no turn".to_owned()),
@@ -218,7 +234,7 @@ impl Conversation {
         if std::mem::take(&mut self.stop) {
             out.push(Said::TurnEnded(Ending::Stopped));
         } else if let Some(input) = self.opening.take() {
-            out.push(self.start(input));
+            out.extend(self.prepare(input));
         }
         out
     }
@@ -234,7 +250,14 @@ impl Conversation {
         if self.planning { RuntimeMode::ApprovalRequired } else { self.mode }
     }
 
-    fn start(&mut self, input: Vec<Value>) -> Said {
+    fn prepare(&mut self, input: Vec<Value>) -> Vec<Said> {
+        let id = self.next;
+        self.phase = Phase::Reading(id);
+        let params = json!({"cwd": self.folder(), "includeLayers": false});
+        vec![self.call(Call::Config(input), "config/read", params), Said::Alarm(Duration::from_secs(2), id.to_string())]
+    }
+
+    fn start(&mut self, input: Vec<Value>, summary: Option<&str>) -> Said {
         self.phase = Phase::Starting;
         let p = policy(self.permissions());
         let mut params = json!({
@@ -245,7 +268,9 @@ impl Conversation {
             "sandboxPolicy": p.sandbox,
         });
         params["input"] = Value::Array(input);
-        params["summary"] = json!("auto");
+        if let Some(summary) = summary {
+            params["summary"] = json!(summary);
+        }
         super::plan::configure(
             &mut params,
             self.planning,
@@ -439,7 +464,7 @@ impl Protocol for Conversation {
     fn command(&mut self, command: Command) -> Vec<Said> {
         match command {
             Command::Prompt(prompt) => match self.ready() {
-                Ok(()) => vec![self.start(message(&prompt.text, &prompt.images))],
+                Ok(()) => self.prepare(message(&prompt.text, &prompt.images)),
                 Err(why) => vec![warn(why)],
             },
             Command::Compact => match self.ready() {
@@ -492,7 +517,7 @@ impl Protocol for Conversation {
                 }
                 self.mode = mode;
                 let mut out = vec![event(Event::ModeChanged(mode))];
-                if matches!(self.phase, Phase::Starting | Phase::Live(_)) {
+                if matches!(self.phase, Phase::Reading(_) | Phase::Starting | Phase::Live(_)) {
                     // A turn keeps the permissions it started with.
                     out.push(event(Event::Progress("Codex takes the new permissions from its next turn.".to_owned())));
                 }
@@ -501,14 +526,35 @@ impl Protocol for Conversation {
         }
     }
 
+    fn cancel_unsent(&mut self) -> bool {
+        let Phase::Reading(id) = self.phase else { return false };
+        self.calls.remove(&id);
+        self.phase = Phase::Idle;
+        true
+    }
+
+    fn alarm(&mut self, key: &str) -> Vec<Said> {
+        let Phase::Reading(id) = self.phase else { return Vec::new() };
+        if key.parse() == Ok(id)
+            && let Some(Call::Config(input)) = self.calls.remove(&id)
+        {
+            // A missing config reply leaves the choice with Codex.
+            return vec![self.start(input, None)];
+        }
+        Vec::new()
+    }
+
     fn interrupt(&mut self) -> Vec<Said> {
+        if self.cancel_unsent() {
+            return vec![Said::TurnEnded(Ending::Stopped)];
+        }
         match &self.phase {
             Phase::Live(turn) => {
                 let turn = turn.clone();
                 vec![self.interrupt_turn(&turn)]
             }
             // Interrupted as soon as Codex names it, or never started.
-            Phase::Handshake | Phase::Opening | Phase::Starting => {
+            Phase::Handshake | Phase::Opening | Phase::Reading(_) | Phase::Starting => {
                 self.stop = true;
                 Vec::new()
             }

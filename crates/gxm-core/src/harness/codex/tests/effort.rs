@@ -29,7 +29,7 @@ fn each_turn_keeps_the_effort_codex_reported_unless_the_person_picked_one() {
             level(&sent(&s.feed(&configured()))[0], &expected);
             s.feed_all(&[TURN_ANSWER, COMPLETED]);
             s.p.command(Command::SetPlanning(true));
-            let next = &sent(&s.p.command(Command::Prompt("make a plan".into())))[0];
+            let next = &sent(&s.prompt("make a plan"))[0];
             assert_eq!(next["params"]["collaborationMode"]["mode"], "plan");
             level(next, &expected);
         }
@@ -57,7 +57,7 @@ fn switching_to_a_model_without_the_profiles_effort_uses_that_models_default() {
         s.feed(&COMPLETED.replace(TURN, name));
         let change = s.p.command(Command::SetModel(name.into()));
         assert_eq!(events(&change), [Event::ModelChanged(name.into())]);
-        let next = &sent(&s.p.command(Command::Prompt("another".into())))[0];
+        let next = &sent(&s.prompt("another"))[0];
         level(next, &expected);
     }
 }

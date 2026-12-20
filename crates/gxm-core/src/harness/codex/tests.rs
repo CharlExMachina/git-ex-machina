@@ -26,7 +26,7 @@ const CHILD_TURN: &str = "01a0da41-bcb8-7a32-ad7a-f16d41eac795";
 
 const INITIALIZED: &str = r#"{"id":1,"result":{"userAgent":"codex_cli_rs/0.178.0 (Debian 13.0.0; x86_64)","codexHome":"/home/replay-user/.codex","platformFamily":"unix","platformOs":"linux"}}"#;
 const OPENED: &str = r#"{"id":2,"result":{"thread":{"id":"01a0d5ed-65ea-7d42-b8e9-d06f045cfa86","sessionId":"01a0d5ed-65ea-7d42-b8e9-d06f045cfa86","parentThreadId":null,"preview":"","ephemeral":false,"modelProvider":"openai","model":"gpt-6-luna","status":{"type":"idle"},"cwd":"<cwd>","cliVersion":"0.178.0","turns":[]},"model":"gpt-6-luna","modelProvider":"openai","cwd":"<cwd>","approvalPolicy":"untrusted","approvalsReviewer":"user","sandbox":{"type":"readOnly"}}}"#;
-const TURN_ANSWER: &str = r#"{"id":3,"result":{"turn":{"id":"01a0d5ed-670e-7032-9a87-707c736491a6","items":[],"itemsView":"notLoaded","status":"inProgress","error":null}}}"#;
+const TURN_ANSWER: &str = r#"{"id":4,"result":{"turn":{"id":"01a0d5ed-670e-7032-9a87-707c736491a6","items":[],"itemsView":"notLoaded","status":"inProgress","error":null}}}"#;
 const TURN_STARTED: &str = r#"{"method":"turn/started","params":{"threadId":"01a0d5ed-65ea-7d42-b8e9-d06f045cfa86","turn":{"id":"01a0d5ed-670e-7032-9a87-707c736491a6","items":[],"status":"inProgress","error":null}}}"#;
 const COMPLETED: &str = r#"{"method":"turn/completed","params":{"threadId":"01a0d5ed-65ea-7d42-b8e9-d06f045cfa86","turn":{"id":"01a0d5ed-670e-7032-9a87-707c736491a6","items":[],"status":"completed","error":null,"durationMs":9924}}}"#;
 const INTERRUPTED: &str = r#"{"method":"turn/completed","params":{"threadId":"01a0d5ed-65ea-7d42-b8e9-d06f045cfa86","turn":{"id":"01a0d5ed-670e-7032-9a87-707c736491a6","items":[],"status":"interrupted","error":null,"durationMs":1544}}}"#;
@@ -49,7 +49,22 @@ pub(super) struct Session {
 impl Session {
     /// What a frame means; `<cwd>` stands for the session's folder.
     pub(super) fn feed(&mut self, frame: &str) -> Vec<Said> {
-        self.p.line(&frame.replace("<cwd>", &self.cwd))
+        let replies = self.p.line(&frame.replace("<cwd>", &self.cwd));
+        self.with_defaults(replies)
+    }
+
+    fn prompt(&mut self, text: &str) -> Vec<Said> {
+        let replies = self.p.command(Command::Prompt(text.into()));
+        self.with_defaults(replies)
+    }
+
+    /// Supply the ordinary empty config. The summary tests exercise the round trip itself.
+    fn with_defaults(&mut self, mut replies: Vec<Said>) -> Vec<Said> {
+        if let Some(read) = sent(&replies).iter().find(|r| r["method"] == "config/read") {
+            replies.retain(|s| !matches!(s, Said::Reply(_) | Said::Alarm(_, _)));
+            replies.extend(self.p.line(&json!({"id":read["id"],"result":{"config":{}}}).to_string()));
+        }
+        replies
     }
 
     pub(super) fn feed_all(&mut self, frames: &[&str]) -> Vec<Said> {
@@ -132,7 +147,7 @@ fn the_opening_prompt_runs_in_a_thread_scoped_to_the_canonical_folder() {
     assert_eq!(said[0], Said::Event(Event::Started { session: THREAD.to_owned() }));
     assert!(!said.contains(&Said::TurnStarted), "a turn Codex hasn't named can't be interrupted yet: {said:?}");
     let turn = &sent(&said)[0];
-    assert_eq!((turn["id"].as_u64(), turn["method"].as_str()), (Some(3), Some("turn/start")));
+    assert_eq!((turn["id"].as_u64(), turn["method"].as_str()), (Some(4), Some("turn/start")));
     let input = json!([
         { "type": "text", "text": "Resolve the conflicts" },
         { "type": "localImage", "path": "/tmp/screenshot.png" },
@@ -149,7 +164,7 @@ fn the_opening_prompt_runs_in_a_thread_scoped_to_the_canonical_folder() {
     let stop = sent(&s.p.interrupt());
     assert_eq!(stop[0]["method"], "turn/interrupt");
     assert_eq!(stop[0]["params"], json!({ "threadId": THREAD, "turnId": TURN }));
-    assert_eq!(s.feed(r#"{"id":4,"result":{}}"#), []);
+    assert_eq!(s.feed(r#"{"id":5,"result":{}}"#), []);
     assert_eq!(s.feed(INTERRUPTED), [Said::TurnEnded(Ending::Stopped)]);
 }
 
@@ -218,7 +233,7 @@ fn a_thread_codex_opens_elsewhere_or_not_at_all_fails_the_opening_turn_once() {
         [Said::TurnEnded(Ending::Failed(format!("Codex opened the thread in /somewhere/else, not {}", s.cwd)))]
     );
     assert!(s.feed(TURN_ANSWER).is_empty(), "nothing more happens");
-    assert_eq!(s.p.command(Command::Prompt("again".into())), [warning("Codex's session didn't start.")]);
+    assert_eq!(s.prompt("again"), [warning("Codex's session didn't start.")]);
 
     let mut nameless = session(RuntimeMode::ApprovalRequired, |_| {});
     nameless.p.open();
@@ -340,7 +355,7 @@ fn a_subagents_traffic_and_a_finished_turns_late_words_are_not_this_turns() {
 fn an_idle_conversation_takes_prompts_and_compactions_and_a_live_one_is_steered() {
     let mut s = live(RuntimeMode::ApprovalRequired);
     let busy = warning("Codex is working on a turn: steer it, or wait for it to end.");
-    assert_eq!(s.p.command(Command::Prompt("and another".into())), std::slice::from_ref(&busy));
+    assert_eq!(s.prompt("and another"), std::slice::from_ref(&busy));
     assert_eq!(s.p.command(Command::Compact), std::slice::from_ref(&busy));
     let steer = sent(&s.p.command(Command::Steer("Actually, use rebase".to_owned())));
     assert_eq!(steer[0]["method"], "turn/steer");
@@ -356,11 +371,11 @@ fn an_idle_conversation_takes_prompts_and_compactions_and_a_live_one_is_steered(
     assert_eq!(s.p.command(Command::Steer("late".to_owned())), [warning("No turn is running to steer.")]);
 
     // The next prompt is a turn of its own, in the mode now chosen.
-    let next = sent(&s.p.command(Command::Prompt("Now run the tests".into())));
+    let next = sent(&s.prompt("Now run the tests"));
     assert_eq!(next[0]["method"], "turn/start");
     assert_eq!(next[0]["params"]["sandboxPolicy"]["type"], "dangerFullAccess");
     assert_eq!(next[0]["params"]["input"], json!([{ "type": "text", "text": "Now run the tests" }]));
-    assert_eq!(s.p.command(Command::Prompt("twice".into())), [busy]);
+    assert_eq!(s.prompt("twice"), [busy]);
     let second = "01a0d5ed-7777-7032-9a87-707c736491a6";
     let answer = format!(
         r#"{{"id":{},"result":{{"turn":{{"id":"{second}","items":[],"status":"inProgress"}}}}}}"#,
@@ -392,11 +407,11 @@ fn an_idle_conversation_takes_prompts_and_compactions_and_a_live_one_is_steered(
     assert_eq!(s.feed(&elsewhere(INTERRUPTED, THREAD, own)), [Said::TurnEnded(Ending::Stopped)]);
 
     // A turn Codex won't start ends failed, and the conversation carries on.
-    let retry = sent(&s.p.command(Command::Prompt("once more".into())));
+    let retry = sent(&s.prompt("once more"));
     let refused =
         format!(r#"{{"id":{},"error":{{"code":-32600,"message":"model gpt-0 is not supported"}}}}"#, retry[0]["id"]);
     assert_eq!(s.feed(&refused), [Said::TurnEnded(Ending::Failed("model gpt-0 is not supported".to_owned()))]);
-    assert_eq!(sent(&s.p.command(Command::Prompt("and again".into())))[0]["method"], "turn/start");
+    assert_eq!(sent(&s.prompt("and again"))[0]["method"], "turn/start");
 }
 
 #[test]
@@ -581,4 +596,5 @@ fn an_account_restricting_approvals_is_not_offered_every_mode() {
 mod inspection;
 
 mod effort;
+mod summary;
 mod tools;
