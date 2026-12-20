@@ -165,4 +165,6 @@ pub fn main_app() -> rune::App<App> {
     })
     .chrome(CHROME)
     .font_smoothing(FONT_SMOOTHING)
+    .on_close(chat::shutdown)
+    .on_quit(chat::shutdown)
 }

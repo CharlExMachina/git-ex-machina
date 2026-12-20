@@ -124,7 +124,7 @@ fn refreshing_a_chat_cannot_move_its_history_to_another_account() {
     let dir = w.env().home.join("code/atlas-web");
     std::fs::create_dir(&dir).unwrap_or_else(|e| panic!("make chat folder: {e}"));
     agents::codex_chat(&w);
-    let mut chat = super::Chat::new(w.env().clone(), dir, None);
+    let mut chat = super::Chat::new(w.env(), dir, None);
     drive(&mut chat, super::Chat::ready);
     chat.flow.prompt.text = "Hello".into();
     chat.input(Input::Send);
@@ -148,4 +148,62 @@ fn refreshing_a_chat_cannot_move_its_history_to_another_account() {
     drive(&mut chat, super::Chat::ready);
     assert!(chat.flow.history.source().is_none());
     assert!(chat.flow.feed.entries.is_empty());
+}
+
+#[test]
+fn closing_the_window_cleans_up_working_and_still_starting_chats() {
+    use crate::state::App;
+    use gxm_world::fixtures::agents;
+    use std::time::{Duration, Instant};
+
+    let world = gxm_world::World::new();
+    let first = world.code().join("atlas-web");
+    let second = world.code().join("other");
+    for path in [&first, &second] {
+        std::fs::create_dir(path).unwrap_or_else(|e| panic!("make test folder: {e}"));
+    }
+    agents::codex_chat(&world);
+    let script = std::fs::read_to_string(world.env().home.join(".local/bin/codex"))
+        .unwrap_or_else(|e| panic!("read installed fixture: {e}"));
+    let mut app = App::new(world.env().clone());
+    let original = "        *) finish 'Ready.' ;;";
+    let tool = r#"        *'long build'*) (exec /bin/sleep 15) & echo $! > "$HOME/build.pid" ;;"#;
+    world.install_tool("codex", &script.replace(original, tool));
+    app.chat_in(first.clone());
+    let chat = app.chats.active_mut().unwrap_or_else(|| panic!("first chat"));
+    drive(chat, super::Chat::ready);
+    chat.flow.prompt.text = "long build".into();
+    chat.input(Input::Send);
+    let pid_path = |file: &str| world.env().home.join(file);
+    drive(chat, |c| c.flow.phase == Phase::Working && pid_path("build.pid").exists());
+    app.back_from_chat();
+    assert!(app.chats.owns(&first));
+
+    // A check in a second worktree is still reading the profile at quit.
+    let probe = "#!/bin/sh\necho $$ > \"$HOME/check.pid\"\nexec /bin/sleep 15\n";
+    world.install_tool("codex", probe);
+    app.chat_in(second);
+    drive(app.chats.active_mut().unwrap_or_else(|| panic!("second chat")), |_| pid_path("check.pid").exists());
+    let ids = ["build.pid", "check.pid"]
+        .map(|f| std::fs::read_to_string(pid_path(f)).unwrap_or_else(|e| panic!("read pid: {e}")).trim().to_string());
+    let alive = |id: &str| {
+        let out = std::process::Command::new("ps")
+            .args(["-p", id, "-o", "stat="])
+            .output()
+            .unwrap_or_else(|e| panic!("read process status: {e}"));
+        let state = String::from_utf8_lossy(&out.stdout);
+        !state.trim().is_empty() && !state.trim().starts_with('Z')
+    };
+    assert!(ids.iter().all(|id| alive(id)));
+    let mut tx = rune::Tx::default();
+    super::desk::shutdown(&mut app, &mut tx);
+    super::desk::shutdown(&mut app, &mut tx);
+    assert!(app.chats.active().is_none() && app.chats.running().next().is_none());
+    let at = Instant::now();
+    for id in ids {
+        while alive(&id) {
+            assert!(at.elapsed() < Duration::from_secs(3), "process {id} still running after shutdown");
+            std::thread::sleep(Duration::from_millis(10));
+        }
+    }
 }

@@ -15,6 +15,7 @@ use rune::{TextEdit, Waker};
 
 use crate::settings::Agents;
 pub use answer::Response;
+pub(crate) use desk::shutdown;
 pub use desk::{Desk, Host};
 pub use feed::{Feed, Speaker};
 pub use flow::{Flow, Input, Phase};
@@ -42,6 +43,7 @@ pub enum Change {
 
 pub struct Chat {
     env: Env,
+    probes: Startup,
     pub dir: PathBuf,
     pub agents: Option<Agents>,
     pub profile: Option<Profile>,
@@ -60,13 +62,15 @@ pub struct Chat {
 }
 
 impl Chat {
-    pub fn new(env: Env, dir: PathBuf, waker: Option<Waker>) -> Self {
+    pub fn new(env: &Env, dir: PathBuf, waker: Option<Waker>) -> Self {
         let jobs = Jobs::default();
         if let Some(w) = &waker {
             jobs.set_waker(w);
         }
+        let probes = Startup::default();
         let mut chat = Self {
-            env,
+            env: probes.bind(env),
+            probes,
             dir,
             agents: None,
             profile: None,
@@ -271,6 +275,7 @@ impl Chat {
 
 impl Drop for Chat {
     fn drop(&mut self) {
+        self.probes.cancel();
         if let Some(launch) = &self.startup {
             launch.cancel();
         }

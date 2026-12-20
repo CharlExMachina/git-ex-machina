@@ -78,7 +78,7 @@ impl App {
                 chat.refresh();
             }
         } else {
-            let chat = Chat::new(self.env.clone(), dir.clone(), self.chats.waker.clone());
+            let chat = Chat::new(&self.env, dir.clone(), self.chats.waker.clone());
             self.chats.chats.insert(dir, chat);
         }
     }
@@ -139,4 +139,10 @@ impl App {
         }
         changed
     }
+}
+
+pub(crate) fn shutdown(app: &mut App, _: &mut Tx) {
+    app.settings_jobs.probes.cancel();
+    app.chats.chats.clear();
+    app.chats.current = None;
 }

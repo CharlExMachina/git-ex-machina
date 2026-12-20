@@ -67,6 +67,7 @@ impl Process {
             cmd.stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped()).process_group(0).spawn()?;
         let group = Group(Arc::new(Mutex::new(Some(Pid::from_raw(child.id() as i32)))));
         if let Some(Some(groups)) = startup.as_deref_mut() {
+            groups.retain(|group| group.0.lock().unwrap_or_else(|e| e.into_inner()).is_some());
             groups.push(group.clone());
         }
         drop(startup);
