@@ -8,12 +8,15 @@
 //! order. Each action reads back what it changed, so the dialog always shows what the provider
 //! and git hold; a checkbox flips at once and settles when the answer lands.
 
+mod agents;
 mod work;
+
+pub use agents::ProfileDraft;
 
 use std::collections::{HashMap, HashSet, VecDeque};
 
 use gxm_core::forge::admin::{Page, Reading, Repo, Role, Scope, Write};
-use gxm_core::harness::{Harness, HarnessStatus};
+use gxm_core::harness::{Catalog, Harness, HarnessStatus, Profile, Settings};
 use gxm_core::local::{Lfs, LocalChange, LocalSettings, RemoteChange, RemoteEntry, Signing};
 use gxm_core::tidy::Branch;
 use rune::TextEdit;
@@ -145,6 +148,7 @@ pub enum What {
     RemoteBranches,
     /// The agent harnesses on this computer, and the one chosen.
     Agents,
+    Models(Harness),
 }
 
 /// What a read found.
@@ -157,6 +161,7 @@ pub enum Found {
     Branches(Vec<Branch>),
     RemoteBranches(Vec<String>),
     Agents(Agents),
+    Models(Catalog),
 }
 
 /// The agent harnesses found on this computer, in the order the page lists them, and the one
@@ -164,13 +169,13 @@ pub enum Found {
 #[derive(Clone, Debug)]
 pub struct Agents {
     pub statuses: Vec<HarnessStatus>,
-    pub chosen: Option<Harness>,
+    pub settings: Settings,
 }
 
 impl Agents {
     /// A saved choice keeps prompts on the selected account, even when it signs out.
     pub fn preferred(&self) -> Option<Harness> {
-        gxm_core::harness::pick(self.chosen, &self.statuses)
+        gxm_core::harness::pick(self.settings.preferred, &self.statuses)
     }
 }
 
@@ -189,6 +194,7 @@ pub enum Action {
     DeleteBranches(Vec<Branch>),
     /// Makes this the agent harness the app drives.
     PreferAgent(Harness),
+    SaveProfile(Profile),
 }
 
 impl Action {
@@ -206,7 +212,7 @@ impl Action {
             Action::Remote(_) => vec![What::Remotes],
             Action::Track(_) | Action::Untrack(_) => vec![What::Lfs],
             Action::DeleteBranches(_) => vec![What::Branches, What::RemoteBranches],
-            Action::PreferAgent(_) => vec![What::Agents],
+            Action::PreferAgent(_) | Action::SaveProfile(_) => vec![What::Agents],
         }
     }
 
@@ -218,7 +224,7 @@ impl Action {
             Action::Local(_) | Action::Remote(_) => "Saved in .git/config".to_owned(),
             Action::Track(_) | Action::Untrack(_) => "Saved in .gitattributes".to_owned(),
             Action::DeleteBranches(_) => "Deleted".to_owned(),
-            Action::PreferAgent(_) => "Saved for every repository".to_owned(),
+            Action::PreferAgent(_) | Action::SaveProfile(_) => "Saved for every repository".to_owned(),
         }
     }
 }
@@ -282,6 +288,7 @@ pub struct Model {
     /// The repository was deleted on its provider.
     pub deleted: bool,
     pub drafts: Drafts,
+    pub profile: ProfileDraft,
 }
 
 /// The dialog's fields. They outlive a section, so a half-written secret survives a look at
@@ -343,6 +350,7 @@ impl Default for Model {
             step_up: StepUp::None,
             deleted: false,
             drafts: Drafts::default(),
+            profile: ProfileDraft::default(),
         }
     }
 }
@@ -353,6 +361,7 @@ pub enum Event {
     Close,
     Pick(Section),
     Scope(Scope),
+    LoadModels(Harness),
     Do(Action),
     Read(Answers),
     Wrote(Action, Result<Answers, String>),
@@ -389,6 +398,12 @@ pub fn step(m: &mut Model, event: Event, provider: &str) -> Vec<Effect> {
             m.scope = scope;
             read(m, vec![What::Forge(Page::Secrets(scope))])
         }
+        Event::LoadModels(h) => {
+            let what = What::Models(h);
+            m.found.remove(&what);
+            m.errors.remove(&what);
+            read(m, vec![what])
+        }
         Event::Do(action) => {
             optimistic(m, &action);
             m.status = Status::Saving;
@@ -410,6 +425,11 @@ pub fn step(m: &mut Model, event: Event, provider: &str) -> Vec<Effect> {
             };
             if let (Action::Forge(Write::Delete), Ok(_)) = (&action, &result) {
                 m.deleted = true;
+            }
+            if let (Action::SaveProfile(p), Ok(_)) = (&action, &result) {
+                m.found.remove(&What::Models(p.harness));
+                m.errors.remove(&What::Models(p.harness));
+                m.profile = ProfileDraft::default();
             }
             if let Ok(found) = result {
                 land(m, found);
@@ -478,7 +498,7 @@ fn optimistic(m: &mut Model, action: &Action) {
         }
         Action::PreferAgent(h) => {
             if let Some(Found::Agents(a)) = m.found.get_mut(&What::Agents) {
-                a.chosen = Some(*h);
+                a.settings.preferred = Some(*h);
             }
         }
         _ => {}

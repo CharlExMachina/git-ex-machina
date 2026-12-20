@@ -50,8 +50,8 @@ impl Driver for Codex {
         "CODEX_HOME"
     }
 
-    fn install_hint(&self) -> &'static str {
-        "Install it with `npm install -g @openai/codex`, then sign in with `codex login`."
+    fn install_command(&self) -> &'static str {
+        "npm install -g @openai/codex"
     }
 
     fn probe(&self, env: &Env, program: &Path) -> HarnessStatus {

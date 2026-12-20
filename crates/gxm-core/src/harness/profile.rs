@@ -50,6 +50,15 @@ impl Profile {
         self.harness.driver().catalog(&context, &program)
     }
 
+    pub fn login_command(&self) -> String {
+        let d = self.harness.driver();
+        let quote = |path: &Path| format!("'{}'", path.to_string_lossy().replace('\'', "'\\''"));
+        let prefix =
+            self.config_dir.as_deref().map(|p| format!("env {}={} ", d.config_var(), quote(p))).unwrap_or_default();
+        let program = self.binary.as_deref().map(quote).unwrap_or_else(|| d.binary().to_owned());
+        format!("{prefix}{program} {}", d.login_args().join(" "))
+    }
+
     /// The provider owns the terminal and the entire login exchange.
     pub fn login(&self, env: &Env) -> Result<(), String> {
         let (context, program) = self.resolve(env)?;

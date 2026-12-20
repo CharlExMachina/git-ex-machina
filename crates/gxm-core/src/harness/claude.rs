@@ -50,8 +50,8 @@ impl Driver for ClaudeCode {
         "CLAUDE_CONFIG_DIR"
     }
 
-    fn install_hint(&self) -> &'static str {
-        "Install it with `npm install -g @anthropic-ai/claude-code`, then sign in with `claude auth login`."
+    fn install_command(&self) -> &'static str {
+        "npm install -g @anthropic-ai/claude-code"
     }
 
     fn probe(&self, env: &Env, program: &Path) -> HarnessStatus {

@@ -4,7 +4,7 @@
 
 use std::time::Duration;
 
-use gxm_app::keys::{self, setting, setting_item};
+use gxm_app::keys::{self, setting, setting_field, setting_item};
 use gxm_core::harness::{self, Event, Harness, RuntimeMode, Start};
 use gxm_world::World;
 use gxm_world::fixtures::agents::{self, Agent};
@@ -38,6 +38,8 @@ pub fn agents_settings() -> Journey {
     .see_in(keys::AGENTS_EMPTY, "npm install -g @anthropic-ai/claude-code")
     .see_in(keys::AGENTS_EMPTY, "npm install -g @openai/codex")
     .gone(agent("claude-code"))
+    .tap(setting("install-codex"))
+    .copied("npm install -g @openai/codex")
     .mark("empty")
     // Claude Code arrives, signed out: it's listed, with why it can't be used yet.
     .outside("installs Claude Code in a terminal, without signing in", |w| agents::claude(w, false, Agent::Works))
@@ -47,6 +49,8 @@ pub fn agents_settings() -> Journey {
     .see_in(agent("codex"), "(`codex`) was not found on PATH")
     .gone(keys::AGENTS_EMPTY)
     .gone(setting("prefer-claude-code"))
+    .tap(setting("login-claude-code"))
+    .copied("claude auth login")
     .mark("signed-out")
     // Signed in to Claude Code, and Codex installed and signed in: both are ready, and the
     // first is used until the person picks.
@@ -93,6 +97,34 @@ pub fn agents_settings() -> Journey {
     .tap(setting("check-agents"))
     .wait_for(agent("codex"), agents::AGENT_EMAIL)
     .see_in(agent("codex"), "Preferred")
+    .tap(setting("profiles-claude-code"))
+    .see("Claude Code profiles")
+    .tap(setting("load-models"))
+    .wait_for(setting("model-1"), "Sonnet")
+    .tap(setting("model-1"))
+    .tap(setting("effort-high"))
+    .mark("model-and-effort")
+    .tap(setting("save-profile"))
+    .wait_for(agent("claude-code"), "sonnet")
+    .tap(setting("profiles-claude-code"))
+    .tap(setting("add-profile"))
+    .tap(setting_field("profile-name"))
+    .type_text("Work")
+    .tap(setting_field("agent-home"))
+    .type_text("~/.claude-work")
+    .mark("separate-account")
+    .tap(setting("save-profile"))
+    .wait_for(agent("claude-code"), "Work")
+    .see_in(agent("codex"), "Preferred")
+    .world_check("two Claude profiles keep separate account paths and options without changing the preferred agent", |w| {
+        let prefs = harness::settings(w.env())?;
+        let profile = prefs.active(Harness::ClaudeCode);
+        let original = prefs.profile(Harness::ClaudeCode,"Default").ok_or("missing original profile")?;
+        if profile.config_dir == Some(w.env().home.join(".claude-work")) && profile.name == "Work"
+            && profile.model.is_none() && original.model.as_deref() == Some("sonnet") && original.effort.as_deref() == Some("high")
+            && prefs.preferred == Some(Harness::Codex) { Ok(()) } else { Err(format!("saved {prefs:?}")) }
+    })
+    .mark("active-profile")
     // From the terminal, the preferred agent runs a prompt in a folder, streaming to its end.
     .world_check("`gxm agents run` streams Codex's session in atlas-web to its end", |w| {
         let lines = run_lines(w)?;

@@ -43,6 +43,7 @@ pub fn claude(w: &World, signed_in: bool, agent: Agent) {
         r#"{"loggedIn":false,"authMethod":"none"}"#.to_owned()
     };
     let exit = if signed_in { 0 } else { 1 };
+    let models = r#"[{"value":"default","displayName":"Default","supportsAutoMode":true},{"value":"sonnet","displayName":"Sonnet","supportedEffortLevels":["low","medium","high"]}]"#;
     let session = "7d295979-f2e5-43cb-a9ee-b05f140f3ed8";
     let init = format!(
         r#"{{"type":"system","subtype":"init","apiKeySource":"none","claude_code_version":"{CLAUDE_VERSION}","cwd":"'"$PWD"'","tools":["Read","Edit","Bash"],"model":"claude-sonnet-4-6","permissionMode":"default","session_id":"{session}"}}"#
@@ -98,7 +99,7 @@ while IFS= read -r line; do
   case "$line" in
     *'"subtype":"initialize"'*)
       id=${{line#*\"request_id\":\"}}; id=${{id%%\"*}}
-      printf '%s%s%s\n' '{{"type":"control_response","response":{{"subtype":"success","request_id":"' "$id" '","response":{{"commands":[],"account":{account}}}}}}}' ;;
+      printf '%s%s%s\n' '{{"type":"control_response","response":{{"subtype":"success","request_id":"' "$id" '","response":{{"models":{models},"commands":[],"account":{account}}}}}}}' ;;
     *'"subtype":"interrupt"'*)
       printf '%s\n' {aborted}
       exit 0 ;;

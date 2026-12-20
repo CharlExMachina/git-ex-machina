@@ -102,7 +102,15 @@ pub trait Driver: Send + Sync {
     /// The command on the path: `claude`.
     fn binary(&self) -> &'static str;
     /// How to install it, for a person who hasn't.
-    fn install_hint(&self) -> &'static str;
+    fn install_command(&self) -> &'static str;
+    fn install_hint(&self) -> String {
+        format!(
+            "Install it with `{}`, then sign in with `{} {}`.",
+            self.install_command(),
+            self.binary(),
+            self.login_args().join(" ")
+        )
+    }
     fn login_args(&self) -> &'static [&'static str];
     fn config_var(&self) -> &'static str;
     /// Asks the harness at `program` for its version and whether it's signed in.
