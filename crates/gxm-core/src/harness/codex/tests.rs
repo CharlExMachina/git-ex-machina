@@ -577,3 +577,5 @@ fn an_account_restricting_approvals_is_not_offered_every_mode() {
 }
 
 mod inspection;
+
+mod effort;

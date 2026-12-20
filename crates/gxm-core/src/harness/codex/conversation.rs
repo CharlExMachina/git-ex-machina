@@ -54,6 +54,7 @@ pub(super) struct Conversation {
     checkpoint: Option<String>,
     model: Option<String>,
     effort: Option<String>,
+    native_effort: Option<String>,
     mode: RuntimeMode,
     planning: bool,
     /// The prompt the session opened with, until its turn is asked for.
@@ -92,6 +93,7 @@ impl Conversation {
             checkpoint: None,
             model: start.model.clone(),
             effort: start.effort.clone(),
+            native_effort: None,
             mode: start.mode,
             planning: start.planning,
             opening: Some(input),
@@ -216,6 +218,7 @@ impl Conversation {
                 .filter(|m| !m.is_empty())
                 .map(str::to_owned);
         }
+        self.native_effort = r["reasoningEffort"].as_str().filter(|s| !s.is_empty()).map(str::to_owned);
         if self.planning && self.model.is_none() {
             return self.fail("Codex did not name a model for Plan mode.".into());
         }
@@ -252,13 +255,14 @@ impl Conversation {
             "sandboxPolicy": p.sandbox,
         });
         params["input"] = Value::Array(input);
-        if let Some(model) = &self.model {
-            params["model"] = json!(model);
-            params["collaborationMode"] = super::plan::mode(self.planning, model, self.effort.as_deref());
-        }
-        if let Some(effort) = &self.effort {
-            params["effort"] = json!(effort);
-        }
+        super::plan::configure(
+            &mut params,
+            self.planning,
+            self.model.as_deref(),
+            self.catalog.as_ref(),
+            self.effort.as_deref(),
+            self.native_effort.as_deref(),
+        );
         self.call(Call::Turn, "turn/start", params)
     }
 
