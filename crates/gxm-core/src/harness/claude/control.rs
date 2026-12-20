@@ -86,6 +86,9 @@ impl Controls {
             (Reply::Tool { input, rule: Some(rule) }, Answer::AllowSession) => {
                 json!({"behavior":"allow","updatedInput":input,"updatedPermissions":[rule]})
             }
+            (Reply::Tool { .. }, Answer::DenyWithReason(why)) => {
+                json!({"behavior":"deny","message":format!("The user declined this tool call and said:\n{}", why.trim())})
+            }
             (Reply::Questions(mut input), Answer::Submit(answers)) => {
                 input["answers"] =
                     Value::Object(answers.into_iter().map(|(k, v)| (k, Value::String(v.join(", ")))).collect());
@@ -114,6 +117,10 @@ pub(super) fn error(id: &Value, why: &str) -> Said {
     Said::Reply(
         json!({"type":"control_response","response":{"subtype":"error","request_id":id,"error":why}}).to_string(),
     )
+}
+
+pub(super) fn request(id: &str, request: &Value) -> Said {
+    Said::Reply(json!({"type":"control_request","request_id":id,"request":request}).to_string())
 }
 
 fn success(id: &str, response: &Value) -> Said {
@@ -234,4 +241,48 @@ pub(super) fn todos(input: &Value) -> Vec<Said> {
         })
         .collect();
     if steps.is_empty() { Vec::new() } else { vec![Said::Event(Event::Plan(steps))] }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::super::super::Command;
+    use super::super::super::session::Protocol;
+    use super::super::stream::Stream;
+    use super::*;
+
+    fn ask(s: &mut Stream, request: &Value) -> Ask {
+        let said = s.line(&json!({"type":"control_request","request_id":"r","request":request}).to_string());
+        let [Said::Event(Event::Ask(ask))] = &said[..] else { panic!("no request: {said:?}") };
+        ask.clone()
+    }
+
+    fn decision(said: &[Said]) -> Value {
+        let [Said::Reply(line)] = said else { panic!("one reply: {said:?}") };
+        serde_json::from_str::<Value>(line).unwrap()["response"]["response"].clone()
+    }
+
+    #[test]
+    fn a_denial_tells_claude_code_why_and_a_plain_one_is_unchanged() {
+        let push = json!({"subtype":"can_use_tool","tool_name":"Bash","input":{"command":"git push --force"}});
+        let mut s = Stream::new("Ship it");
+        let a = ask(&mut s, &push);
+        let why = Answer::DenyWithReason("  Push to a branch, not main.\n".into());
+        assert!(a.accepts(&why));
+        assert!(!a.accepts(&Answer::DenyWithReason(" \n".into())), "a blank reason is no reason");
+        assert_eq!(
+            decision(&s.command(Command::Answer(a.id, why))),
+            json!({"behavior":"deny","message":"The user declined this tool call and said:\nPush to a branch, not main."})
+        );
+        let b = ask(&mut s, &push);
+        assert_eq!(
+            decision(&s.command(Command::Answer(b.id, Answer::Deny))),
+            json!({"behavior":"deny","message":"Declined by the user.","interrupt":false})
+        );
+        let link = ask(
+            &mut s,
+            &json!({"subtype":"elicitation","mode":"url","mcp_server_name":"docs","message":"Sign in",
+                "url":"https://docs.example/login"}),
+        );
+        assert!(!link.accepts(&Answer::DenyWithReason("Not now".into())), "an MCP decline carries no message");
+    }
 }

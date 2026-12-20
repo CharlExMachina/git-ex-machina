@@ -5,13 +5,14 @@
 use std::collections::VecDeque;
 use std::path::{Path, PathBuf};
 
-use gxm_core::harness::{Answer, Ask, AskId, Command, Ending, Event, Harness, Inspection, Profile, Prompt, Usage};
+use gxm_core::harness::{
+    Answer, Ask, AskId, Capability, Command, Ending, Event, Harness, Inspection, Profile, Prompt, Usage,
+};
 
 mod command;
 mod history;
-use command::{HELP, Typed, argument, quote};
+use command::{Typed, argument, quote};
 
-use super::args;
 use super::ask::{Asking, Taken};
 use super::screen::Screen;
 
@@ -256,6 +257,10 @@ impl Talk {
         }
     }
 
+    fn supports(&self, feature: Capability) -> bool {
+        self.agent.driver().capabilities().supports(feature)
+    }
+
     fn began(&mut self) {
         if self.phase == Phase::Sent {
             self.phase = Phase::Working;
@@ -263,7 +268,7 @@ impl Talk {
     }
 
     fn ask(&mut self, ask: Ask) {
-        let asking = Asking::new(ask);
+        let asking = Asking::new(ask, self.supports(Capability::DenyReason));
         if !self.interactive {
             let (text, answer) = asking.unattended(self.agent.name());
             self.say(&text);
@@ -431,74 +436,6 @@ impl Talk {
             self.say(&format!("  {message}"));
         } else {
             self.over(message, false);
-        }
-    }
-
-    fn command(&mut self, typed: Typed) {
-        let (phase, idle) = (self.phase, self.phase == Phase::Idle);
-        match typed {
-            Typed::Cancel if self.asks.is_empty() => self.say("  Nothing is being asked."),
-            Typed::Cancel => {
-                if let Some(ask) = self.asks.front() {
-                    self.answer(ask.dismiss());
-                }
-            }
-            _ if !self.chat => self.say("  Commands are for gxm agents chat: here Ctrl-C stops the agent."),
-            Typed::Help => self.say(HELP),
-            Typed::Quit => self.quit(),
-            Typed::Attach(path) if path.is_empty() => self.invalid_command("/attach takes an image path."),
-            Typed::Attach(path) => {
-                self.say(&format!("  Attached {path} to the next message."));
-                self.images.push(path.into());
-            }
-            Typed::Detach => {
-                self.images.clear();
-                self.say("  Cleared pending images.");
-            }
-            _ if phase == Phase::Opening => self.invalid_command("Send a message first."),
-            Typed::Interrupt if matches!(phase, Phase::Sent | Phase::Working) => self.interrupt(),
-            Typed::Interrupt => self.say("  Nothing is running."),
-            Typed::Steer(text) if text.is_empty() => self.say("  /steer takes a message, like /steer use the v2 API"),
-            Typed::Inspect(topic) => {
-                self.queue.push_back(Queued::Inspect(topic));
-                if !idle && self.interactive {
-                    self.say("  queued until the agent is ready");
-                }
-                self.next();
-            }
-            Typed::Checkpoints => self.show_checkpoints(),
-            Typed::Steer(text) => self.acts.push(Out::Send(Command::Steer(text))),
-            Typed::Mode(_) | Typed::Model(_) | Typed::Plan(_) | Typed::Compact if !idle => {
-                self.invalid_command("Wait for this turn to end first.");
-            }
-            Typed::Plan(value) => {
-                let on = match value.as_str() {
-                    "on" => true,
-                    "off" => false,
-                    _ => return self.invalid_command("Use /plan on or /plan off."),
-                };
-                self.phase = Phase::Waiting;
-                self.acts.push(Out::Send(Command::SetPlanning(on)));
-            }
-            Typed::Mode(id) => match args::runtime_mode(&id) {
-                Ok(mode) => {
-                    self.phase = Phase::Waiting;
-                    self.acts.push(Out::Send(Command::SetMode(mode)));
-                }
-                Err(why) => self.invalid_command(&why),
-            },
-            Typed::Model(name) if name.is_empty() => {
-                self.invalid_command("/model takes a name. See gxm agents models.");
-            }
-            Typed::Model(name) => {
-                self.phase = Phase::Waiting;
-                self.acts.push(Out::Send(Command::SetModel(name)));
-            }
-            Typed::Compact => {
-                self.presses = 0;
-                self.acts.push(Out::Send(Command::Compact));
-                self.phase = Phase::Sent;
-            }
         }
     }
 

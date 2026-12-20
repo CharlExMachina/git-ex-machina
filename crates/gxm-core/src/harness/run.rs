@@ -106,7 +106,7 @@ pub(super) fn spawn(
     }
     let machine = Machine::new(launch.protocol, ongoing);
     std::thread::spawn(move || {
-        Worker { machine, process, feed, lines, write: Some(write), emit, wake }.drive();
+        Worker { machine, process, feed, lines, write: Some(write), emit, wake, alarms: Vec::new() }.drive();
     });
     Ok(Session { harness, inputs, events, group })
 }
@@ -119,6 +119,7 @@ struct Worker {
     write: Option<mpsc::SyncSender<String>>,
     emit: Sender<Event>,
     wake: Wake,
+    alarms: Vec<(Instant, String)>,
 }
 
 impl Worker {
@@ -150,6 +151,7 @@ impl Worker {
                         }
                         (self.wake)();
                     }
+                    Effect::Alarm(after, key) => self.alarms.push((Instant::now() + after, key)),
                     Effect::Finish(ending) => {
                         self.write = None;
                         let grace = if ending == Ending::Completed { DRAIN } else { Duration::ZERO };
@@ -180,6 +182,9 @@ impl Worker {
             }
             if let Ok(input) = self.feed.try_recv() {
                 return input;
+            }
+            if let Some(at) = self.alarms.iter().position(|(due, _)| *due <= Instant::now()) {
+                return Input::Alarm(self.alarms.swap_remove(at).1);
             }
             match self.lines.recv_timeout(TICK) {
                 Ok(Ok(line)) => return Input::Line(line),

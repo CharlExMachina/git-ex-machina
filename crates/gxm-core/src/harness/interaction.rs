@@ -127,6 +127,8 @@ pub enum Command {
     SetPlanning(bool),
     Inspect(super::Inspection),
     Compact,
+    /// Stop one background task, by the id the agent gave it when it started.
+    StopTask(String),
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
@@ -206,6 +208,8 @@ pub enum Answer {
     Allow,
     AllowSession,
     Deny,
+    /// Deny, and tell the agent why, so it doesn't retry blind.
+    DenyWithReason(String),
     Cancel,
     Submit(BTreeMap<String, Vec<String>>),
 }
@@ -218,8 +222,14 @@ impl Ask {
         }
     }
 
+    /// Whether a denial can say why. An MCP server's decline carries no message.
+    pub fn takes_reason(&self) -> bool {
+        matches!(self.request, Request::Approval { kind, .. } if kind != ApprovalKind::Elicitation)
+    }
+
     pub fn accepts(&self, answer: &Answer) -> bool {
         match (&self.request, answer) {
+            (_, Answer::DenyWithReason(why)) => self.takes_reason() && !why.trim().is_empty(),
             (_, Answer::Deny | Answer::Cancel) => true,
             (Request::Approval { grants, .. }, Answer::Allow) => grants.once(),
             (Request::Approval { grants, .. }, Answer::AllowSession) => grants.session(),

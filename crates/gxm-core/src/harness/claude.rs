@@ -21,6 +21,7 @@ mod delivery;
 mod history;
 mod inspect;
 mod stream;
+mod tasks;
 
 use stream::Stream;
 
@@ -38,7 +39,7 @@ impl Driver for ClaudeCode {
     }
 
     fn capabilities(&self) -> super::Capabilities {
-        super::Capabilities::NATIVE
+        super::Capabilities::CLAUDE
     }
 
     fn archive(&self) -> Option<&dyn super::Archive> {

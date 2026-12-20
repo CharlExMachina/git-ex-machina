@@ -412,3 +412,37 @@ fn an_idle_interrupt_does_not_count_against_the_next_turn() {
     );
     assert_eq!(acts, [Out::Send(Command::Prompt("start working".into())), Out::Interrupt]);
 }
+
+#[test]
+fn a_denial_can_tell_claude_code_why_and_a_task_stops_by_the_id_it_reported() {
+    let mut t = talk(Harness::ClaudeCode, true, true, true);
+    let ask = approval("git push --force origin main", false);
+    let (text, _) = feed(&mut t, vec![started(), ev(Event::Ask(ask.clone()))]);
+    assert!(text.ends_with("  a  allow once\n  d  deny, or d REASON to tell it why\na or d › "), "{text}");
+    let (text, acts) = feed(&mut t, vec![typed("d Push to a branch: main is protected")]);
+    assert_eq!(text, "  denied, and told why\n");
+    let why = Answer::DenyWithReason("Push to a branch: main is protected".into());
+    assert_eq!(acts, [Out::Send(Command::Answer(ask.id, why))]);
+
+    let task = ev(Event::Progress("Task b1x9 started: cargo test".into()));
+    let (text, acts) = feed(&mut t, vec![task, typed("/stop-task"), typed("/stop-task b1x9")]);
+    assert_eq!(
+        text,
+        "· Task b1x9 started: cargo test\n  /stop-task takes the id that a task's progress line shows.\n  stopping task b1x9\n"
+    );
+    assert_eq!(acts, [Out::Send(Command::StopTask("b1x9".into()))]);
+}
+
+#[test]
+fn codex_is_never_sent_a_reason_or_a_stop_it_cannot_take() {
+    let mut t = talk(Harness::Codex, true, true, true);
+    let ask = approval("make deploy", false);
+    let (text, _) = feed(&mut t, vec![started(), ev(Event::Ask(ask.clone()))]);
+    assert!(text.ends_with("  a  allow once\n  d  deny\na or d › "), "{text}");
+    let (text, acts) = feed(&mut t, vec![typed("d use staging"), typed("/stop-task b1"), typed("d")]);
+    assert_eq!(
+        text,
+        "  This agent can't hear a reason: type d to deny\na or d ›   Codex can't stop background tasks.\na or d ›   denied\n"
+    );
+    assert_eq!(acts, [Out::Send(Command::Answer(ask.id, Answer::Deny))]);
+}

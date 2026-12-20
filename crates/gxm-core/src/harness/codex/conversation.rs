@@ -509,6 +509,7 @@ impl Protocol for Conversation {
                 _ => vec![warn("No turn is running to steer.")],
             },
             Command::Answer(id, answer) => self.asks.answer(id, &answer),
+            Command::StopTask(_) => vec![warn("Codex can't stop background tasks.")],
             Command::Inspect(topic) => vec![self.inspect(topic, inspect::Pages::default(), None)],
             Command::SetModel(requested) => {
                 let Some(catalog) = &self.catalog else {

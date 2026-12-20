@@ -10,6 +10,8 @@ use super::screen::exact;
 /// A request being answered, and how far through its questions the person is.
 pub struct Asking {
     ask: Ask,
+    /// A denial here can tell the agent why.
+    reasons: bool,
     at: usize,
     answers: BTreeMap<String, Vec<String>>,
 }
@@ -23,8 +25,9 @@ pub enum Taken {
 }
 
 impl Asking {
-    pub fn new(ask: Ask) -> Asking {
-        Asking { ask, at: 0, answers: BTreeMap::new() }
+    /// `reasons`: the agent accepts [`Answer::DenyWithReason`].
+    pub fn new(ask: Ask, reasons: bool) -> Asking {
+        Asking { reasons: reasons && ask.takes_reason(), ask, at: 0, answers: BTreeMap::new() }
     }
 
     pub fn hidden(&self) -> bool {
@@ -67,7 +70,7 @@ impl Asking {
                 if grants.session() {
                     text.push_str("  s  allow for the rest of this session\n");
                 }
-                text.push_str("  d  deny");
+                text.push_str(if self.reasons { "  d  deny, or d REASON to tell it why" } else { "  d  deny" });
                 text
             }
             Request::Questions(qs) => self.question(qs),
@@ -102,6 +105,16 @@ impl Asking {
     pub fn take(&mut self, line: &str) -> Taken {
         let line = if self.hidden() { line } else { line.trim() };
         match &self.ask.request {
+            Request::Approval { .. }
+                if let Some((word, why)) = line.split_once(char::is_whitespace)
+                    && matches!(word.to_lowercase().as_str(), "d" | "deny") =>
+            {
+                if self.reasons {
+                    Taken::Answer(Answer::DenyWithReason(why.trim().to_owned()))
+                } else {
+                    Taken::Again("This agent can't hear a reason: type d to deny".to_owned())
+                }
+            }
             Request::Approval { grants, .. } => match line.to_lowercase().as_str() {
                 "a" | "allow" if grants.once() => Taken::Answer(Answer::Allow),
                 "s" | "session" if grants.session() => Taken::Answer(Answer::AllowSession),
@@ -180,6 +193,7 @@ fn said(answer: &Answer) -> &'static str {
         Answer::Allow => "  allowed once",
         Answer::AllowSession => "  allowed for the rest of this session",
         Answer::Deny => "  denied",
+        Answer::DenyWithReason(_) => "  denied, and told why",
         Answer::Cancel => "  dismissed",
         Answer::Submit(_) => "  answered",
     }
@@ -231,15 +245,15 @@ mod tests {
     use super::*;
 
     fn approval(allow_session: bool) -> Asking {
+        Asking::new(push(ApprovalKind::Command, allow_session), false)
+    }
+
+    fn push(kind: ApprovalKind, allow_session: bool) -> Ask {
         let detail = "git push --force \\\n  origin main".to_owned();
-        Asking::new(Ask {
+        Ask {
             id: AskId::fresh(),
-            request: Request::Approval {
-                kind: ApprovalKind::Command,
-                detail,
-                grants: Grants::with_session(allow_session),
-            },
-        })
+            request: Request::Approval { kind, detail, grants: Grants::with_session(allow_session) },
+        }
     }
 
     fn answer(a: &mut Asking, line: &str) -> Result<Answer, String> {
@@ -264,6 +278,25 @@ mod tests {
         assert!(session.show("Codex").contains("  s  allow for the rest of this session\n"));
         assert_eq!(answer(&mut session, "s"), Ok(Answer::AllowSession));
         assert_eq!(answer(&mut session, "deny"), Ok(Answer::Deny));
+        assert_eq!(
+            answer(&mut session, "d use a branch"),
+            Err("This agent can't hear a reason: type d to deny".into())
+        );
+    }
+
+    #[test]
+    fn a_denial_can_say_why_where_the_agent_hears_it() {
+        let mut command = Asking::new(push(ApprovalKind::Command, false), true);
+        assert!(command.show("Claude Code").ends_with("  a  allow once\n  d  deny, or d REASON to tell it why"));
+        assert_eq!(
+            answer(&mut command, "  Deny   Push to a branch: main is protected  "),
+            Ok(Answer::DenyWithReason("Push to a branch: main is protected".into()))
+        );
+        assert_eq!(answer(&mut command, "D"), Ok(Answer::Deny));
+        assert_eq!(command.said(&Answer::DenyWithReason("why".into())), "  denied, and told why");
+        let mut link = Asking::new(push(ApprovalKind::Elicitation, false), true);
+        assert!(link.show("Claude Code").ends_with("  d  deny"), "an MCP decline carries no message");
+        assert!(matches!(link.take("d not now"), Taken::Again(_)));
     }
 
     #[test]
@@ -277,7 +310,7 @@ mod tests {
             secret: false,
             options: Vec::new(),
         };
-        let mut form = Asking::new(Ask { id: AskId::fresh(), request: Request::Questions(vec![q]) });
+        let mut form = Asking::new(Ask { id: AskId::fresh(), request: Request::Questions(vec![q]) }, true);
         assert!(form.show("Codex").contains("skip"));
         assert!(matches!(form.take(""), Taken::Answer(Answer::Submit(values)) if values.is_empty()));
     }
@@ -299,7 +332,7 @@ mod tests {
             q("checks", vec![choice("lint", ""), choice("test", ""), choice("bench", "")], true, false),
             q("name", vec![choice("gxm", "")], false, true),
         ];
-        let mut a = Asking::new(Ask { id: AskId::fresh(), request: Request::Questions(qs) });
+        let mut a = Asking::new(Ask { id: AskId::fresh(), request: Request::Questions(qs) }, true);
         assert_eq!(
             a.show("Claude Code"),
             "? (1/3) Pick db?\n  1  Postgres · battle-tested\n  2  SQLite\n  Type a number"

@@ -28,6 +28,7 @@ pub(super) struct Stream {
     uncertain: bool,
     pub edits: HashMap<String, (String, FileEdit)>,
     pending: Controls,
+    tasks: super::tasks::Tasks,
     session: Option<String>,
     pub forked_from: Option<String>,
     checkpoint: Option<String>,
@@ -52,6 +53,7 @@ impl Stream {
             uncertain: false,
             edits: HashMap::new(),
             pending: Controls::default(),
+            tasks: Default::default(),
             session: None,
             forked_from: None,
             checkpoint: None,
@@ -83,8 +85,8 @@ impl Stream {
         if !steer {
             self.checkpoint = None;
         }
-        self.delivery.stamp(&mut message, steer);
-        vec![Said::Reply(message.to_string())]
+        let moves = self.delivery.stamp(&mut message, steer);
+        [vec![Said::Reply(message.to_string())], moves].concat()
     }
 
     fn validate(&mut self, response: &Value) -> Result<(), String> {
@@ -139,7 +141,7 @@ impl Stream {
                 };
                 vec![Said::Event(event)]
             }
-            _ => Vec::new(),
+            _ => self.delivery.response(reply).or_else(|| self.tasks.response(reply)).unwrap_or_default(),
         }
     }
 
@@ -278,7 +280,7 @@ impl Protocol for Stream {
             }
             return Vec::new();
         }
-        match (v["type"].as_str(), v["subtype"].as_str()) {
+        let mut said = match (v["type"].as_str(), v["subtype"].as_str()) {
             (Some("command_lifecycle"), _) => self.delivery.lifecycle(&v),
             (Some("control_request"), _) => self.pending.receive(&v),
             (Some("control_cancel_request"), _) => self.pending.cancel(&v),
@@ -290,10 +292,8 @@ impl Protocol for Stream {
             (Some("system"), Some("compact_boundary")) => {
                 vec![Said::Event(Event::Progress("Conversation compacted".into()))]
             }
-            (Some("system"), Some("task_started" | "task_notification" | "task_progress")) => {
-                let description =
-                    v["description"].as_str().or_else(|| v["summary"].as_str()).unwrap_or("Background task");
-                vec![Said::Event(Event::Progress(description.to_owned()))]
+            (Some("system"), Some("task_started" | "task_notification" | "task_progress" | "task_updated")) => {
+                self.tasks.frame(&v)
             }
             (Some("rate_limit_event"), _) => {
                 inspect::warning(&v["rate_limit_info"]).into_iter().map(|w| Said::Event(Event::Warning(w))).collect()
@@ -306,7 +306,15 @@ impl Protocol for Stream {
             (Some("user"), _) => self.results(&v["message"]["content"]),
             (Some("result"), _) if root => self.finish(&v),
             _ => Vec::new(),
+        };
+        if root {
+            said.extend(self.delivery.track(&v));
         }
+        said
+    }
+
+    fn alarm(&mut self, key: &str) -> Vec<Said> {
+        self.delivery.alarm(key)
     }
 
     fn interrupt(&mut self) -> Vec<Said> {
@@ -336,6 +344,7 @@ impl Protocol for Stream {
                 self.message(prompt.text, false)
             }
             Command::Steer(prompt) => self.message(prompt, true),
+            Command::StopTask(id) => self.tasks.stop(&id),
             Command::Compact => self.message("/compact".to_owned(), false),
             Command::Inspect(topic) => self.change(Control::Inspect(topic), &inspect::request(topic)),
             Command::SetMode(requested) => {

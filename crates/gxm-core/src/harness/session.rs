@@ -1,6 +1,7 @@
 //! Each session owns its protocol, its native thread and the outstanding requests on that thread.
 
 use std::collections::BTreeMap;
+use std::time::Duration;
 
 use super::{Ask, AskId, Command, Ending, Event};
 
@@ -23,6 +24,7 @@ pub enum Input {
     Stop,
     Close,
     Deadline,
+    Alarm(String),
     Failed(String),
     Exited { code: Option<i32>, stderr: String },
 }
@@ -31,6 +33,8 @@ pub enum Input {
 pub enum Effect {
     Write(String),
     Emit(Event),
+    /// Feed `Input::Alarm(key)` back after this long. The runner owns the clock.
+    Alarm(Duration, String),
     /// The runner reaps the process group before publishing the final event.
     Finish(Ending),
 }
@@ -43,6 +47,8 @@ pub enum Said {
     TurnStarted,
     AwaitTurn,
     TurnEnded(Ending),
+    /// Call [`Protocol::alarm`] with this key after this long.
+    Alarm(Duration, String),
 }
 
 pub trait Protocol: Send {
@@ -55,6 +61,9 @@ pub trait Protocol: Send {
         vec![Said::Event(Event::Warning("The requested action is unavailable in this session.".to_owned()))]
     }
     fn interrupt(&mut self) -> Vec<Said> {
+        Vec::new()
+    }
+    fn alarm(&mut self, _key: &str) -> Vec<Said> {
         Vec::new()
     }
 }
@@ -246,6 +255,7 @@ impl Machine {
                     self.state = State::Starting;
                 }
                 Said::Reply(line) => out.push(Effect::Write(line)),
+                Said::Alarm(after, key) => out.push(Effect::Alarm(after, key)),
                 Said::Event(Event::Resolved(id)) => self.resolve(id, out),
                 Said::Event(e) => {
                     match &e {
@@ -288,6 +298,10 @@ pub fn step(m: &mut Machine, input: Input) -> Vec<Effect> {
             m.settle(said, &mut out);
         }
         Input::Command(command) => m.command(command, &mut out),
+        Input::Alarm(key) => {
+            let said = m.protocol.alarm(&key);
+            m.settle(said, &mut out);
+        }
         Input::Interrupt => m.stop(!m.ongoing, &mut out),
         Input::Stop | Input::Close => m.stop(true, &mut out),
         Input::Deadline if m.state == State::Waiting => {
@@ -330,6 +344,7 @@ mod tests {
             match line {
                 "go" => vec![Said::TurnStarted],
                 "done" => vec![Said::TurnEnded(Ending::Completed)],
+                "slow" => vec![Said::Alarm(Duration::from_secs(3), "tool".into())],
                 "ask" => vec![Said::Event(Event::Ask(Ask {
                     id: AskId::fresh(),
                     request: Request::Approval {
@@ -349,6 +364,9 @@ mod tests {
         }
         fn interrupt(&mut self) -> Vec<Said> {
             vec![Said::Reply("interrupt".to_owned())]
+        }
+        fn alarm(&mut self, key: &str) -> Vec<Said> {
+            vec![Said::Reply(format!("alarm {key}"))]
         }
     }
 
@@ -372,6 +390,16 @@ mod tests {
         assert!(
             matches!(&step(&mut m, Input::Deadline)[..], [Effect::Finish(Ending::Failed(why))] if why.contains("confirm"))
         );
+    }
+
+    #[test]
+    fn an_alarm_comes_back_to_the_protocol_and_a_stopping_turn_writes_nothing_for_it() {
+        let mut m = begin(true);
+        step(&mut m, Input::Line("go".into()));
+        assert_eq!(step(&mut m, Input::Line("slow".into())), [Effect::Alarm(Duration::from_secs(3), "tool".into())]);
+        assert_eq!(step(&mut m, Input::Alarm("tool".into())), [Effect::Write("alarm tool".into())]);
+        assert_eq!(step(&mut m, Input::Interrupt), [Effect::Write("interrupt".into())]);
+        assert!(step(&mut m, Input::Alarm("tool".into())).is_empty());
     }
 
     #[test]
