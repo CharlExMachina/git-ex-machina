@@ -25,6 +25,7 @@ pub(super) struct Stream {
     pub effort: Option<String>,
     pub requested: RuntimeMode,
     pub planning: bool,
+    pub(super) summaries: Option<bool>,
     uncertain: bool,
     pub calls: Calls,
     /// What the turn said about limits and sign-in, for its result.
@@ -53,6 +54,7 @@ impl Stream {
             effort: None,
             requested: RuntimeMode::ApprovalRequired,
             planning: false,
+            summaries: None,
             uncertain: false,
             calls: Calls::default(),
             seen: Default::default(),
@@ -134,6 +136,18 @@ impl Stream {
                     return vec![Said::TurnEnded(Ending::Failed(why.into()))];
                 }
                 self.message(prompt, false)
+            }
+            Some("gxm-settings") if self.summaries.is_none() => {
+                let settings = &reply["response"]["effective"];
+                let enabled = settings["alwaysThinkingEnabled"] != false && settings["showThinkingSummaries"] != false;
+                self.summaries = Some(enabled);
+                if enabled && reply["subtype"] == "success" && settings.is_object() {
+                    // Only change display. The profile controls its own thinking budget.
+                    let request = json!({"subtype":"set_max_thinking_tokens","thinking_display":"summarized"});
+                    vec![control("gxm-summaries", &request)]
+                } else {
+                    Vec::new()
+                }
             }
             Some(id) if self.waiting.as_ref().is_some_and(|(key, _)| key == id) => {
                 let Some((_, setting)) = self.waiting.take() else { return Vec::new() };
@@ -276,10 +290,8 @@ impl Protocol for Stream {
     }
 
     fn open(&mut self) -> Vec<Said> {
-        // An older CLI can decline this without rejecting the launch. Omit
-        // max_thinking_tokens to leave the person's budget alone.
-        let summaries = json!({"subtype":"set_max_thinking_tokens","thinking_display":"summarized"});
-        vec![Said::Reply(initialize()), control("gxm-summaries", &summaries)]
+        // The prompt waits only for initialize. Older versions may ignore get_settings.
+        vec![Said::Reply(initialize()), control("gxm-settings", &json!({"subtype":"get_settings"}))]
     }
 
     fn line(&mut self, line: &str) -> Vec<Said> {

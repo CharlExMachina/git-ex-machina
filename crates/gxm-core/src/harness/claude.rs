@@ -258,9 +258,12 @@ impl Stream {
                         out.push(self.text(t));
                     }
                 }
-                Some("thinking") => {
+                Some("thinking") if self.summaries != Some(false) => {
                     if let Some(t) = block["thinking"].as_str().map(str::trim).filter(|t| !t.is_empty()) {
-                        out.push(Said::Event(Event::Thinking { item: format!("{id}:{n}"), text: t.to_owned() }));
+                        out.push(Said::Event(Event::Thinking {
+                            item: format!("{id}:{n}"),
+                            text: super::redact::redact(t),
+                        }));
                     }
                 }
                 Some("tool_use") if block["name"] == "TodoWrite" => out.extend(control::todos(&block["input"])),
@@ -307,7 +310,7 @@ mod tests {
         assert_eq!(first, &Said::Reply(initialize()));
         let control: Value = serde_json::from_str(optional).unwrap();
         assert_eq!(control["type"], "control_request");
-        assert_eq!(control["request"], json!({"subtype":"set_max_thinking_tokens","thinking_display":"summarized"}));
+        assert_eq!(control["request"], json!({"subtype":"get_settings"}));
         let refused = json!({"type":"control_response","response":{
             "request_id":control["request_id"],"subtype":"error","error":"Unknown control request"
         }});
@@ -320,6 +323,35 @@ mod tests {
             (Some("user"), Some("Resolve the conflicts"))
         );
         assert!(s.line(&refused.to_string()).is_empty());
+    }
+
+    #[test]
+    fn claude_summaries_follow_the_profiles_effective_settings() {
+        for (effective, enabled) in [
+            (json!({}), true),
+            (json!({"alwaysThinkingEnabled":false}), false),
+            (json!({"showThinkingSummaries":false}), false),
+            (json!({"alwaysThinkingEnabled":false, "showThinkingSummaries":true}), false),
+        ] {
+            let mut s = Stream::new("Please read");
+            s.open();
+            let reply=json!({"type":"control_response","response":{"request_id":"gxm-settings","subtype":"success","response":{"effective":effective}}}).to_string();
+            let out = s.line(&reply);
+            if enabled {
+                let [Said::Reply(raw)] = out.as_slice() else { panic!("a summary request: {out:?}") };
+                let msg: Value = serde_json::from_str(raw).unwrap();
+                assert_eq!(
+                    msg["request"],
+                    json!({"subtype":"set_max_thinking_tokens","thinking_display":"summarized"})
+                );
+            } else {
+                assert!(out.is_empty(), "{out:?}");
+            }
+            assert!(s.line(&reply).is_empty(), "a duplicate reply has no effect");
+            let said = s.line(READS);
+            assert_eq!(said.iter().any(|event| matches!(event, Said::Event(Event::Thinking { .. }))), enabled);
+            assert!(said.iter().any(|event| matches!(event, Said::Event(Event::Text(_)))));
+        }
     }
 
     #[test]
