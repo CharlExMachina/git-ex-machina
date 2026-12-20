@@ -15,6 +15,7 @@ mod codex;
 mod event;
 mod interaction;
 mod probe;
+mod process;
 mod run;
 pub mod session;
 
@@ -185,6 +186,15 @@ pub fn prefer(env: &Env, harness: Harness) -> Result<(), String> {
 /// Starts `harness` on `start`. Its events arrive on the returned [`Session`]; `wake` runs after
 /// each one lands (a window's waker, or nothing).
 pub fn start(env: &Env, harness: Harness, start: &Start, wake: Wake) -> Result<Session, String> {
+    open(env, harness, start, wake, false)
+}
+
+/// Keep the provider connection open between turns. Send a prompt when TurnEnded arrives.
+pub fn connect(env: &Env, harness: Harness, start: &Start, wake: Wake) -> Result<Session, String> {
+    open(env, harness, start, wake, true)
+}
+
+fn open(env: &Env, harness: Harness, start: &Start, wake: Wake, ongoing: bool) -> Result<Session, String> {
     let d = harness.driver();
     let program = env
         .which(d.binary())
@@ -193,5 +203,5 @@ pub fn start(env: &Env, harness: Harness, start: &Start, wake: Wake) -> Result<S
         return Err(format!("{} isn't a folder", start.dir.display()));
     }
     let (args, protocol) = d.launch(start);
-    run::spawn(env, harness, start, run::Launch { program, args, protocol }, wake)
+    run::spawn(env, harness, start, run::Launch { program, args, protocol }, wake, ongoing)
 }

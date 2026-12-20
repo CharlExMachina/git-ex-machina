@@ -161,7 +161,9 @@ impl Protocol for Stream {
         let Ok(v) = serde_json::from_str::<Value>(line) else { return Vec::new() };
         let text = |v: &Value| v.as_str().unwrap_or_default().to_owned();
         match (v["type"].as_str(), v["subtype"].as_str()) {
-            (Some("system"), Some("init")) => vec![Said::Event(Event::Started { session: text(&v["session_id"]) })],
+            (Some("system"), Some("init")) => {
+                vec![Said::Event(Event::Started { session: text(&v["session_id"]) }), Said::TurnStarted]
+            }
             (Some("system"), Some("api_retry")) => {
                 vec![Said::Event(Event::Warning("Claude's API is busy; retrying".to_owned()))]
             }
@@ -324,6 +326,7 @@ mod tests {
             said,
             [
                 Said::Event(Event::Started { session: "473fb58f-85a3-4f21-b9d3-b1fdf5ef41f9".to_owned() }),
+                Said::TurnStarted,
                 Said::Event(Event::Text("I'll read both files simultaneously!".to_owned())),
                 Said::Event(Event::Tool(Tool { name: "Read".to_owned(), detail: "/tmp/w/package.json".to_owned() })),
                 Said::Event(Event::Edit(vec![FileEdit { path: "src/lib.rs".to_owned(), change: Change::Modified }])),

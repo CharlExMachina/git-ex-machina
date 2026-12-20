@@ -15,6 +15,7 @@ ureq.workspace = true
 keyring.workspace = true
 dryoc.workspace = true
 base64.workspace = true
+nix.workspace = true
 
 [dev-dependencies]
 gxm-world.workspace = true

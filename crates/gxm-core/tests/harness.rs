@@ -115,3 +115,45 @@ fn a_session_the_person_stops_ends_stopped() {
     s.stop();
     assert_eq!(drain(&s), [Event::Ended(Ending::Stopped)]);
 }
+
+#[test]
+fn stopping_an_agent_also_stops_its_tools_before_reporting_stopped() {
+    let w = World::new();
+    w.install_tool("claude", r#"#!/bin/sh
+case "$1" in
+    --version) echo '2.1.353 (Claude Code)'; exit 0 ;;
+    auth) echo '{"loggedIn":true}'; exit 0 ;;
+esac
+while IFS= read -r line; do
+    case "$line" in
+        *'"subtype":"initialize"'*)
+            id=${line#*\"request_id\":\"}; id=${id%%\"*}
+            printf '%s%s%s\n' '{"type":"control_response","response":{"subtype":"success","request_id":"' "$id" '","response":{}}}' ;;
+        *'"type":"user"'*)
+            (trap '' TERM; /bin/sleep 0.6; echo "late edit" > unwanted) &
+            echo '{"type":"system","subtype":"init","session_id":"tool-group","permissionMode":"default"}' ;;
+        *'"subtype":"interrupt"'*)
+            echo '{"type":"result","subtype":"error_during_execution","is_error":true,"terminal_reason":"aborted_streaming","session_id":"tool-group"}'
+            exit 0 ;;
+    esac
+done
+"#);
+    let s = start(&w, Harness::ClaudeCode);
+    assert!(matches!(s.next_event(Duration::from_secs(5)), Some(Event::Started { .. })));
+    s.stop();
+    let events = drain(&s);
+    assert_eq!(events.last(), Some(&Event::Ended(Ending::Stopped)), "{events:?}");
+    std::thread::sleep(Duration::from_millis(750));
+    assert!(!w.code().join("site/unwanted").exists(), "a tool edited the worktree after Stop");
+}
+
+#[test]
+fn stop_during_an_unresponsive_handshake_is_bounded_even_when_the_pipe_fills() {
+    let w = World::new();
+    w.install_tool("claude", "#!/bin/sh\ntrap '' TERM\n/bin/sleep 30\n");
+    let request = Start { dir: w.env().home.clone(), prompt: "x".repeat(256 * 1024), ..Start::default() };
+    let session = harness::start(w.env(), Harness::ClaudeCode, &request, Box::new(|| {})).unwrap();
+    session.stop();
+    assert_eq!(session.next_event(Duration::from_secs(5)), Some(Event::Ended(Ending::Stopped)));
+    assert_eq!(session.next_event(Duration::from_secs(1)), None);
+}
