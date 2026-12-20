@@ -12,7 +12,7 @@ use std::time::{Duration, Instant};
 use async_signal::Signal;
 use futures_lite::{StreamExt as _, future};
 use gxm_core::env::Env;
-use gxm_core::harness::{Profile, Session, Start};
+use gxm_core::harness::{Profile, Session, Start, Startup};
 use nix::sys::termios::{self, LocalFlags, SetArg, Termios};
 
 use super::args::Options;
@@ -32,7 +32,8 @@ enum Msg {
 }
 
 pub fn converse(env: &Env, o: Options, chat: bool, out: &mut impl Write) -> Result<(), String> {
-    let signals = Signals::catch()?;
+    let (signals, scoped) = Signals::catch(env)?;
+    let env = &scoped;
     let agent = super::agent(env, o.agent, o.profile.as_deref())?;
     let interactive = io::stdin().is_terminal() && io::stdout().is_terminal();
     let (tx, rx) = mpsc::channel();
@@ -152,13 +153,18 @@ impl Drop for Waker {
     }
 }
 
-/// Ctrl-C, SIGTERM and SIGHUP as messages rather than deaths. Until a session starts there is
-/// nothing to wind down, so they end gxm at once, as they would any command. Handlers, unlike a
-/// blocked mask, don't pass to the agent: it and its tools start with the default ones.
+pub fn discovery(env: &Env) -> Result<Env, String> {
+    Signals::catch(env).map(|(_, env)| env)
+}
+
+/// Catch signals without blocking them in the agent or its tools. Until a
+/// session takes ownership, Stop applies to every step of the launch.
 struct Signals(Arc<Mutex<Option<Sender<Msg>>>>);
 
 impl Signals {
-    fn catch() -> Result<Signals, String> {
+    fn catch(env: &Env) -> Result<(Signals, Env), String> {
+        let startup = Startup::default();
+        let scoped = startup.bind(env);
         let mut caught = async_signal::Signals::new([Signal::Int, Signal::Term, Signal::Hup])
             .map_err(|e| format!("couldn't take over Ctrl-C: {e}"))?;
         let to = Arc::new(Mutex::new(None::<Sender<Msg>>));
@@ -170,21 +176,21 @@ impl Signals {
                     Some(tx) => {
                         tx.send(Msg::Signal(signal)).ok();
                     }
-                    None => std::process::exit(128 + signal as i32),
+                    None => {
+                        startup.cancel();
+                        std::process::exit(128 + signal as i32);
+                    }
                 }
             }
         });
-        Ok(Signals(to))
+        Ok((Signals(to), scoped))
     }
 
-    /// Starts the session while holding signals back, so one can't end gxm with an agent just
-    /// started and no one to stop it.
     fn open(&self, env: &Env, agent: &Profile, start: &Start, chat: bool, tx: &Sender<Msg>) -> Result<Session, String> {
-        let mut live = self.0.lock().unwrap_or_else(PoisonError::into_inner);
         let waker = Waker(tx.clone());
         let wake = Box::new(move || waker.ring());
         let session = agent.open(env, start, wake, chat)?;
-        *live = Some(tx.clone());
+        *self.0.lock().unwrap_or_else(PoisonError::into_inner) = Some(tx.clone());
         Ok(session)
     }
 }

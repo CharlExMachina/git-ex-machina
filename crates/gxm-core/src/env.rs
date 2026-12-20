@@ -43,6 +43,7 @@ pub struct Env {
     pub path: Vec<PathBuf>,
     pub(crate) shell: Option<PathBuf>,
     pub(crate) login_path: Arc<OnceLock<Vec<PathBuf>>>,
+    pub(crate) agent_startup: Option<crate::harness::Startup>,
     pub(crate) agent_config: Option<(crate::harness::ConfigBinding, PathBuf)>,
 }
 
@@ -217,6 +218,7 @@ impl Env {
             ui_thread: None,
             shell,
             login_path: Arc::default(),
+            agent_startup: None,
             agent_config: None,
         }
     }
@@ -236,6 +238,7 @@ impl Env {
             path: vec![home.join(".local/bin")],
             shell: None,
             login_path: Arc::default(),
+            agent_startup: None,
             agent_config: None,
             ui_thread: None,
         }

@@ -18,7 +18,7 @@ pub(super) struct Process {
     stderr: mpsc::Receiver<String>,
 }
 
-#[derive(Clone)]
+#[derive(Clone, Debug)]
 pub(super) struct Group(Arc<Mutex<Option<Pid>>>);
 
 impl Group {
@@ -30,11 +30,46 @@ impl Group {
     }
 }
 
+/// One launch may run the login shell, a status check and a catalog probe before
+/// starting a session. Cancelling it also prevents any later step from spawning.
+#[derive(Clone, Debug)]
+pub struct Startup(Arc<Mutex<Option<Vec<Group>>>>);
+
+impl Default for Startup {
+    fn default() -> Self {
+        Self(Arc::new(Mutex::new(Some(Vec::new()))))
+    }
+}
+
+impl Startup {
+    pub fn bind(&self, env: &crate::env::Env) -> crate::env::Env {
+        let mut scoped = env.clone();
+        scoped.agent_startup = Some(self.clone());
+        scoped
+    }
+
+    pub fn cancel(&self) {
+        if let Some(groups) = self.0.lock().unwrap_or_else(|e| e.into_inner()).take() {
+            for group in groups {
+                group.kill();
+            }
+        }
+    }
+}
+
 impl Process {
-    pub fn spawn(cmd: &mut Command) -> io::Result<Self> {
+    pub fn spawn(env: &crate::env::Env, cmd: &mut Command) -> io::Result<Self> {
+        let mut startup = env.agent_startup.as_ref().map(|s| s.0.lock().unwrap_or_else(|e| e.into_inner()));
+        if matches!(startup.as_deref(), Some(None)) {
+            return Err(io::Error::new(io::ErrorKind::Interrupted, "Agent startup was cancelled."));
+        }
         let mut child =
             cmd.stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped()).process_group(0).spawn()?;
         let group = Group(Arc::new(Mutex::new(Some(Pid::from_raw(child.id() as i32)))));
+        if let Some(Some(groups)) = startup.as_deref_mut() {
+            groups.push(group.clone());
+        }
+        drop(startup);
         let (tx, stderr) = mpsc::channel();
         if let Some(mut err) = child.stderr.take() {
             std::thread::spawn(move || {

@@ -45,9 +45,10 @@ Options (before the prompt):
 
 pub fn agents(env: &Env, args: &[String], out: &mut impl Write) -> Result<(), String> {
     match args.first().map(String::as_str) {
-        None => list(env, false, out),
-        Some("--json") if args.len() == 1 => list(env, true, out),
-        Some("models" | "login") => setup::run(env, args, out),
+        None => list(&live::discovery(env)?, false, out),
+        Some("--json") if args.len() == 1 => list(&live::discovery(env)?, true, out),
+        Some("models") => setup::run(&live::discovery(env)?, args, out),
+        Some("login") => setup::run(env, args, out),
         Some("profiles") => setup::profiles(env, &args[1..], out),
         Some("--help" | "-h" | "help") => out.write_all(USAGE.as_bytes()).map_err(|e| e.to_string()),
         Some("prefer") => {

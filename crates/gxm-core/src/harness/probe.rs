@@ -66,7 +66,7 @@ pub fn command(env: &Env, program: &Path) -> Command {
 fn open(env: &Env, program: &Path, args: &[&str]) -> Result<Process, Fault> {
     env.off_ui_thread(&format_args!("checking {}", program.display()));
     let mut cmd = command(env, program);
-    Process::spawn(cmd.args(args).current_dir(&env.home)).map_err(|e| Fault::Spawn(e.to_string()))
+    Process::spawn(env, cmd.args(args).current_dir(&env.home)).map_err(|e| Fault::Spawn(e.to_string()))
 }
 
 pub fn version(env: &Env, program: &Path, timeout: Duration) -> Result<String, Fault> {

@@ -84,7 +84,7 @@ pub(super) fn spawn(
     let mut cmd = super::probe::command(env, &launch.program);
     cmd.args(&launch.args).current_dir(&start.dir);
     let mut process =
-        Process::spawn(&mut cmd).map_err(|e| format!("couldn't start {}: {e}", launch.program.display()))?;
+        Process::spawn(env, &mut cmd).map_err(|e| format!("couldn't start {}: {e}", launch.program.display()))?;
     let group = process.group.clone();
     let (inputs, feed) = mpsc::channel();
     let (emit, events) = mpsc::channel();

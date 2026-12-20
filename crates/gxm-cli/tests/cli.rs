@@ -544,3 +544,43 @@ done
     assert!(!gxm_run(&w, &["agents", "--json", "extra"]).status.success());
     assert!(!gxm_run(&w, &["agents", "run", "--profile", "Work account", "test"]).status.success());
 }
+
+#[test]
+fn cancelling_during_discovery_stops_the_probe_and_never_opens_the_conversation() {
+    use nix::{
+        sys::signal::{self, Signal},
+        unistd::Pid,
+    };
+    use std::time::{Duration, Instant};
+    let w = World::new();
+    w.install_tool(
+        "claude",
+        r#"#!/bin/sh
+if test "$1" = "--version"; then
+  echo $$ > "$HOME/checking"
+  exec /bin/sleep 8
+fi
+echo ran > "$HOME/launched"
+"#,
+    );
+    let command = Live::start(&w, &["agents", "run", "--agent", "claude-code", "hello"]);
+    let deadline = Instant::now() + Duration::from_secs(5);
+    let pid = loop {
+        if let Ok(text) = std::fs::read_to_string(w.env().home.join("checking"))
+            && let Ok(pid) = text.trim().parse::<i32>()
+        {
+            break pid;
+        }
+        assert!(Instant::now() < deadline, "the agent never checked its installation");
+        std::thread::sleep(Duration::from_millis(10));
+    };
+    let started = Instant::now();
+    command.signal(Signal::SIGINT);
+    let (_, ok, _) = command.finish();
+    assert!(!ok && started.elapsed() < Duration::from_secs(2));
+    if !gone(&pid.to_string()) {
+        signal::kill(Pid::from_raw(pid), Signal::SIGKILL).ok();
+        panic!("the provider status check outlived gxm");
+    }
+    assert!(!w.env().home.join("launched").exists());
+}
