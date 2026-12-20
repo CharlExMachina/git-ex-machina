@@ -7,7 +7,7 @@ use serde_json::{Value, json};
 
 use super::tests::{CHILD, THREAD, TURN, asked, elsewhere, events, live, sent, warning};
 use crate::harness::session::Said;
-use crate::harness::{Answer, ApprovalKind, Choice, Command, Ending, Event, Question, Request, RuntimeMode};
+use crate::harness::{Answer, ApprovalKind, Choice, Command, Ending, Event, Grants, Question, Request, RuntimeMode};
 
 const APPROVAL: &str = r#"{"method":"item/commandExecution/requestApproval","id":0,"params":{"kind":"command","threadId":"01a0d5ed-65ea-7d42-b8e9-d06f045cfa86","turnId":"01a0d5ed-670e-7032-9a87-707c736491a6","itemId":"exec-27a5","startedAtMs":1,"environmentId":"local","command":"/bin/bash -lc \"printf x > x.txt\"","cwd":"<cwd>","commandActions":[{"type":"unknown","command":"printf x > x.txt"}]}}"#;
 const CHANGING: &str = r#"{"method":"item/started","params":{"item":{"type":"fileChange","id":"exec-114e","changes":[{"path":"<cwd>/.codex-probe-write-action.txt","kind":{"type":"add"},"diff":"codex app-server approval fixture.\n"}],"status":"inProgress"},"threadId":"01a0d5ed-65ea-7d42-b8e9-d06f045cfa86","turnId":"01a0d5ed-670e-7032-9a87-707c736491a6","startedAtMs":1}}"#;
@@ -55,7 +55,7 @@ fn command_approvals_are_asked_in_every_mode_and_answered_in_codexs_words() {
                 Request::Approval {
                     kind: ApprovalKind::Command,
                     detail: "/bin/bash -lc \"printf x > x.txt\"".to_owned(),
-                    allow_session: true
+                    grants: Grants::OnceOrSession
                 },
                 "{mode:?} asks a person: no mode grants by itself"
             );
@@ -71,7 +71,7 @@ fn command_approvals_are_asked_in_every_mode_and_answered_in_codexs_words() {
     let limited =
         APPROVAL.replace(r#""kind":"command","#, r#""kind":"command","availableDecisions":["accept","decline"],"#);
     let ask = asked(&s.feed(&limited));
-    assert!(matches!(ask.request, Request::Approval { allow_session: false, .. }));
+    assert!(matches!(ask.request, Request::Approval { grants: Grants::Once, .. }));
     let refused = s.p.command(Command::Answer(ask.id, Answer::AllowSession));
     assert_eq!(refused, [warning("That answer doesn't fit what Codex asked.")]);
     assert_eq!(result(&s.p.command(Command::Answer(ask.id, Answer::Allow)))["result"]["decision"], "accept");
@@ -80,7 +80,7 @@ fn command_approvals_are_asked_in_every_mode_and_answered_in_codexs_words() {
     let ask = asked(&s.feed(&as_id(&network, 2)));
     assert_eq!(
         ask.description(),
-        "Reach crates.io over the network\n/bin/bash -lc \"printf x > x.txt\"\nto fetch dependencies"
+        "Connect to crates.io over https\n/bin/bash -lc \"printf x > x.txt\"\nto fetch dependencies"
     );
 }
 
@@ -95,7 +95,7 @@ fn file_change_approvals_name_the_files_the_change_touches() {
             kind: ApprovalKind::Edit,
             detail: "Change files: added .codex-probe-write-action.txt\ncodex app-server approval fixture.\n"
                 .to_owned(),
-            allow_session: true
+            grants: Grants::OnceOrSession
         }
     );
     let reply = result(&s.p.command(Command::Answer(ask.id, Answer::AllowSession)));
@@ -136,7 +136,10 @@ fn a_permission_grant_is_exactly_what_was_asked_for_the_turn_or_the_session() {
     ] {
         let ask = asked(&s.feed(&request(id, &profile)));
         let detail = format!("More access: write {}/notes; read the project; network access\nto save notes", s.cwd);
-        assert_eq!(ask.request, Request::Approval { kind: ApprovalKind::Permissions, detail, allow_session: true });
+        assert_eq!(
+            ask.request,
+            Request::Approval { kind: ApprovalKind::Permissions, detail, grants: Grants::OnceOrSession }
+        );
         let reply = result(&s.p.command(Command::Answer(ask.id, answer)));
         assert_eq!(reply, json!({ "id": id, "result": { "permissions": grant, "scope": scope } }));
     }
@@ -209,7 +212,7 @@ fn an_mcp_servers_elicitation_is_answered_as_the_server_asked() {
     );
     let ask = asked(&s.feed(&tool));
     let detail = "codex_apps: Allow ChatGPT to use Linear?".to_owned();
-    assert_eq!(ask.request, Request::Approval { kind: ApprovalKind::Tool, detail, allow_session: true });
+    assert_eq!(ask.request, Request::Approval { kind: ApprovalKind::Tool, detail, grants: Grants::OnceOrSession });
     let reply = result(&s.p.command(Command::Answer(ask.id, Answer::AllowSession)));
     assert_eq!(reply["result"], json!({ "action": "accept", "content": {}, "_meta": { "persist": "session" } }));
 
@@ -272,7 +275,7 @@ fn an_mcp_servers_elicitation_is_answered_as_the_server_asked() {
     );
     let ask = asked(&s.feed(&link));
     let detail = "figma: Sign in to Figma\nhttps://figma.example/auth".to_owned();
-    assert_eq!(ask.request, Request::Approval { kind: ApprovalKind::Elicitation, detail, allow_session: false });
+    assert_eq!(ask.request, Request::Approval { kind: ApprovalKind::Elicitation, detail, grants: Grants::Once });
     assert_eq!(result(&s.p.command(Command::Answer(ask.id, Answer::Allow)))["result"], json!({ "action": "accept" }));
     let no = asked(&s.feed(&form.replace(r#""id":21"#, r#""id":23"#)));
     assert_eq!(result(&s.p.command(Command::Answer(no.id, Answer::Deny)))["result"], json!({ "action": "decline" }));
@@ -369,4 +372,43 @@ fn secrets_are_marked_and_duplicate_question_ids_are_declined() {
     frame["id"] = json!(15);
     frame["params"]["questions"].as_array_mut().unwrap().push(copy);
     assert_eq!(result(&s.feed(&frame.to_string()))["result"]["answers"], json!({}));
+}
+
+#[test]
+fn command_approval_includes_the_working_folder_and_every_extra_permission() {
+    let mut s = live(RuntimeMode::ApprovalRequired);
+    let mut v: Value = serde_json::from_str(APPROVAL).unwrap();
+    let params = &mut v["params"];
+    params["additionalPermissions"] = json!({"network":{"enabled":true},"fileSystem":{"write":["/other/files"]}});
+    params["cwd"] = json!("/other/checkout");
+    let ask = asked(&s.feed(&v.to_string()));
+    let text = ask.description();
+    assert!(text.contains("/other/checkout") && text.contains("/other/files") && text.contains("network"), "{text}");
+    v["id"] = json!(109);
+    v["params"]["additionalPermissions"]["futureScope"] = json!(true);
+    assert_eq!(result(&s.feed(&v.to_string()))["result"]["decision"], "decline");
+}
+
+#[test]
+fn every_command_answer_respects_the_offered_scope() {
+    let mut s = live(RuntimeMode::ApprovalRequired);
+    let mut f: Value = serde_json::from_str(APPROVAL).unwrap();
+    f["params"]["kind"] = json!("humanCommand");
+    let human = asked(&s.feed(&f.to_string()));
+    assert!(human.accepts(&Answer::Allow));
+    assert!(!human.accepts(&Answer::AllowSession));
+    f["id"] = json!(102);
+    f["params"]["kind"] = json!("command");
+    f["params"]["availableDecisions"] = json!(["acceptForSession", "decline"]);
+    let session = asked(&s.feed(&f.to_string()));
+    assert!(session.accepts(&Answer::AllowSession));
+    assert!(!session.accepts(&Answer::Allow));
+    f["id"] = json!(103);
+    f["params"]["availableDecisions"] = json!(["accept", "cancel"]);
+    let cancel = asked(&s.feed(&f.to_string()));
+    let reply = result(&s.p.command(Command::Answer(cancel.id, Answer::Deny)));
+    assert_eq!(reply["result"]["decision"], "cancel");
+    f["id"] = json!(104);
+    f["params"]["availableDecisions"] = json!(["decline"]);
+    assert_eq!(result(&s.feed(&f.to_string()))["result"]["decision"], "decline");
 }

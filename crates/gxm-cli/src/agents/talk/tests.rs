@@ -1,4 +1,4 @@
-use gxm_core::harness::{ApprovalKind, Choice, Question, Request, RuntimeMode, Tool};
+use gxm_core::harness::{ApprovalKind, Choice, Grants, Question, Request, RuntimeMode, Tool};
 
 use super::*;
 
@@ -27,7 +27,11 @@ fn typed(line: &str) -> Input {
 }
 
 fn approval(detail: &str, allow_session: bool) -> Ask {
-    let request = Request::Approval { kind: ApprovalKind::Command, detail: detail.to_owned(), allow_session };
+    let request = Request::Approval {
+        kind: ApprovalKind::Command,
+        detail: detail.to_owned(),
+        grants: Grants::with_session(allow_session),
+    };
     Ask { id: AskId::fresh(), request }
 }
 
@@ -91,6 +95,27 @@ fn with_no_one_at_the_terminal_every_request_is_refused_at_once() {
         acts,
         [Out::Send(Command::Answer(push.id, Answer::Deny)), Out::Send(Command::Answer(asked.id, Answer::Cancel))]
     );
+}
+
+#[test]
+fn a_session_grant_cannot_be_accepted_with_the_key_for_allow_once() {
+    let mut t = talk(Harness::Codex, true, true, true);
+    let id = AskId::fresh();
+    let ask = Ask {
+        id,
+        request: Request::Approval {
+            kind: ApprovalKind::Edit,
+            detail: "Write access to /work".into(),
+            grants: Grants::Session,
+        },
+    };
+    let (text, acts) = feed(&mut t, vec![started(), ev(Event::Ask(ask)), typed("a")]);
+    assert!(text.contains("s  allow for the rest of this session"), "{text}");
+    assert!(!text.contains("allow once"), "{text}");
+    assert!(text.ends_with("s or d › "), "{text}");
+    assert!(acts.is_empty());
+    let (_, acts) = feed(&mut t, vec![typed("s")]);
+    assert_eq!(acts, [Out::Send(Command::Answer(id, Answer::AllowSession))]);
 }
 
 #[test]

@@ -151,8 +151,28 @@ pub struct Ask {
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Request {
-    Approval { kind: ApprovalKind, detail: String, allow_session: bool },
+    Approval { kind: ApprovalKind, detail: String, grants: Grants },
     Questions(Vec<Question>),
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Grants {
+    Once,
+    OnceOrSession,
+    Session,
+}
+
+impl Grants {
+    pub fn with_session(offered: bool) -> Self {
+        if offered { Self::OnceOrSession } else { Self::Once }
+    }
+
+    pub fn once(self) -> bool {
+        self != Self::Session
+    }
+    pub fn session(self) -> bool {
+        self != Self::Once
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -200,8 +220,9 @@ impl Ask {
 
     pub fn accepts(&self, answer: &Answer) -> bool {
         match (&self.request, answer) {
-            (_, Answer::Deny | Answer::Cancel) | (Request::Approval { .. }, Answer::Allow) => true,
-            (Request::Approval { allow_session, .. }, Answer::AllowSession) => *allow_session,
+            (_, Answer::Deny | Answer::Cancel) => true,
+            (Request::Approval { grants, .. }, Answer::Allow) => grants.once(),
+            (Request::Approval { grants, .. }, Answer::AllowSession) => grants.session(),
             (Request::Questions(qs), Answer::Submit(values)) => {
                 !qs.is_empty()
                     && values.keys().all(|id| qs.iter().any(|q| &q.id == id))

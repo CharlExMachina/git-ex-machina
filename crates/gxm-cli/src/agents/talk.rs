@@ -11,7 +11,7 @@ mod command;
 use command::{HELP, Typed, argument, quote};
 
 use super::args;
-use super::ask::{self, Asking, Taken};
+use super::ask::{Asking, Taken};
 use super::screen::Screen;
 
 pub enum Input {
@@ -293,7 +293,7 @@ impl Talk {
 
     fn answer(&mut self, answer: Answer) {
         let Some(asking) = self.asks.pop_front() else { return };
-        self.say(ask::said(&answer));
+        self.say(asking.said(&answer));
         self.acts.push(Out::Send(Command::Answer(asking.id(), answer)));
         self.show_ask();
     }

@@ -319,7 +319,7 @@ fn warning(message: &str) -> Effect {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::harness::{Answer, ApprovalKind, Request};
+    use crate::harness::{Answer, ApprovalKind, Grants, Request};
 
     struct Echo;
     impl Protocol for Echo {
@@ -335,7 +335,7 @@ mod tests {
                     request: Request::Approval {
                         kind: ApprovalKind::Command,
                         detail: "git status".into(),
-                        allow_session: false,
+                        grants: Grants::Once,
                     },
                 }))],
                 _ => vec![Said::Event(Event::Text(line.to_owned()))],

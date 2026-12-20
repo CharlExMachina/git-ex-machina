@@ -3,7 +3,7 @@
 
 use std::collections::BTreeMap;
 
-use gxm_core::harness::{Answer, ApprovalKind, Ask, AskId, Question, Request};
+use gxm_core::harness::{Answer, ApprovalKind, Ask, AskId, Grants, Question, Request};
 
 use super::screen::exact;
 
@@ -31,6 +31,16 @@ impl Asking {
         matches!(&self.ask.request, Request::Questions(qs) if qs.get(self.at).is_some_and(|q| q.secret))
     }
 
+    pub fn said(&self, answer: &Answer) -> &'static str {
+        if matches!(answer, Answer::Allow)
+            && matches!(self.ask.request, Request::Approval { kind: ApprovalKind::Permissions, .. })
+        {
+            "  allowed for this turn"
+        } else {
+            said(answer)
+        }
+    }
+
     pub fn dismiss(&self) -> Answer {
         match &self.ask.request {
             Request::Approval { kind: ApprovalKind::Elicitation, .. } | Request::Questions(_) => Answer::Cancel,
@@ -45,10 +55,16 @@ impl Asking {
     /// The request in full, with the choices it offers.
     pub fn show(&self, agent: &str) -> String {
         match &self.ask.request {
-            Request::Approval { kind, detail, allow_session } => {
+            Request::Approval { kind, detail, grants } => {
                 let mut text = approval(agent, *kind, detail);
-                text.push_str("  a  allow once\n");
-                if *allow_session {
+                if grants.once() {
+                    text.push_str(if *kind == ApprovalKind::Permissions {
+                        "  a  allow for this turn\n"
+                    } else {
+                        "  a  allow once\n"
+                    });
+                }
+                if grants.session() {
                     text.push_str("  s  allow for the rest of this session\n");
                 }
                 text.push_str("  d  deny");
@@ -76,8 +92,9 @@ impl Asking {
     /// What to type, after other output has pushed the request up the screen.
     pub fn hint(&self) -> &'static str {
         match &self.ask.request {
-            Request::Approval { allow_session: true, .. } => "a, s or d › ",
-            Request::Approval { allow_session: false, .. } => "a or d › ",
+            Request::Approval { grants: Grants::OnceOrSession, .. } => "a, s or d › ",
+            Request::Approval { grants: Grants::Once, .. } => "a or d › ",
+            Request::Approval { grants: Grants::Session, .. } => "s or d › ",
             Request::Questions(_) => "› ",
         }
     }
@@ -85,12 +102,13 @@ impl Asking {
     pub fn take(&mut self, line: &str) -> Taken {
         let line = if self.hidden() { line } else { line.trim() };
         match &self.ask.request {
-            Request::Approval { allow_session, .. } => match line.to_lowercase().as_str() {
-                "a" | "allow" => Taken::Answer(Answer::Allow),
-                "s" | "session" if *allow_session => Taken::Answer(Answer::AllowSession),
+            Request::Approval { grants, .. } => match line.to_lowercase().as_str() {
+                "a" | "allow" if grants.once() => Taken::Answer(Answer::Allow),
+                "s" | "session" if grants.session() => Taken::Answer(Answer::AllowSession),
                 "s" | "session" => Taken::Again("This can't be allowed for the whole session: a or d".to_owned()),
                 "d" | "deny" => Taken::Answer(Answer::Deny),
-                _ if *allow_session => {
+                _ if !grants.once() => Taken::Again("Type s for this session, or d to deny".into()),
+                _ if grants.session() => {
                     Taken::Again("Type a to allow once, s for this session, or d to deny".to_owned())
                 }
                 _ => Taken::Again("Type a to allow once, or d to deny".to_owned()),
@@ -157,7 +175,7 @@ fn approval(agent: &str, kind: ApprovalKind, detail: &str) -> String {
     text
 }
 
-pub fn said(answer: &Answer) -> &'static str {
+fn said(answer: &Answer) -> &'static str {
     match answer {
         Answer::Allow => "  allowed once",
         Answer::AllowSession => "  allowed for the rest of this session",
@@ -216,7 +234,11 @@ mod tests {
         let detail = "git push --force \\\n  origin main".to_owned();
         Asking::new(Ask {
             id: AskId::fresh(),
-            request: Request::Approval { kind: ApprovalKind::Command, detail, allow_session },
+            request: Request::Approval {
+                kind: ApprovalKind::Command,
+                detail,
+                grants: Grants::with_session(allow_session),
+            },
         })
     }
 

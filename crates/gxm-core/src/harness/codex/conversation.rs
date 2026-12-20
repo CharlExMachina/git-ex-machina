@@ -325,7 +325,7 @@ impl Conversation {
         let changes = child.map_or(&self.turn.changes, |c| &c.changes);
         let mut asked = match asks::read(kind, params, &self.cwd, changes) {
             Ok(asked) => asked,
-            Err(why) => return asks::refuse(rpc, kind, why),
+            Err(why) => return asks::refuse(rpc, kind, params, why),
         };
         let Phase::Live(live) = &self.phase else {
             return asked.refuse(rpc, "Declined a request from a turn that's over");
@@ -465,7 +465,7 @@ impl Protocol for Conversation {
 
     fn open(&mut self) -> Vec<Said> {
         let mut params = client();
-        params["capabilities"] = json!({"experimentalApi":true});
+        params["capabilities"] = json!({"experimentalApi":true,"requiredHumanApproval":true});
         vec![self.call(Call::Initialize, "initialize", params)]
     }
 

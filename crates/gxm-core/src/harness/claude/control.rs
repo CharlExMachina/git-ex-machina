@@ -4,7 +4,7 @@ use serde_json::{Value, json};
 
 use super::super::form::Form;
 use super::super::session::Said;
-use super::super::{Answer, ApprovalKind, Ask, AskId, Choice, Event, Question, Request, Step, StepStatus};
+use super::super::{Answer, ApprovalKind, Ask, AskId, Choice, Event, Grants, Question, Request, Step, StepStatus};
 
 #[derive(Default)]
 pub(super) struct Controls(HashMap<AskId, Pending>);
@@ -186,7 +186,7 @@ fn tool(req: &Value) -> Option<(Request, Reply)> {
         Some(json!({"type":"addRules","behavior":"allow","destination":"session","rules":[rule]}))
     });
     Some((
-        Request::Approval { kind, detail, allow_session: rule.is_some() },
+        Request::Approval { kind, detail, grants: Grants::with_session(rule.is_some()) },
         Reply::Tool { input: input.clone(), rule },
     ))
 }
@@ -213,7 +213,7 @@ fn elicitation(req: &Value) -> Option<(Request, Reply)> {
         }
     }
     Some((
-        Request::Approval { kind: ApprovalKind::Elicitation, detail, allow_session: false },
+        Request::Approval { kind: ApprovalKind::Elicitation, detail, grants: Grants::Once },
         Reply::Elicitation(Form::default()),
     ))
 }

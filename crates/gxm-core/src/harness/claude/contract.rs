@@ -1,5 +1,5 @@
 use super::*;
-use crate::harness::{Answer, Command, Request};
+use crate::harness::{Answer, Command, Grants, Request};
 
 fn ask(stream: &mut Stream, id: &str, request: &Value) -> crate::harness::Ask {
     let frame = json!({"type":"control_request","request_id":id,"request":request});
@@ -21,7 +21,7 @@ fn the_actual_write_request_is_answered_without_changing_its_input() {
         "description":"Write note.txt","tool_use_id":"tool1",
         "permission_suggestions":[{"type":"setMode","mode":"acceptEdits","destination":"session"}]});
     let a = ask(&mut s, "first", &request);
-    assert!(matches!(a.request, Request::Approval { allow_session: false, .. }));
+    assert!(matches!(a.request, Request::Approval { grants: Grants::Once, .. }));
     let reply = response(&s.command(Command::Answer(a.id, Answer::Deny)));
     assert_eq!(reply["response"]["request_id"], "first");
     assert_eq!(reply["response"]["response"]["behavior"], "deny");

@@ -13,7 +13,7 @@ use serde_json::{Map, Value, json};
 
 use crate::harness::event::Event;
 use crate::harness::session::Said;
-use crate::harness::{Answer, ApprovalKind, Ask, AskId, Choice, Question, Request};
+use crate::harness::{Answer, ApprovalKind, Ask, AskId, Choice, Grants, Question, Request};
 
 /// A request Codex can make of a client.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -78,7 +78,11 @@ impl Asked {
 
     /// Refuses it in Codex's terms, with a warning that says what was refused and why.
     pub(super) fn refuse(&self, rpc: &Value, why: &str) -> Vec<Said> {
-        vec![reply(rpc, self.kind.refusal()), warn(format!("{why}: {}", self.ask.description()))]
+        let answer = match self.reply {
+            Reply::Decision(refusal) => refusal.reply(false),
+            _ => self.kind.refusal(),
+        };
+        vec![reply(rpc, answer), warn(format!("{why}: {}", self.ask.description()))]
     }
 }
 
@@ -91,15 +95,18 @@ pub(super) fn read(kind: Kind, p: &Value, cwd: &Path, changes: &HashMap<String, 
         return Err(unreadable("no turn"));
     }
     let (request, reply) = match kind {
-        Kind::Command => (command(p), Reply::Decision),
-        Kind::FileChange => (file_change(p, cwd, changes), Reply::Decision),
+        Kind::Command => command(p, cwd)?,
+        Kind::FileChange => (file_change(p, cwd, changes), Reply::Decision(Refusal::Either)),
         Kind::Permissions => {
             let profile: Profile = serde_json::from_value(p["permissions"].clone())
                 .map_err(|e| format!("Declined permissions git-ex-machina can't read ({e})"))?;
             let reason = p["reason"].as_str().filter(|r| !r.trim().is_empty());
             let detail =
                 format!("More access: {}", profile.describe()) + &reason.map(|r| format!("\n{r}")).unwrap_or_default();
-            (Request::Approval { kind: ApprovalKind::Permissions, detail, allow_session: true }, Reply::Grant(profile))
+            (
+                Request::Approval { kind: ApprovalKind::Permissions, detail, grants: Grants::OnceOrSession },
+                Reply::Grant(profile),
+            )
         }
         Kind::Elicitation => elicitation(p).map_err(|what| unreadable(&what))?,
         Kind::UserInput => (questions(p).ok_or_else(|| unreadable("its questions"))?, Reply::Answers),
@@ -109,8 +116,9 @@ pub(super) fn read(kind: Kind, p: &Value, cwd: &Path, changes: &HashMap<String, 
 }
 
 /// Refuses a request that couldn't be read, so Codex never waits on it.
-pub(super) fn refuse(rpc: &Value, kind: Kind, why: String) -> Vec<Said> {
-    vec![reply(rpc, kind.refusal()), warn(why)]
+pub(super) fn refuse(rpc: &Value, kind: Kind, params: &Value, why: String) -> Vec<Said> {
+    let response = if kind == Kind::Command { Refusal::offered(params).reply(false) } else { kind.refusal() };
+    vec![reply(rpc, response), warn(why)]
 }
 
 /// Answers a request no client is expected to understand.
@@ -129,21 +137,80 @@ fn warn(why: impl Into<String>) -> Said {
     Said::Event(Event::Warning(why.into()))
 }
 
-fn command(p: &Value) -> Request {
-    let command = p["command"].as_str().filter(|c| !c.trim().is_empty());
-    let mut detail = match (p["networkApprovalContext"]["host"].as_str(), command) {
-        (Some(host), Some(c)) => format!("Reach {host} over the network\n{c}"),
-        (Some(host), None) => format!("Reach {host} over the network"),
-        (None, Some(c)) => c.to_owned(),
-        (None, None) => "Run a command".to_owned(),
-    };
-    if let Some(reason) = p["reason"].as_str().filter(|r| !r.trim().is_empty()) {
-        detail = format!("{detail}\n{reason}");
+#[derive(Clone, Copy)]
+enum Refusal {
+    Either,
+    Decline,
+    Cancel,
+}
+
+fn offered(p: &Value, choice: &str) -> bool {
+    p["availableDecisions"].as_array().is_none_or(|v| v.iter().any(|c| c == choice))
+}
+
+impl Refusal {
+    fn offered(p: &Value) -> Self {
+        match (offered(p, "decline"), offered(p, "cancel")) {
+            (true, true) => Self::Either,
+            (false, true) => Self::Cancel,
+            _ => Self::Decline,
+        }
     }
-    // Codex lists what it accepts only when it limits them.
-    let offered = p["availableDecisions"].as_array();
-    let allow_session = offered.is_none_or(|d| d.iter().any(|d| d == "acceptForSession"));
-    Request::Approval { kind: ApprovalKind::Command, detail, allow_session }
+
+    fn reply(self, cancel: bool) -> Value {
+        let cancel = match self {
+            Self::Either => cancel,
+            Self::Decline => false,
+            Self::Cancel => true,
+        };
+        json!({"decision":if cancel {"cancel"}else{"decline"}})
+    }
+}
+
+fn command(p: &Value, cwd: &Path) -> Result<(Request, Reply), String> {
+    let checkpoint = match p["kind"].as_str() {
+        None | Some("command" | "writeStdin") => false,
+        Some("humanCommand") => true,
+        _ => return Err("Declined an unknown Codex command type.".into()),
+    };
+    let grants = match (offered(p, "accept"), !checkpoint && offered(p, "acceptForSession")) {
+        (true, session) => Grants::with_session(session),
+        (false, true) => Grants::Session,
+        (false, false) => return Err("Codex did not offer a supported approval.".into()),
+    };
+    let mut parts = Vec::new();
+    if let Some(host) = p["networkApprovalContext"]["host"].as_str().filter(|s| !s.is_empty()) {
+        let protocol = p["networkApprovalContext"]["protocol"].as_str().unwrap_or("network");
+        parts.push(format!("Connect to {host} over {protocol}"));
+    }
+    if let Some(text) = p["command"].as_str().filter(|s| !s.trim().is_empty()) {
+        if p["kind"] == "writeStdin" {
+            parts.push("Send to a running terminal".into());
+        }
+        parts.push(text.to_owned());
+    }
+    if parts.is_empty() {
+        return Err("Codex did not identify the command or network destination.".into());
+    }
+    if let Some(dir) = p["cwd"].as_str().filter(|d| !d.is_empty() && Path::new(d) != cwd) {
+        parts.push(format!("Working folder: {dir}"));
+    }
+    if let Some(id) = p["environmentId"].as_str().filter(|id| *id != "local") {
+        parts.push(format!("Environment: {id}"));
+    }
+    if !p["additionalPermissions"].is_null() {
+        let profile: Profile = serde_json::from_value(p["additionalPermissions"].clone())
+            .map_err(|_| "Declined a command with unrecognized extra permissions.")?;
+        parts.push(format!("More access: {}", profile.describe()));
+    }
+    if let Some(reason) = p["reason"].as_str().filter(|s| !s.trim().is_empty()) {
+        parts.push(reason.into());
+    }
+    let refusal = Refusal::offered(p);
+    if matches!(refusal, Refusal::Cancel) {
+        parts.push("Declining stops this turn.".into());
+    }
+    Ok((Request::Approval { kind: ApprovalKind::Command, detail: parts.join("\n"), grants }, Reply::Decision(refusal)))
 }
 
 /// A file change names only its item, so the files are the ones that item said it changes.
@@ -154,14 +221,16 @@ fn file_change(p: &Value, cwd: &Path, changes: &HashMap<String, String>) -> Requ
         .filter(|detail| !detail.is_empty())
         .cloned()
         .unwrap_or_else(|| "Change files".to_owned());
+    let mut grants = Grants::OnceOrSession;
     if let Some(root) = p["grantRoot"].as_str() {
+        grants = Grants::Session;
         let root = Path::new(root).strip_prefix(cwd).map_or_else(|_| root.to_owned(), |r| r.display().to_string());
         detail = format!("{detail}\nWrite access to {}", if root.is_empty() { "this folder" } else { &root });
     }
     if let Some(reason) = p["reason"].as_str().filter(|r| !r.trim().is_empty()) {
         detail = format!("{detail}\n{reason}");
     }
-    Request::Approval { kind: ApprovalKind::Edit, detail, allow_session: true }
+    Request::Approval { kind: ApprovalKind::Edit, detail, grants }
 }
 
 /// The agent's own questions (`request_user_input`): one answer each, a choice or its own words.
@@ -203,7 +272,7 @@ fn elicitation(p: &Value) -> Result<(Request, Reply), String> {
         Some("url") => {
             let url = p["url"].as_str().ok_or("a link without a URL")?;
             let detail = format!("{head}\n{url}");
-            Ok((Request::Approval { kind: ApprovalKind::Elicitation, detail, allow_session: false }, Reply::Url))
+            Ok((Request::Approval { kind: ApprovalKind::Elicitation, detail, grants: Grants::Once }, Reply::Url))
         }
         Some("form" | "openai/form" | "openaiForm") => {
             let form = Form::read(&p["requestedSchema"])?;
@@ -215,7 +284,7 @@ fn elicitation(p: &Value) -> Result<(Request, Reply), String> {
                 let tool = p["_meta"]["codex_approval_kind"] == "mcp_tool_call";
                 let kind = if tool { ApprovalKind::Tool } else { ApprovalKind::Elicitation };
                 return Ok((
-                    Request::Approval { kind, detail: head, allow_session: session },
+                    Request::Approval { kind, detail: head, grants: Grants::with_session(session) },
                     Reply::Consent { session },
                 ));
             }
@@ -228,7 +297,7 @@ fn elicitation(p: &Value) -> Result<(Request, Reply), String> {
 /// How an answer goes back to Codex.
 enum Reply {
     /// Codex's own decisions on a command or a file change.
-    Decision,
+    Decision(Refusal),
     /// Exactly the permissions asked for, for the turn or the session.
     Grant(Profile),
     /// An MCP link: accepting is the person's consent to open it.
@@ -244,10 +313,10 @@ enum Reply {
 impl Reply {
     fn respond(&self, answer: &Answer) -> Result<Value, String> {
         Ok(match (self, answer) {
-            (Reply::Decision, Answer::Allow) => json!({ "decision": "accept" }),
-            (Reply::Decision, Answer::AllowSession) => json!({ "decision": "acceptForSession" }),
-            (Reply::Decision, Answer::Deny) => json!({ "decision": "decline" }),
-            (Reply::Decision, Answer::Cancel) => json!({ "decision": "cancel" }),
+            (Reply::Decision(_), Answer::Allow) => json!({ "decision": "accept" }),
+            (Reply::Decision(_), Answer::AllowSession) => json!({ "decision": "acceptForSession" }),
+            (Reply::Decision(r), Answer::Deny) => r.reply(false),
+            (Reply::Decision(r), Answer::Cancel) => r.reply(true),
             (Reply::Grant(p), Answer::Allow) => json!({ "permissions": grant(p)?, "scope": "turn" }),
             (Reply::Grant(p), Answer::AllowSession) => json!({ "permissions": grant(p)?, "scope": "session" }),
             (Reply::Grant(_), Answer::Deny | Answer::Cancel) => json!({ "permissions": {}, "scope": "turn" }),
