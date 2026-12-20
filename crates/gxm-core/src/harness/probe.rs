@@ -38,7 +38,16 @@ pub fn command(env: &Env, program: &Path) -> Command {
     if env.isolated {
         cmd.env_clear().envs(env.git_vars.iter().map(|(k, v)| (k, v)));
     }
-    for name in ["APPDIR", "APPIMAGE", "ARGV0", "OWD", "GXM_GITHUB_TOKEN", "CLAUDECODE", "CODEX_THREAD_ID"] {
+    for name in [
+        "APPDIR",
+        "APPIMAGE",
+        "APPIMAGE_EXTRACT_AND_RUN",
+        "ARGV0",
+        "OWD",
+        "GXM_GITHUB_TOKEN",
+        "CLAUDECODE",
+        "CODEX_THREAD_ID",
+    ] {
         cmd.env_remove(name);
     }
     if matches!(env.install.bundle, Some(crate::env::Bundle::AppImage(_))) {

@@ -19,6 +19,8 @@ alias gxm='"$HOME/Applications/git-ex-machina-x86_64.AppImage" --cli'
 alias gxm='/Applications/git-ex-machina.app/Contents/MacOS/git-ex-machina --cli'
 ```
 
+On Linux without FUSE, extract the AppImage once in an empty folder with `~/Applications/git-ex-machina-x86_64.AppImage --appimage-extract`. Use the resulting `squashfs-root/AppRun --cli` by its full path. For interactive chats, avoid the temporary `--appimage-extract-and-run` wrapper. Ctrl-C can end that wrapper before the CLI has finished stopping.
+
 From source, build with `cargo build -p gxm-cli` and run `target/debug/gxm`.
 
 ## Accounts, models and effort

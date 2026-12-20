@@ -7,19 +7,22 @@ use crate::{flag, git, root, stdout};
 
 /// Drive an agent through the copy that ships, in a disposable home with fixture CLIs.
 pub fn try_cli(cmd: &mut std::process::Command) -> Result<(), String> {
-    let world = gxm_world::World::new();
-    gxm_world::fixtures::agents::codex(&world, true);
-    let output = stdout(
-        cmd.args(["--cli", "agents", "run", "--agent", "codex", "Resolve the conflicts"])
-            .envs(world.env().child_vars())
-            .current_dir(world.code()),
-    )?;
-    let contents = std::fs::read_to_string(world.code().join("README.md")).map_err(|e| e.to_string())?;
-    if !output.contains("✓ done") || contents != "Resolved by Codex.\n" {
-        return Err(format!("The packaged agent command did not complete in its folder. It said\n{output}"));
-    }
-    println!("release: the packaged CLI ran the fixture agent in its folder");
-    Ok(())
+    use gxm_world::fixtures::agents::{self, Agent};
+
+    cmd.args(["--cli", "agents", "run", "Resolve the conflicts"]);
+    let mut check = |agent: &str, install: fn(&gxm_world::World)| -> Result<(), String> {
+        let world = gxm_world::World::new();
+        install(&world);
+        let output = stdout(cmd.envs(world.env().child_vars()).current_dir(world.code()))?;
+        let contents = std::fs::read_to_string(world.code().join("README.md")).map_err(|e| e.to_string())?;
+        if !output.contains("✓ done") || contents != format!("Resolved by {agent}.\n") {
+            return Err(format!("The packaged CLI failed the {agent} fixture. It said\n{output}"));
+        }
+        println!("release: the packaged CLI ran the {agent} fixture in its folder");
+        Ok(())
+    };
+    check("Codex", |w| agents::codex(w, true))?;
+    check("Claude", |w| agents::claude(w, true, Agent::Works))
 }
 
 /// The version to build. With `--tag` (as the release workflow passes it) that's the tag's, written
