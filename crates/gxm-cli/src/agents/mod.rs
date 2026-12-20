@@ -128,7 +128,7 @@ fn list(env: &Env, json: bool, out: &mut impl Write) -> Result<(), String> {
                 })
             })
             .collect();
-        return w(out, serde_json::to_string_pretty(&list).map_err(|e| e.to_string())?);
+        return screen::json_line(out, &serde_json::to_string_pretty(&list).map_err(|e| e.to_string())?);
     }
     for s in &statuses {
         let mark = if preferred == Some(s.harness) { "★" } else { " " };

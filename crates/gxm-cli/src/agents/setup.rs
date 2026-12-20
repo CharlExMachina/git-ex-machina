@@ -6,7 +6,10 @@ use gxm_core::env::Env;
 use gxm_core::harness::{self, Harness, Profile, Settings};
 use serde_json::json;
 
-use super::{args, screen::clean};
+use super::{
+    args,
+    screen::{clean, json_line},
+};
 
 pub fn selected(settings: &Settings, h: Harness, name: Option<&str>) -> Result<Profile, String> {
     match name {
@@ -37,7 +40,7 @@ pub fn profiles(env: &Env, args: &[String], out: &mut impl Write) -> Result<(), 
         }
     }
     if json {
-        line(out, &json!(items).to_string())?;
+        json_line(out, &json!(items).to_string())?;
     }
     Ok(())
 }
@@ -75,7 +78,7 @@ pub fn run(env: &Env, args: &[String], out: &mut impl Write) -> Result<(), Strin
     if json {
         let models =
             catalog.models.iter().map(|m| json!({"id":m.id,"name":m.name,"efforts":m.efforts})).collect::<Vec<_>>();
-        return line(out, &json!({"agent":h.id(),"profile":p.name,"models":models,"modes":catalog.modes,"capabilities":h.driver().capabilities()}).to_string());
+        return json_line(out, &json!({"agent":h.id(),"profile":p.name,"models":models,"modes":catalog.modes,"capabilities":h.driver().capabilities()}).to_string());
     }
     line(out, &format!("{} · {}", h.name(), p.name))?;
     let modes = catalog.modes.iter().map(|m| m.id()).collect::<Vec<_>>().join(", ");

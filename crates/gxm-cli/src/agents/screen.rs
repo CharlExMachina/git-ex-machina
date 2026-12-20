@@ -10,6 +10,19 @@ pub fn clean(text: &str) -> String {
     escape(text, |c| (c.is_control() && c != '\n' && c != '\t') || reorders(c))
 }
 
+/// Preserve JSON escapes on the way to the terminal. Rust's \u{…} spelling isn't JSON.
+pub fn json_line(out: &mut impl std::io::Write, json: &str) -> Result<(), String> {
+    let mut text = String::with_capacity(json.len());
+    for c in json.chars() {
+        if matches!(c, '\u{7f}'..='\u{9f}') || reorders(c) {
+            text.push_str(&format!("\\u{:04x}", c as u32));
+        } else {
+            text.push(c);
+        }
+    }
+    writeln!(out, "{text}").map_err(|e| e.to_string())
+}
+
 /// A command or request a person is asked to approve, shown exactly: tabs and invisible
 /// characters too, so nothing in it can pass unseen.
 pub fn exact(text: &str) -> String {

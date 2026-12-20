@@ -479,7 +479,7 @@ case "$1 $2" in
 esac
 while IFS= read -r line; do
  case "$line" in
-  *'"subtype":"initialize"'*) echo '{"type":"control_response","response":{"subtype":"success","request_id":"gxm-initialize","response":{"models":[{"value":"sonnet","displayName":"Sonnet","supportedEffortLevels":["medium","high"],"supportsAutoMode":true}]}}}' ;;
+  *'"subtype":"initialize"'*) printf '%s\n' '{"type":"control_response","response":{"subtype":"success","request_id":"gxm-initialize","response":{"models":[{"value":"sonnet","displayName":"Sonnet\u202e (\u009b)","supportedEffortLevels":["medium","high"],"supportsAutoMode":true}]}}}' ;;
   *'"type":"user"'*)
     echo prompt > "$HOME/sent"
     echo '{"type":"system","subtype":"init","session_id":"work-session"}'
@@ -495,9 +495,10 @@ done
     assert!(!gxm_run(&w, &["agents", "login", "claude-code", "--device-auth"]).status.success());
     let profiles = gxm(&w, &["agents", "profiles"]);
     assert!(profiles.contains("Work account") && profiles.contains("Default"), "{profiles}");
-    let json: serde_json::Value =
-        serde_json::from_str(&gxm(&w, &["agents", "models", "claude-code", "--profile", "Work account", "--json"]))
-            .unwrap();
+    let models = gxm(&w, &["agents", "models", "claude-code", "--profile", "Work account", "--json"]);
+    assert!(!models.contains(['\u{202e}', '\u{9b}']));
+    let json: serde_json::Value = serde_json::from_str(&models).unwrap();
+    assert_eq!(json["models"][0]["name"], "Sonnet\u{202e} (\u{9b})");
     assert_eq!(json["models"][0]["id"], "sonnet");
     assert!(
         json["capabilities"].as_array().is_some_and(
