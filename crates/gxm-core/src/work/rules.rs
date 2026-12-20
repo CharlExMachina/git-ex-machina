@@ -147,10 +147,11 @@ pub fn entries(viewer: Option<&str>, pulls: &[Pull], branches_with_pulls: &[&str
     }
     for w in local.worktrees.iter().filter(|w| !w.main) {
         let (Some(_), Some(since)) = (&w.branch, w.edited) else { continue };
+        let origin = local.on_origin(w, pulls);
         let proposed = pulls.iter().any(|p| local.tracks(w, &p.summary, pulls))
-            || local.on_origin(w, pulls).is_some_and(|b| branches_with_pulls.contains(&b));
+            || origin.is_some_and(|b| branches_with_pulls.contains(&b));
         if !proposed {
-            let section = if viewer.is_some() { Section::Unproposed } else { Section::Local };
+            let section = if viewer.is_some() && origin.is_some() { Section::Unproposed } else { Section::Local };
             out.push(Entry { section, item: Item::Worktree(w.path.clone()), since });
         }
     }

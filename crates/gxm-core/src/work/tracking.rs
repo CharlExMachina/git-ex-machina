@@ -33,14 +33,10 @@ impl Local {
                 {
                     return Some(branch);
                 }
-                let source = pulls.iter().find(|p| p.summary.local_branch() == Some(upstream));
-                let at_source = source.is_some_and(|p| w.head.as_ref() == Some(&p.summary.head_sha));
-                let from_base = pulls.iter().any(|p| p.summary.base_ref == *upstream);
-                if (from_base && !at_source) || (source.is_none() && w.unpushed > 0) {
-                    Some(branch)
-                } else {
-                    Some(upstream)
-                }
+                let at_head = pulls.iter().any(|p| {
+                    p.summary.local_branch() == Some(upstream) && w.head.as_ref() == Some(&p.summary.head_sha)
+                });
+                Some(if at_head { upstream } else { branch })
             }
             _ => None,
         }

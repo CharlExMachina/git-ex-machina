@@ -6,10 +6,10 @@ use std::io::Write;
 use std::path::PathBuf;
 
 use gxm_core::env::Env;
-use gxm_core::forge::{self, Forge};
+use gxm_core::forge;
 use gxm_core::repo::RepoSummary;
 use gxm_core::work::rules::{self, age, review_state};
-use gxm_core::work::{Entry, Item, Next, Section, Tone, Work};
+use gxm_core::work::{Entry, Item, Local, Next, Open, Section, Tone, Work};
 
 pub fn work(env: &Env, args: &[String], out: &mut impl Write) -> Result<(), String> {
     let mut env = env.clone();
@@ -20,9 +20,18 @@ pub fn work(env: &Env, args: &[String], out: &mut impl Write) -> Result<(), Stri
     let path = args.first().map_or_else(|| PathBuf::from("."), PathBuf::from);
     let summary = RepoSummary::read(env, &path).map_err(|e| e.to_string())?;
     let forge = summary.origin.as_ref().and_then(|o| forge::connect(env, o).ok());
-    let work = Work::read(env, &summary.path, forge.as_deref().map(|f| f as &dyn Forge))?;
-    let text = render(env, &summary.name, &work);
-    out.write_all(text.as_bytes()).map_err(|e| e.to_string())
+    let local = Local::read(env, &summary.path).map_err(|e| e.to_string())?;
+    let remote = forge
+        .as_deref()
+        .map(|f| Open::read(env, &local, f).map_err(|e| format!("{}: {e}", f.provider().name())))
+        .transpose();
+    let (open, status) = match remote {
+        Ok(open) => (open, Ok(())),
+        Err(error) => (None, Err(error)),
+    };
+    let text = render(env, &summary.name, &Work::new(local, open));
+    out.write_all(text.as_bytes()).map_err(|e| e.to_string())?;
+    status
 }
 
 fn render(env: &Env, name: &str, work: &Work) -> String {

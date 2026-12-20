@@ -333,7 +333,9 @@ fn ana_reads_stacked_pull_requests_against_their_own_bases_past_githubs_first_pa
         w.git(&spike, &["config", "branch.spike/precedence.merge", "refs/heads/spike/precedence"]);
         read()
     };
-    assert_eq!(pull_of(&track("git@elsewhere.test:lea/calc.git"), "precedence"), None);
+    let elsewhere = track("git@elsewhere.test:lea/calc.git");
+    assert_eq!(pull_of(&elsewhere, "precedence"), None);
+    assert!(rows(&elsewhere).contains(&(Section::Local, "precedence".to_owned())));
     w.git(&spike, &["config", "url.git@github.com:.insteadOf", "gh:"]);
     w.git(&spike, &["remote", "add", "alias", "gh:lea/calc.git"]);
     assert_eq!(pull_of(&track("alias"), "precedence"), Some(205));
@@ -461,20 +463,19 @@ fn a_renamed_local_branch_still_belongs_to_the_pull_request_it_tracks() {
     assert_eq!(work.for_checkout(checkout), Some(pull));
     assert!(!work.entries.iter().any(|e| e.item == Item::Worktree(place.clone())));
 
-    // A saved PR ref doesn't grant permission to push. Nor can an extra
-    // local commit quietly travel with a fix.
     w.git(&place, &["config", "branch.my-fix.merge", "refs/pull/118/head"]);
     assert!(read().push_target(118).is_err());
     w.git(&place, &["config", "branch.my-fix.merge", "refs/heads/perf/avatar-loading"]);
-    w.git(&place, &["commit", "--allow-empty", "-m", "private"]);
-    assert!(read().push_target(118).unwrap_err().contains("same commit"));
-
     // A second checkout tracking that remote branch gives us no unique destination for an edit.
     let other = w.root().join("other-copy");
     w.git(&place, &["worktree", "add", "-b", "copy", &other.display().to_string(), "origin/perf/avatar-loading"]);
     let work = read();
     assert!(work.push_target(118).is_err());
     assert!(work.checkout(work.pull(118).unwrap_or_else(|| panic!("#118"))).is_none());
+
+    w.git(&place, &["worktree", "remove", &other.display().to_string()]);
+    w.git(&place, &["commit", "--allow-empty", "-m", "private"]);
+    assert!(read().push_target(118).is_err());
 }
 
 #[test]
@@ -522,6 +523,19 @@ fn a_checkout_started_from_a_pr_branch_does_not_borrow_its_pull_request() {
     assert_eq!(read().checkout(parent).unwrap().0.path, place);
     w.git(&place, &["branch", "--set-upstream-to=main"]);
     assert_eq!(read().checkout(parent).unwrap().0.path, place);
+
+    // A new commit belongs to the child even after the parent checkout goes away.
+    w.git(&m.atlas_web, &["worktree", "remove", &place.display().to_string()]);
+    w.git(&child, &["commit", "--allow-empty", "-m", "Keep working on the follow-up"]);
+    let check_child = || {
+        let work = read();
+        assert!(work.checkout(parent).is_none());
+        assert!(work.push_target(118).is_err());
+        assert!(rows(&work).contains(&(Section::Unproposed, "child".to_owned())));
+    };
+    check_child();
+    w.git(&child, &["push", "origin", "new-work"]);
+    check_child();
 }
 
 #[test]

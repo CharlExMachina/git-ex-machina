@@ -19,7 +19,7 @@ Releases come from a `vX.Y.Z` tag: `.github/workflows/release.yml` builds the Ap
 
 ## Open work
 
-Run `gxm work [PATH]` to see the reviews waiting for you, your open pull requests and the worktrees without a pull request. Each group lists the oldest work first. Stacked pull requests use their own base branches. When you're signed out, the command lists local checkouts without guessing which have a pull request.
+Run `gxm work [PATH]` to see the reviews waiting for you, your open pull requests and the worktrees without a pull request. Each group lists the oldest work first. Stacked pull requests use their own base branches. Local checkouts still appear when you're signed out or GitHub is unreachable. If a GitHub request fails, the command also prints the error to stderr and exits with a nonzero status.
 
 ## Coding agents
 

@@ -191,6 +191,20 @@ fn someone_reads_their_open_work_from_the_terminal() {
     let twice = gxm(&w, &["work", &calc]);
     assert!(checkout(&twice).contains("parse feat/parse clean · up to date "), "{twice}");
 
+    // A provider outage still leaves the local data usable, with an error for scripts.
+    let unavailable = Command::new(env!("CARGO_BIN_EXE_gxm"))
+        .args(["work", &calc])
+        .envs(w.env().child_vars())
+        .env("GXM_GITHUB_API", format!("{}/offline", w.env().forge.github_api))
+        .current_dir(w.code())
+        .output()
+        .unwrap_or_else(|e| panic!("gxm work: {e}"));
+    let out = String::from_utf8_lossy(&unavailable.stdout);
+    assert!(!unavailable.status.success(), "{out}");
+    assert!(String::from_utf8_lossy(&unavailable.stderr).contains("GitHub"));
+    assert!(out.contains("LOCAL WORKTREES") && out.contains("feat/parse"), "{out}");
+    assert!(!out.contains("Open PR"));
+
     // Signed out, the worktrees are still there: git knows them.
     w.sign_out();
     let local = gxm(&w, &["work", &m.atlas_web.display().to_string()]);
