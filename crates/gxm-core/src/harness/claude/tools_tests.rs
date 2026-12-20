@@ -31,9 +31,6 @@ fn call(id: &str, name: &str, input: &Value) -> Value {
 
 #[test]
 fn a_turns_tools_subagent_and_notices_say_what_happened_once() {
-    let (args, _) = ClaudeCode.launch(&Start { dir: "/w".into(), prompt: "p".into(), ..Start::default() });
-    assert!(args.windows(2).any(|w| w == ["--thinking-display", "summarized"]), "{args:?}");
-
     let mut s = Stream::new("Fix the parser");
     let servers = json!([{"name":"github","status":"needs-auth"},{"name":"docs","status":"connected"},{"name":"slack","status":"failed"}]);
     let init = json!({"type":"system","subtype":"init","session_id":"s","mcp_servers":servers});

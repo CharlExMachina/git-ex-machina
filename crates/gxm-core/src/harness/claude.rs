@@ -144,9 +144,6 @@ impl Driver for ClaudeCode {
                 "stdio",
                 "--include-partial-messages",
                 "--replay-user-messages",
-                // Newer models show no thinking unless asked; a summary is what they publish.
-                "--thinking-display",
-                "summarized",
                 "--permission-mode",
                 if start.planning { "plan" } else { mode(start.mode) },
             ]
@@ -319,10 +316,20 @@ mod tests {
     }
 
     #[test]
-    fn the_prompt_goes_in_as_a_user_message() {
-        let mut s = Stream::new("Resolve the conflicts");
+    fn declining_optional_summaries_neither_blocks_nor_repeats_the_user_message() {
+        let (args, mut s) =
+            ClaudeCode.launch(&Start { dir: "/w".into(), prompt: "Resolve the conflicts".into(), ..Start::default() });
+        assert!(!args.iter().any(|a| a == "--thinking-display"));
         let opening = s.open();
-        assert_eq!(opening, [Said::Reply(initialize())]);
+        let [first, Said::Reply(optional)] = opening.as_slice() else { panic!("opening: {opening:?}") };
+        assert_eq!(first, &Said::Reply(initialize()));
+        let control: Value = serde_json::from_str(optional).unwrap();
+        assert_eq!(control["type"], "control_request");
+        assert_eq!(control["request"], json!({"subtype":"set_max_thinking_tokens","thinking_display":"summarized"}));
+        let refused = json!({"type":"control_response","response":{
+            "request_id":control["request_id"],"subtype":"error","error":"Unknown control request"
+        }});
+        assert!(s.line(&refused.to_string()).is_empty());
         let opened = s.line(r#"{"type":"control_response","response":{"subtype":"success","request_id":"gxm-initialize","response":{}}}"#);
         let [Said::Reply(line)] = opened.as_slice() else { panic!("one reply: {opened:?}") };
         let v: Value = serde_json::from_str(line).unwrap();
@@ -330,6 +337,7 @@ mod tests {
             (v["type"].as_str(), v["message"]["content"].as_str()),
             (Some("user"), Some("Resolve the conflicts"))
         );
+        assert!(s.line(&refused.to_string()).is_empty());
     }
 
     #[test]

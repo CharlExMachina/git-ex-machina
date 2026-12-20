@@ -270,7 +270,10 @@ impl Protocol for Stream {
     }
 
     fn open(&mut self) -> Vec<Said> {
-        vec![Said::Reply(initialize())]
+        // An older CLI can decline this without rejecting the launch. Omit
+        // max_thinking_tokens to leave the person's budget alone.
+        let summaries = json!({"subtype":"set_max_thinking_tokens","thinking_display":"summarized"});
+        vec![Said::Reply(initialize()), control("gxm-summaries", &summaries)]
     }
 
     fn line(&mut self, line: &str) -> Vec<Said> {
