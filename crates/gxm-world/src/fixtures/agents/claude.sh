@@ -15,6 +15,10 @@ while IFS= read -r line; do
     *'"subtype":"initialize"'*)
       id=${line#*\"request_id\":\"}; id=${id%%\"*}
       printf '{"type":"control_response","response":{"subtype":"success","request_id":"%s","response":{"models":[{"value":"default","displayName":"Default"}],"commands":[],"account":{"email":"ana@example.com","tokenSource":"claude.ai","apiProvider":"firstParty"}}}}\n' "$id" ;;
+    *'"subtype":"stop_task"'*'"task_id":"job42"'*)
+      id=${line#*\"request_id\":\"}; id=${id%%\"*}
+      printf '{"type":"control_response","response":{"subtype":"success","request_id":"%s","response":{}}}\n' "$id"
+      printf '{"type":"system","subtype":"task_notification","task_id":"job42","status":"stopped","session_id":"%s"}\n' "$session" ;;
     *'"subtype":"interrupt"'*)
       printf '{"type":"result","subtype":"error_during_execution","is_error":true,"terminal_reason":"aborted_streaming","session_id":"%s"}\n' "$session" ;;
     *'"request_id":"scope"'*'"answers":{"What should I review?":"Selection"}'*|*'"answers":{"What should I review?":"Selection"}'*'"request_id":"scope"'*)
@@ -27,6 +31,10 @@ while IFS= read -r line; do
       case "$line" in
         *'Review my changes'*)
           echo '{"type":"control_request","request_id":"scope","request":{"subtype":"can_use_tool","tool_name":"AskUserQuestion","tool_use_id":"scope-1","input":{"questions":[{"header":"Scope","question":"What should I review?","options":[{"label":"Selection","description":"Check the new row selection logic"},{"label":"Theme","description":"Review the accent color change"}]}]}}}' ;;
+        *'in the background'*)
+          printf '{"type":"system","subtype":"task_started","task_id":"job42","description":"Run selection tests","session_id":"%s"}\n' "$session"
+          say 'The selection tests are running in the background.'
+          printf '{"type":"result","subtype":"success","is_error":false,"session_id":"%s"}\n' "$session" ;;
         *) say 'Checking the selection tests now.' ;;
       esac ;;
     *'"type":"control_response"'*) echo 'Unexpected answer.' >&2; exit 2 ;;

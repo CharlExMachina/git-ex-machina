@@ -10,6 +10,7 @@ pub(super) enum Typed {
     Quit,
     Interrupt,
     Steer(String),
+    Tasks,
     StopTask(String),
     Attach(String),
     Detach,
@@ -31,6 +32,7 @@ impl Typed {
             "/quit" | "/exit" => Typed::Quit,
             "/interrupt" => Typed::Interrupt,
             "/steer" => Typed::Steer(rest.to_owned()),
+            "/tasks" => Typed::Tasks,
             "/stop-task" => Typed::StopTask(rest.to_owned()),
             "/attach" => Typed::Attach(rest.to_owned()),
             "/detach" => Typed::Detach,
@@ -51,6 +53,7 @@ impl Typed {
 pub(super) const HELP: &str = "\
   Type a message and press Enter. While the agent works, messages wait for its turn to end.
   /steer TEXT   Add TEXT to the running turn
+  /tasks        List background tasks with their IDs
   /stop-task ID Stop the background task a progress line names
   /attach FILE  Attach an image to your next message (repeat for more)
   /detach       Remove pending images
@@ -101,6 +104,11 @@ impl Talk {
             }
             Typed::Checkpoints => self.show_checkpoints(),
             Typed::Steer(text) => self.acts.push(Out::Send(Command::Steer(text))),
+            Typed::Tasks if self.tasks.is_empty() => self.say("  No background tasks are running."),
+            Typed::Tasks => {
+                let rows = self.tasks.iter().map(|(id, label)| format!("  {id}  {label}")).collect::<Vec<_>>();
+                self.say(&rows.join("\n"));
+            }
             Typed::StopTask(id) if id.is_empty() => {
                 self.invalid_command("/stop-task takes the id that a task's progress line shows.");
             }

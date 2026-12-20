@@ -30,6 +30,7 @@ pub enum Event {
         text: String,
     },
     Progress(String),
+    Task(TaskUpdate),
     Report(super::Report),
     ReportFailed(String),
     Usage(Usage),
@@ -68,6 +69,42 @@ pub enum Event {
     PromptRejected(String),
     /// The session is over. Always the last event.
     Ended(Ending),
+}
+
+/// A background task can outlive the turn that started it. Its native ID is
+/// the handle for stopping it, independent of any text displayed to the user.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum TaskUpdate {
+    Started { id: String, description: String },
+    Progress { id: String, summary: String },
+    Finished { id: String, status: String, summary: Option<String> },
+}
+
+impl TaskUpdate {
+    pub fn apply(&self, running: &mut std::collections::BTreeMap<String, String>) {
+        match self {
+            Self::Started { id, description } => {
+                running.insert(id.clone(), description.clone());
+            }
+            Self::Progress { id, summary } => {
+                if let Some(previous) = running.get_mut(id) {
+                    previous.clone_from(summary);
+                }
+            }
+            Self::Finished { id, .. } => {
+                running.remove(id);
+            }
+        }
+    }
+
+    pub fn line(&self) -> String {
+        match self {
+            Self::Started { id, description } => format!("Task {id} started: {description}"),
+            Self::Progress { id, summary } => format!("Task {id}: {summary}"),
+            Self::Finished { id, status, summary: Some(what) } => format!("Task {id} {status}: {what}"),
+            Self::Finished { id, status, summary: None } => format!("Task {id} {status}"),
+        }
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -174,6 +211,7 @@ impl Event {
             Event::Delta { text, .. } => text.clone(),
             Event::Text(t) | Event::Message { text: t, .. } => t.trim_end().to_owned(),
             Event::Report(report) => report.describe(),
+            Event::Task(update) => format!("· {}", update.line()),
             Event::Progress(detail) => format!("· {detail}"),
             Event::Usage(u) => format!("{} input · {} output · {} cached tokens", u.input, u.output, u.cached),
             Event::Ask(a) => format!("? {}", a.description()),

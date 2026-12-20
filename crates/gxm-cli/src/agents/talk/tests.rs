@@ -1,5 +1,5 @@
 use gxm_core::harness::{
-    ApprovalKind, Choice, Grants, Notice, Question, Request, RuntimeMode, Tool, ToolEnd, ToolStatus,
+    ApprovalKind, Choice, Grants, Notice, Question, Request, RuntimeMode, TaskUpdate, Tool, ToolEnd, ToolStatus,
 };
 
 use super::*;
@@ -447,13 +447,17 @@ fn a_denial_can_tell_claude_code_why_and_a_task_stops_by_the_id_it_reported() {
     let why = Answer::DenyWithReason("Push to a branch: main is protected".into());
     assert_eq!(acts, [Out::Send(Command::Answer(ask.id, why))]);
 
-    let task = ev(Event::Progress("Task b1x9 started: cargo test".into()));
-    let (text, acts) = feed(&mut t, vec![task, typed("/stop-task"), typed("/stop-task b1x9")]);
+    let task = ev(Event::Task(TaskUpdate::Started { id: "b1x9".into(), description: "cargo test".into() }));
+    let (text, acts) = feed(&mut t, vec![task, typed("/tasks"), typed("/stop-task"), typed("/stop-task b1x9")]);
     assert_eq!(
         text,
-        "· Task b1x9 started: cargo test\n  /stop-task takes the id that a task's progress line shows.\n  stopping task b1x9\n"
+        "· Task b1x9 started: cargo test\n  b1x9  cargo test\n  /stop-task takes the id that a task's progress line shows.\n  stopping task b1x9\n"
     );
     assert_eq!(acts, [Out::Send(Command::StopTask("b1x9".into()))]);
+    let finished = ev(Event::Task(TaskUpdate::Finished { id: "b1x9".into(), status: "stopped".into(), summary: None }));
+    let (text, acts) = feed(&mut t, vec![finished, typed("/tasks")]);
+    assert!(text.ends_with("No background tasks are running.\n"));
+    assert!(acts.is_empty());
 }
 
 #[test]

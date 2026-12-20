@@ -2,69 +2,63 @@
 //! beside the conversation. Each line names the task's id, which `Command::StopTask` takes, and
 //! a stop is the SDK's `stop_task` request. Claude Code confirms it with a `stopped` notification.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap};
 
 use serde_json::{Value, json};
 use uuid::Uuid;
 
-use super::super::Event;
 use super::super::redact::redact;
 use super::super::session::Said;
+use super::super::{Event, TaskUpdate};
 use super::control;
 
 #[derive(Default)]
 pub(super) struct Tasks {
-    running: HashSet<String>,
-    progress: HashMap<String, String>,
+    running: BTreeMap<String, String>,
     /// `stop_task` requests in flight, by request id: the task each one stops.
     stopping: HashMap<String, String>,
 }
 
 impl Tasks {
-    /// A `task_*` frame, as a line of progress that names the task.
     pub fn frame(&mut self, frame: &Value, agent: Option<&str>) -> Vec<Said> {
         let Some(id) = frame["task_id"].as_str().filter(|id| !id.is_empty()) else { return Vec::new() };
         let text = |key: &str| frame[key].as_str().map(str::trim).filter(|s| !s.is_empty());
-        let line = match frame["subtype"].as_str() {
-            Some("task_started") => {
-                self.running.insert(id.to_owned());
-                format!("Task {id} started: {}", text("description").unwrap_or("background task"))
-            }
+        let update = match frame["subtype"].as_str() {
+            Some("task_started") if !self.running.contains_key(id) => TaskUpdate::Started {
+                id: id.to_owned(),
+                description: redact(text("description").unwrap_or("background task")),
+            },
             Some("task_progress") => {
-                let Some(what) = text("summary").or_else(|| agent.is_none().then(|| text("description")).flatten())
-                else {
+                let Some(previous) = self.running.get(id) else { return Vec::new() };
+                let Some(what) = text("summary").or_else(|| text("description").filter(|_| agent.is_none())) else {
                     return Vec::new();
                 };
-                if self.progress.get(id).is_some_and(|p| p == what) {
+                let summary = agent.map_or_else(|| redact(what), |name| redact(&format!("{name}: {what}")));
+                if *previous == summary {
                     return Vec::new();
                 }
-                self.progress.insert(id.to_owned(), what.to_owned());
-                let detail = agent.map_or_else(|| what.to_owned(), |name| format!("{name}: {what}"));
-                format!("Task {id}: {detail}")
+                TaskUpdate::Progress { id: id.to_owned(), summary }
             }
-            Some("task_notification") => {
-                self.running.remove(id);
-                self.progress.remove(id);
-                let status = text("status").unwrap_or("ended");
-                match text("summary") {
-                    Some(summary) => format!("Task {id} {status}: {summary}"),
-                    None => format!("Task {id} {status}"),
-                }
-            }
-            Some("task_updated") => {
-                if matches!(frame["patch"]["status"].as_str(), Some("completed" | "failed" | "killed")) {
-                    self.running.remove(id);
-                    self.progress.remove(id);
-                }
-                return Vec::new();
+            Some("task_notification" | "task_updated") if self.running.contains_key(id) => {
+                let status = if frame["subtype"] == "task_updated" {
+                    match frame["patch"]["status"].as_str() {
+                        Some(s @ ("completed" | "failed" | "killed" | "stopped")) => s,
+                        _ => return Vec::new(),
+                    }
+                } else {
+                    text("status").unwrap_or("ended")
+                };
+                self.stopping.retain(|_, pending| pending != id);
+                TaskUpdate::Finished { id: id.to_owned(), status: redact(status), summary: text("summary").map(redact) }
             }
             _ => return Vec::new(),
         };
-        vec![Said::Event(Event::Progress(redact(&line)))]
+        update.apply(&mut self.running);
+        vec![Said::Event(Event::Task(update))]
     }
 
     pub fn stop(&mut self, id: &str) -> Vec<Said> {
-        if !self.running.contains(id) {
+        if !self.running.contains_key(id) {
             return vec![Said::Event(Event::Warning(format!("No background task {id} is running.")))];
         }
         if self.stopping.values().any(|task| task == id) {
@@ -97,7 +91,8 @@ mod tests {
     fn progress(said: &[Said]) -> Vec<String> {
         said.iter()
             .filter_map(|s| match s {
-                Said::Event(Event::Progress(line) | Event::Warning(line)) => Some(line.clone()),
+                Said::Event(Event::Task(update)) => Some(update.line()),
+                Said::Event(Event::Warning(line)) => Some(line.clone()),
                 _ => None,
             })
             .collect()

@@ -2,7 +2,7 @@
 //! typed line means, and what Ctrl-C does. The shell (`live`) feeds it inputs and carries out the
 //! effects it returns, so every path here runs in tests without a terminal or an agent.
 
-use std::collections::VecDeque;
+use std::collections::{BTreeMap, VecDeque};
 use std::path::{Path, PathBuf};
 
 use gxm_core::harness::{
@@ -85,6 +85,7 @@ pub struct Talk {
     session: Option<String>,
     previous: Option<String>,
     checkpoints: Vec<String>,
+    tasks: BTreeMap<String, String>,
     usage: Option<Usage>,
     screen: Screen,
     acts: Vec<Out>,
@@ -108,6 +109,7 @@ impl Talk {
             session: None,
             previous: None,
             checkpoints: Vec::new(),
+            tasks: BTreeMap::new(),
             usage: None,
             screen: Screen::default(),
             acts: Vec::new(),
@@ -244,6 +246,10 @@ impl Talk {
                 } else if self.phase == Phase::Waiting {
                     self.phase = Phase::Idle;
                 }
+            }
+            Event::Task(ref update) => {
+                update.apply(&mut self.tasks);
+                self.say(&e.line());
             }
             Event::ToolOutput { .. } => {}
             Event::ToolEnded(ref end) if end.quiet() => {}

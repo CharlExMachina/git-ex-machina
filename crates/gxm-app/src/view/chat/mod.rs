@@ -63,17 +63,13 @@ pub(super) fn workspace(s: &App, chat: &Chat, t: &Theme) -> El {
                     .on_press(|s: &mut App| s.back_from_chat()),
             ),
         );
-    let new = button::<App>(t, "agent-new", "New chat", Variant::Secondary, !chat.flow.phase.busy(), |c| {
+    let new = button::<App>(t, "agent-new", "New chat", Variant::Secondary, !chat.flow.active(), |c| {
         c.change(Change::New);
     });
-    let earlier = button::<App>(
-        t,
-        "agent-history",
-        "Earlier chats",
-        Variant::Ghost,
-        chat.ready() && !chat.flow.phase.busy(),
-        |c| c.toggle(Panel::History),
-    );
+    let earlier =
+        button::<App>(t, "agent-history", "Earlier chats", Variant::Ghost, chat.ready() && !chat.flow.active(), |c| {
+            c.toggle(Panel::History);
+        });
     let details = col()
         .w_full()
         .gap(12.)
@@ -90,8 +86,7 @@ pub(super) fn workspace(s: &App, chat: &Chat, t: &Theme) -> El {
             s.open_settings();
             s.settings_event(crate::settings::Event::Pick(crate::settings::Section::Agents));
         });
-    let check =
-        when(refresh, !chat.jobs.busy() && !chat.flow.phase.busy()).on_press(|s: &mut App| s.act(Chat::refresh));
+    let check = when(refresh, !chat.jobs.busy() && !chat.flow.active()).on_press(|s: &mut App| s.act(Chat::refresh));
     side = side
         .child(col().w_full().grow(1.).min_h(0.).scroll(ScrollSpec { stick_bottom: false }).child(details))
         .child(row().padding(12.).w_full().gap(6.).center_y().child(settings).child(check));
@@ -120,6 +115,8 @@ pub fn status(chat: &Chat, t: &Theme) -> El {
         ("Needs your answer", t.accent)
     } else if f.phase.busy() {
         (f.phase.label(), t.accent)
+    } else if !f.tasks.is_empty() {
+        ("Running in background", t.accent)
     } else if chat.jobs.opening() {
         ("Checking…", t.ink_muted)
     } else if f.error.is_some() {
@@ -149,7 +146,7 @@ pub fn status(chat: &Chat, t: &Theme) -> El {
 pub fn controls<S: Host>(chat: &Chat, t: &Theme) -> El {
     let f = &chat.flow;
     let can_change = !f.phase.busy() && !chat.jobs.opening();
-    let can_choose = can_change && chat.agents.is_some();
+    let can_choose = can_change && f.tasks.is_empty() && chat.agents.is_some();
     let name = chat.harness().map_or("Choose agent", |h| h.name());
     let profile = chat.profile.as_ref();
     let account = chat.status().and_then(|s| match &s.auth {
@@ -203,10 +200,18 @@ pub fn controls<S: Host>(chat: &Chat, t: &Theme) -> El {
         );
     }
     if f.session.is_some() {
-        list = list.child(
+        let mut actions = row().gap(6.).w_full().child(
             button::<S>(t, "agent-tools", "Session tools", Variant::Ghost, !f.phase.busy(), |c| c.toggle(Panel::Tools))
-                .w_full(),
+                .grow(1.),
         );
+        if !f.tasks.is_empty() {
+            let label = format!("Tasks ({})", f.tasks.len());
+            actions =
+                actions.child(button::<S>(t, "agent-tasks", &label, Variant::Secondary, f.asks.is_empty(), |c| {
+                    c.toggle(Panel::Tasks);
+                }));
+        }
+        list = list.child(actions);
     }
     list
 }

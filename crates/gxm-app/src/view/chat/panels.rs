@@ -13,6 +13,7 @@ pub(super) fn show<S: Host>(chat: &Chat, t: &Theme) -> El {
         Panel::Models => ("Model and effort", models::<S>(chat, t)),
         Panel::Modes => ("Permissions", modes::<S>(chat, t)),
         Panel::ConfirmAccess => ("Allow full access?", confirm::<S>(t)),
+        Panel::Tasks => ("Background tasks", tasks::<S>(chat, t)),
         Panel::Tools => ("Session tools", tools::<S>(chat, t)),
         Panel::History => ("Earlier chats", history::<S>(chat, t)),
         Panel::None => return el(),
@@ -220,6 +221,51 @@ fn models<S: Host>(chat: &Chat, t: &Theme) -> Vec<El> {
     items
 }
 
+fn tasks<S: Host>(chat: &Chat, t: &Theme) -> Vec<El> {
+    if chat.flow.tasks.is_empty() {
+        return vec![note(t, "No background tasks are running.").key("agent-tasks-empty")];
+    }
+    let mut items = vec![note(t, "Tasks keep running when you go back to Git. Stop individual tasks here.")];
+    for (n, (id, label)) in chat.flow.tasks.iter().enumerate() {
+        let info = col()
+            .gap(4.)
+            .grow(1.)
+            .min_w(0.)
+            .child(text(display::clean(label)).font(ty::BODY_SEMI).color(t.ink).wrap_anywhere())
+            .child(text(display::exact(id)).font(ty::MONO_SM).color(t.ink_muted).wrap_anywhere());
+        let mut item = row()
+            .key(format!("agent-task-{n}"))
+            .w_full()
+            .gap(12.)
+            .padding(12.)
+            .fill(t.raised)
+            .radius(size::RADIUS_MD)
+            .center_y()
+            .child(info);
+        if chat.supports(Capability::StopTask) {
+            let id = id.clone();
+            item = item.child(button::<S>(
+                t,
+                &format!("agent-stop-task-{n}"),
+                "Stop task",
+                Variant::Danger,
+                matches!(chat.flow.phase, Phase::Working | Phase::Idle),
+                move |c| c.input(Input::StopTask(id.clone())),
+            ));
+        }
+        items.push(item);
+    }
+    items.push(row().child(button::<S>(
+        t,
+        "agent-end-session",
+        "End session and stop all tasks",
+        Variant::Danger,
+        chat.flow.phase == Phase::Idle,
+        |c| c.input(Input::Close),
+    )));
+    items
+}
+
 fn tools<S: Host>(chat: &Chat, t: &Theme) -> Vec<El> {
     let mut items = Vec::new();
     for (feature, topic, key) in [
@@ -240,7 +286,7 @@ fn tools<S: Host>(chat: &Chat, t: &Theme) -> Vec<El> {
             c.input(Input::Compact);
         }));
     }
-    if chat.supports(Capability::Fork) && chat.flow.history.source().is_some() {
+    if chat.flow.tasks.is_empty() && chat.supports(Capability::Fork) && chat.flow.history.source().is_some() {
         items.push(button::<S>(t, "agent-fork", "Fork conversation", Variant::Secondary, true, |c| {
             c.change(Change::Fork(None));
         }));

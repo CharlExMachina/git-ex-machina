@@ -24,7 +24,7 @@ use std::path::{Path, PathBuf};
 use serde::{Deserialize, Serialize};
 
 pub use capabilities::{Capabilities, Capability};
-pub use event::{Change, Ending, Event, FileEdit, Step, StepStatus, Tool, Usage};
+pub use event::{Change, Ending, Event, FileEdit, Step, StepStatus, TaskUpdate, Tool, Usage};
 pub use history::{Archive, Exchange, PastSession, Transcript};
 pub use inspection::{Inspection, Limit, Report, Server};
 pub use interaction::{

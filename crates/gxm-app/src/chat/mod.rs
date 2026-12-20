@@ -29,6 +29,7 @@ pub enum Panel {
     ConfirmAccess,
     Models,
     Tools,
+    Tasks,
     History,
 }
 
@@ -126,7 +127,7 @@ impl Chat {
     }
 
     pub fn refresh(&mut self) {
-        if self.flow.phase.busy() || self.jobs.restoring {
+        if self.flow.active() || self.jobs.restoring {
             return;
         }
         self.jobs.discovering = true;
@@ -187,7 +188,7 @@ impl Chat {
     }
 
     pub fn change(&mut self, change: Change) {
-        if self.flow.phase.busy() {
+        if self.flow.active() {
             return;
         }
         self.panel = Panel::None;

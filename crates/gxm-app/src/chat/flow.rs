@@ -1,7 +1,7 @@
 //! One conversation, whether it lives beside Git history or in Resolve. Only a
 //! confirmed end releases a writer. A queued prompt follows a successful turn.
 
-use std::collections::VecDeque;
+use std::collections::{BTreeMap, VecDeque};
 use std::path::PathBuf;
 
 use gxm_core::harness::{
@@ -52,6 +52,7 @@ pub struct Flow {
     pub asks: VecDeque<Response>,
     pub session: Option<String>,
     pub usage: Option<Usage>,
+    pub tasks: BTreeMap<String, String>,
     pub queue: VecDeque<Prompt>,
     pub prompt: TextEdit,
     pub images: Vec<PathBuf>,
@@ -70,6 +71,7 @@ pub enum Input {
     Compact,
     Inspect(Inspection),
     Interrupt,
+    StopTask(String),
     Close,
     Received(Event),
     Rejected(String),
@@ -94,6 +96,10 @@ impl Flow {
             model: self.model.clone(),
             effort: self.effort.clone(),
         }
+    }
+
+    pub fn active(&self) -> bool {
+        self.phase.busy() || !self.tasks.is_empty()
     }
 
     pub fn can_send(&self) -> bool {
@@ -142,6 +148,9 @@ impl Flow {
                 }
                 ask.sending = true;
                 Some(Effect::Send(Command::Answer(id, answer)))
+            }
+            Input::StopTask(id) if self.tasks.contains_key(&id) && self.phase != Phase::Closing => {
+                Some(Effect::Send(Command::StopTask(id)))
             }
             Input::Interrupt if matches!(self.phase, Phase::Working | Phase::Starting) => {
                 self.unsent();
@@ -242,6 +251,7 @@ impl Flow {
             }
             Event::Resolved(id) => self.asks.retain(|a| a.ask.id != id),
             Event::Usage(u) => self.usage = Some(u),
+            Event::Task(update) => update.apply(&mut self.tasks),
             Event::ModeChanged(mode) => {
                 self.mode = mode;
                 self.confirm();
@@ -268,6 +278,7 @@ impl Flow {
                 }
             }
             Event::Ended(ending) => {
+                self.tasks.clear();
                 let ending = if ending == Ending::Completed { self.last.take().unwrap_or(ending) } else { ending };
                 if self.session.is_none() {
                     self.restore();

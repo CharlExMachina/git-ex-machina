@@ -31,7 +31,7 @@ impl Desk {
     }
 
     pub fn running(&self) -> impl Iterator<Item = &Chat> {
-        self.chats.values().filter(|chat| chat.flow.phase.busy())
+        self.chats.values().filter(|chat| chat.flow.active())
     }
 
     pub fn busy(&self) -> bool {
@@ -39,7 +39,7 @@ impl Desk {
     }
 
     pub fn owns(&self, dir: &Path) -> bool {
-        self.chats.get(dir).is_some_and(|c| c.flow.phase.busy())
+        self.chats.get(dir).is_some_and(|c| c.flow.active())
     }
 }
 
@@ -86,7 +86,7 @@ impl App {
     pub fn back_from_chat(&mut self) {
         if let Some(chat) = self.chats.active_mut() {
             chat.panel = Panel::None;
-            if chat.flow.phase == Phase::Idle {
+            if chat.flow.phase == Phase::Idle && chat.flow.tasks.is_empty() {
                 chat.input(Input::Close);
             }
         }
@@ -116,20 +116,20 @@ impl App {
         let mut reread = false;
         let selected = self.repo().map(|r| r.summary.path.clone());
         for (dir, chat) in &mut self.chats.chats {
-            let was_busy = chat.flow.phase.busy();
+            let was_busy = chat.flow.active();
             let waiting = chat.flow.asks.is_empty();
             if !chat.poll() {
                 continue;
             }
             changed = true;
-            if was_busy && !chat.flow.phase.busy() && selected.as_ref() == Some(dir) {
+            if was_busy && !chat.flow.active() && selected.as_ref() == Some(dir) {
                 reread = true;
             }
             if self.chats.current.as_ref() != Some(dir) {
                 if waiting && !chat.flow.asks.is_empty() {
                     self.toasts.show(&format!("Agent needs your answer in {}", self.env.tilde(dir)), tx);
                 }
-                if chat.flow.phase == Phase::Idle {
+                if chat.flow.phase == Phase::Idle && chat.flow.tasks.is_empty() {
                     chat.input(Input::Close);
                 }
             }

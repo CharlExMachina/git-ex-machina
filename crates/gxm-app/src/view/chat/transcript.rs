@@ -119,14 +119,9 @@ pub(super) fn log<S: Host>(chat: &Chat, t: &Theme) -> El {
         {
             item = item.child(
                 row().child(
-                    button::<S>(
-                        t,
-                        &format!("agent-fork-{n}"),
-                        "Fork here",
-                        Variant::Ghost,
-                        !f.phase.busy(),
-                        move |c| c.change(Change::Fork(Some(id.clone()))),
-                    )
+                    button::<S>(t, &format!("agent-fork-{n}"), "Fork here", Variant::Ghost, !f.active(), move |c| {
+                        c.change(Change::Fork(Some(id.clone())));
+                    })
                     .help("Start a copy up to this turn. Files stay as they are."),
                 ),
             );
