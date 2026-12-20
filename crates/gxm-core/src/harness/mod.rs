@@ -10,9 +10,12 @@ mod form;
 mod history;
 mod inspection;
 mod interaction;
+mod notice;
+mod outcome;
 mod probe;
 mod process;
 mod profile;
+mod redact;
 mod run;
 pub mod session;
 
@@ -28,6 +31,8 @@ pub use interaction::{
     Answer, ApprovalKind, Ask, AskId, Catalog, Choice, Command, Grants, History, Model, Prompt, Question, Request,
     RuntimeMode, Start,
 };
+pub use notice::Notice;
+pub use outcome::{Tail, ToolEnd, ToolStatus};
 pub use process::Startup;
 pub use profile::{Profile, Settings, choice, configure, prefer, settings};
 pub use run::{Session, Wake};

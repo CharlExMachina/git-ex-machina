@@ -210,7 +210,7 @@ impl Talk {
             Event::Checkpoint(id) => self.checkpoints.push(id),
             Event::TurnEnded(ending) => self.turn_ended(&ending),
             Event::Ended(ending) => self.ended(&ending),
-            Event::Warning(_) => self.say(&e.line()),
+            Event::Warning(_) | Event::Notice(_) => self.say(&e.line()),
             Event::ReportFailed(_) if !self.interactive => self.over(&e.line(), false),
             Event::PromptRejected(_) => {
                 if !self.interactive {
@@ -245,11 +245,15 @@ impl Talk {
                     self.phase = Phase::Idle;
                 }
             }
+            Event::ToolOutput { .. } => {}
+            Event::ToolEnded(ref end) if end.quiet() => {}
             Event::Text(_)
             | Event::Proposal(_)
             | Event::Plan(_)
             | Event::Progress(_)
             | Event::Tool(_)
+            | Event::ToolEnded(_)
+            | Event::Thinking { .. }
             | Event::Edit(_) => {
                 self.began();
                 self.say(&e.line());

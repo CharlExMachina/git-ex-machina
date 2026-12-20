@@ -14,7 +14,10 @@ mod conversation;
 mod files;
 mod history;
 mod inspect;
+mod notices;
 mod plan;
+mod tools;
+mod turn;
 
 use std::path::Path;
 

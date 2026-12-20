@@ -1,14 +1,14 @@
-use std::collections::HashMap;
 use std::path::PathBuf;
 
 use base64::Engine as _;
 use serde_json::{Value, json};
 
 use super::super::session::{Protocol, Said};
-use super::super::{Catalog, Command, Ending, Event, FileEdit, Inspection, RuntimeMode, Usage};
+use super::super::{Catalog, Command, Ending, Event, Inspection, RuntimeMode, Usage};
 use super::control::Controls;
-use super::inspect;
-use super::{INIT_ID, initialize, mode, result};
+use super::notices::{self, Notices};
+use super::results::Calls;
+use super::{INIT_ID, initialize, inspect, mode, result};
 
 enum Control {
     Plan(bool),
@@ -26,7 +26,8 @@ pub(super) struct Stream {
     pub requested: RuntimeMode,
     pub planning: bool,
     uncertain: bool,
-    pub edits: HashMap<String, (String, FileEdit)>,
+    pub calls: Calls,
+    notices: Notices,
     pending: Controls,
     tasks: super::tasks::Tasks,
     session: Option<String>,
@@ -51,7 +52,8 @@ impl Stream {
             requested: RuntimeMode::ApprovalRequired,
             planning: false,
             uncertain: false,
-            edits: HashMap::new(),
+            calls: Calls::default(),
+            notices: Notices::default(),
             pending: Controls::default(),
             tasks: Default::default(),
             session: None,
@@ -252,11 +254,11 @@ impl Stream {
             })));
         }
         self.pending.clear();
-        self.edits.clear();
         self.current = None;
         self.preview = None;
         self.wrote_text = false;
-        said.extend(result(frame));
+        said.extend(result(frame, &self.calls));
+        self.calls = Calls::default();
         self.delivery.hold_if_queued(&mut said);
         said
     }
@@ -282,10 +284,18 @@ impl Protocol for Stream {
         }
         let mut said = match (v["type"].as_str(), v["subtype"].as_str()) {
             (Some("command_lifecycle"), _) => self.delivery.lifecycle(&v),
-            (Some("control_request"), _) => self.pending.receive(&v),
+            (Some("control_request"), _) => {
+                let said = self.pending.receive(&v);
+                self.calls.asked(&said, &v["request"]);
+                said
+            }
             (Some("control_cancel_request"), _) => self.pending.cancel(&v),
             (Some("control_response"), _) => self.response(&v["response"]),
-            (Some("system"), Some("init")) if root => self.init(&v),
+            (Some("system"), Some("init")) if root => {
+                let mut said = self.init(&v);
+                said.extend(self.notices.servers(&v));
+                said
+            }
             (Some("system"), Some("api_retry")) => {
                 vec![Said::Event(Event::Warning("Claude Code is retrying a request.".into()))]
             }
@@ -293,17 +303,23 @@ impl Protocol for Stream {
                 vec![Said::Event(Event::Progress("Conversation compacted".into()))]
             }
             (Some("system"), Some("task_started" | "task_notification" | "task_progress" | "task_updated")) => {
-                self.tasks.frame(&v)
+                self.tasks.frame(&v, self.calls.agent(&v))
             }
+            (Some("system"), Some("permission_denied")) => {
+                self.calls.denied(&v);
+                Vec::new()
+            }
+            (Some("system"), Some("model_refusal_fallback" | "informational" | "status")) => notices::system(&v),
             (Some("rate_limit_event"), _) => {
                 inspect::warning(&v["rate_limit_info"]).into_iter().map(|w| Said::Event(Event::Warning(w))).collect()
             }
             (Some("stream_event"), _) if root => self.partial(&v["event"]),
             (Some("assistant"), _) if root => {
                 self.checkpoint = v["uuid"].as_str().map(str::to_owned);
-                self.assistant(&v["message"]["content"])
+                self.assistant(&v["message"])
             }
-            (Some("user"), _) => self.results(&v["message"]["content"]),
+            (Some("assistant"), _) => self.calls.child(&v),
+            (Some("user"), _) => self.calls.results(&v["message"]["content"]),
             (Some("result"), _) if root => self.finish(&v),
             _ => Vec::new(),
         };
@@ -319,6 +335,7 @@ impl Protocol for Stream {
 
     fn interrupt(&mut self) -> Vec<Said> {
         self.pending.clear();
+        self.calls.stopping = true;
         self.delivery.interrupt();
         vec![control("gxm-interrupt", &json!({"subtype":"interrupt","cancel_queued":true}))]
     }
@@ -328,7 +345,10 @@ impl Protocol for Stream {
             return vec![Said::Event(Event::Warning("Wait for Claude Code to respond.".into()))];
         }
         match command {
-            Command::Answer(id, answer) => self.pending.answer(id, answer),
+            Command::Answer(id, answer) => {
+                self.calls.answered(id, &answer);
+                self.pending.answer(id, answer)
+            }
             Command::Prompt(_) | Command::Steer(_) | Command::Compact if self.uncertain => {
                 vec![Said::Event(Event::Warning("Confirm permissions before sending another prompt.".into()))]
             }

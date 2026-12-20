@@ -295,13 +295,15 @@ fn messages_stream_with_stable_ids_then_end_with_their_final_text() {
 fn tools_edits_usage_and_errors_become_events() {
     let mut s = live(RuntimeMode::FullAccess);
     let said = s.feed_all(&[COMMAND, MCP, SEARCHED, CHANGING, CHANGED, DECLINED_CHANGE, USAGE]);
-    let named = |n: &str, d: &str| Event::Tool(Tool { name: n.to_owned(), detail: d.to_owned() });
+    let named = |id: &str, n: &str, d: &str| {
+        Event::Tool(Tool { id: id.to_owned(), name: n.to_owned(), detail: d.to_owned(), by: None })
+    };
     assert_eq!(
         events(&said),
         [
-            named("command", "git status"),
-            named("github.search_issues", ""),
-            named("web search", "codex app-server schema"),
+            named("exec-1a2d", "command", "git status"),
+            named("mcp-1", "github.search_issues", ""),
+            named("ws-1", "web search", "codex app-server schema"),
             Event::Edit(vec![
                 FileEdit { path: "src/lib.rs".to_owned(), change: Change::Modified },
                 FileEdit { path: "NOTES.md".to_owned(), change: Change::Added },
@@ -579,3 +581,4 @@ fn an_account_restricting_approvals_is_not_offered_every_mode() {
 mod inspection;
 
 mod effort;
+mod tools;

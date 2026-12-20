@@ -10,11 +10,11 @@ use std::path::{Path, PathBuf};
 use serde_json::{Value, json};
 
 use super::asks::{self, Asks, Kind};
-use super::children::Children;
-use super::files::{changes, preview};
 use super::inspect;
+use super::notices::{self, Notices};
+use super::turn::Turn;
 use super::{already_initialized, client, initialized, policy, refusal};
-use crate::harness::event::{Ending, Event, Tool, Usage};
+use crate::harness::event::{Ending, Event, Usage};
 use crate::harness::session::{Protocol, Said};
 use crate::harness::{Catalog, Command, History, Inspection, RuntimeMode, Start};
 
@@ -69,18 +69,7 @@ pub(super) struct Conversation {
     ended: HashSet<String>,
     turn: Turn,
     asks: Asks,
-}
-
-/// What the live turn has said so far.
-#[derive(Default)]
-struct Turn {
-    children: Children,
-    /// The last error Codex didn't retry, for a turn that then fails without saying why.
-    error: Option<String>,
-    /// Messages that streamed, so each ends with its final text even when that's empty.
-    streamed: HashSet<String>,
-    /// The files each change item touches, which its approval doesn't repeat.
-    changes: HashMap<String, String>,
+    notices: Notices,
 }
 
 impl Conversation {
@@ -105,6 +94,7 @@ impl Conversation {
             ended: HashSet::new(),
             turn: Turn::default(),
             asks: Asks::default(),
+            notices: Notices::default(),
         }
     }
 
@@ -255,6 +245,7 @@ impl Conversation {
             "sandboxPolicy": p.sandbox,
         });
         params["input"] = Value::Array(input);
+        params["summary"] = json!("auto");
         super::plan::configure(
             &mut params,
             self.planning,
@@ -355,6 +346,9 @@ impl Conversation {
         if method == "account/rateLimits/updated" {
             return inspect::warning(&p["rateLimits"]).into_iter().map(warn).collect();
         }
+        if method == "mcpServer/startupStatus/updated" {
+            return self.notices.mcp(p, self.thread.as_deref());
+        }
         let ours = self.thread.is_some() && p["threadId"].as_str() == self.thread.as_deref();
         let live = match &self.phase {
             Phase::Live(turn) => Some(turn.as_str()),
@@ -364,7 +358,8 @@ impl Conversation {
             && live.is_some()
             && let Some(parent) = self.thread.as_deref()
         {
-            return self.turn.children.notification(parent, method, p, &self.cwd, &mut self.asks);
+            let turn = &mut self.turn;
+            return turn.children.notification(parent, method, p, &self.cwd, &mut self.asks, &mut turn.tools);
         }
         let in_turn = ours && live.is_some() && p["turnId"].as_str() == live;
         let ends_turn = ours && live.is_some() && p["turn"]["id"].as_str() == live;
@@ -376,8 +371,16 @@ impl Conversation {
             }
             "warning" if ours => p["message"].as_str().map(|m| vec![warn(m.to_owned())]).unwrap_or_default(),
             "turn/plan/updated" if in_turn => super::plan::steps(&p["plan"]),
-            "item/started" if in_turn => self.item_started(&p["item"]),
-            "item/completed" if in_turn => self.item_completed(&p["item"]),
+            "item/started" if in_turn => self.turn.item_started(&p["item"], &self.cwd, &mut self.asks),
+            "item/completed" if in_turn => self.turn.item_completed(&p["item"], &self.cwd, &mut self.asks),
+            "item/commandExecution/outputDelta" if in_turn => self.turn.tools.streamed(p),
+            "item/autoApprovalReview/completed" if in_turn => self.turn.tools.reviewed(p, None),
+            "item/reasoning/summaryTextDelta" if in_turn => {
+                self.turn.tools.summarized(p);
+                Vec::new()
+            }
+            "model/rerouted" if in_turn => notices::rerouted(p, None),
+            "hook/completed" if in_turn || (ours && p["turnId"].is_null()) => notices::hook(p),
             "item/agentMessage/delta" if in_turn => {
                 let (Some(item), Some(text)) = (p["itemId"].as_str(), p["delta"].as_str()) else { return Vec::new() };
                 self.turn.streamed.insert(item.to_owned());
@@ -402,64 +405,6 @@ impl Conversation {
             _ => Vec::new(),
         }
     }
-
-    fn item_started(&mut self, item: &Value) -> Vec<Said> {
-        let text = |k: &str| item[k].as_str().unwrap_or_default();
-        match text("type") {
-            "commandExecution" => {
-                tool("command", item["commandActions"][0]["command"].as_str().unwrap_or(text("command")))
-            }
-            "mcpToolCall" => tool(&format!("{}.{}", text("server"), text("tool")), ""),
-            "dynamicToolCall" => tool(text("tool"), ""),
-            "subAgentActivity" => self.activity(item),
-            "fileChange" => {
-                self.turn.changes.insert(text("id").to_owned(), preview(item, &self.cwd));
-                Vec::new()
-            }
-            _ => Vec::new(),
-        }
-    }
-
-    fn activity(&mut self, item: &Value) -> Vec<Said> {
-        let mut out = self.turn.children.activity(item, &mut self.asks);
-        if item["kind"] == "started" {
-            out.extend(tool("subagent", item["agentPath"].as_str().unwrap_or_default()));
-        }
-        out
-    }
-
-    fn item_completed(&mut self, item: &Value) -> Vec<Said> {
-        let id = item["id"].as_str().unwrap_or_default();
-        match item["type"].as_str().unwrap_or_default() {
-            "subAgentActivity" => self.activity(item),
-            "agentMessage" => {
-                let text = item["text"].as_str().unwrap_or_default();
-                let streamed = self.turn.streamed.remove(id);
-                if text.trim().is_empty() && !streamed {
-                    return Vec::new();
-                }
-                vec![event(Event::Message { item: id.to_owned(), text: text.to_owned() })]
-            }
-            "fileChange" => {
-                self.turn.changes.remove(id);
-                let done: Vec<_> = changes(item, &self.cwd).map(|(file, _)| file).collect();
-                if item["status"] != "completed" || done.is_empty() {
-                    Vec::new()
-                } else {
-                    vec![event(Event::Edit(done))]
-                }
-            }
-            "plan" => item["text"]
-                .as_str()
-                .filter(|s| !s.trim().is_empty())
-                .map(|t| event(Event::Proposal(t.into())))
-                .into_iter()
-                .collect(),
-            "webSearch" => tool("web search", item["query"].as_str().unwrap_or_default()),
-            "contextCompaction" => vec![event(Event::Progress("Compacted the conversation".to_owned()))],
-            _ => Vec::new(),
-        }
-    }
 }
 
 impl Protocol for Conversation {
@@ -475,7 +420,7 @@ impl Protocol for Conversation {
 
     fn line(&mut self, line: &str) -> Vec<Said> {
         let Ok(v) = serde_json::from_str::<Value>(line) else { return Vec::new() };
-        match (v.get("id"), v["method"].as_str()) {
+        let mut out = match (v.get("id"), v["method"].as_str()) {
             (Some(rpc), Some(method)) => self.request(rpc, method, &v["params"]),
             // Only an answer to something this side asked is one.
             (Some(rpc), None) => match rpc.as_u64().and_then(|id| self.calls.remove(&id)) {
@@ -484,7 +429,11 @@ impl Protocol for Conversation {
             },
             (None, Some(method)) => self.notification(method, &v["params"]),
             (None, None) => Vec::new(),
+        };
+        if let Some(thread) = &self.thread {
+            out.extend(self.notices.held(thread));
         }
+        out
     }
 
     fn command(&mut self, command: Command) -> Vec<Said> {
@@ -584,9 +533,4 @@ fn event(e: Event) -> Said {
 
 fn warn(why: impl Into<String>) -> Said {
     event(Event::Warning(why.into()))
-}
-
-fn tool(name: &str, detail: &str) -> Vec<Said> {
-    let detail = detail.lines().next().unwrap_or_default().to_owned();
-    vec![event(Event::Tool(Tool { name: if name.is_empty() { "tool" } else { name }.to_owned(), detail }))]
 }

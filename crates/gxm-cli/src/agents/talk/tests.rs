@@ -1,4 +1,6 @@
-use gxm_core::harness::{ApprovalKind, Choice, Grants, Question, Request, RuntimeMode, Tool};
+use gxm_core::harness::{
+    ApprovalKind, Choice, Grants, Notice, Question, Request, RuntimeMode, Tool, ToolEnd, ToolStatus,
+};
 
 use super::*;
 
@@ -52,14 +54,32 @@ fn a_retry_warning_does_not_send_the_next_prompt_early() {
 fn a_run_streams_its_messages_once_and_ends() {
     let mut t = talk(Harness::Codex, false, true, true);
     let delta = |text: &str| ev(Event::Delta { item: "m1".to_owned(), text: text.to_owned() });
+    let command = |id: &str, detail: &str| Tool {
+        id: id.to_owned(),
+        name: "command".to_owned(),
+        detail: detail.to_owned(),
+        by: None,
+    };
+    let ended = |tool: Tool, status: ToolStatus, output: &str| ev(Event::ToolEnded(ToolEnd::new(tool, status, output)));
     let (text, acts) = feed(
         &mut t,
         vec![
             started(),
             delta("Resolv"),
             delta("ed:"),
-            ev(Event::Tool(Tool { name: "command".to_owned(), detail: "git status".to_owned() })),
+            ev(Event::Tool(command("c1", "git status"))),
+            // Output as it runs, and a call that ended as expected, add nothing to the terminal.
+            ev(Event::ToolOutput { id: "c1".to_owned(), text: "On branch main".to_owned() }),
+            ended(command("c1", "git status"), ToolStatus::Completed, "On branch main"),
             ev(Event::Message { item: "m1".to_owned(), text: "Resolved: README.md says so.".to_owned() }),
+            ev(Event::Thinking { item: "r1".to_owned(), text: "**Checking the tests**\n\nThey ran.".to_owned() }),
+            ev(Event::Tool(command("c2", "cargo test"))),
+            ended(
+                command("c2", "cargo test"),
+                ToolStatus::Failed { exit: Some(101), error: None },
+                "test a ... FAILED\n",
+            ),
+            ev(Event::Notice(Notice::mcp("github", "", "Its tools are unavailable in this session."))),
             ev(Event::Usage(Usage { input: 1200, output: 80, cached: 1000, window: None })),
             ev(Event::Ended(Ending::Completed)),
             ev(Event::Text("too late".to_owned())),
@@ -67,7 +87,10 @@ fn a_run_streams_its_messages_once_and_ends() {
     );
     assert_eq!(
         text,
-        "● started session s-1\nResolved:\n→ command: git status\n README.md says so.\n✓ done · 1200 input · 80 output · 1000 cached tokens\n"
+        "● started session s-1\nResolved:\n→ command: git status\n README.md says so.\n∴ Checking the tests\n→ command: cargo test\n\
+         ✗ command: cargo test · exit code 101\n  test a ... FAILED\n\
+         ! MCP server github didn't start. Its tools are unavailable in this session.\n\
+         ✓ done · 1200 input · 80 output · 1000 cached tokens\n"
     );
     assert_eq!(acts, [Out::Exit(Ok(()))]);
 }

@@ -8,19 +8,21 @@ use serde_json::{Value, json};
 use uuid::Uuid;
 
 use super::super::Event;
+use super::super::redact::redact;
 use super::super::session::Said;
 use super::control;
 
 #[derive(Default)]
 pub(super) struct Tasks {
     running: HashSet<String>,
+    progress: HashMap<String, String>,
     /// `stop_task` requests in flight, by request id: the task each one stops.
     stopping: HashMap<String, String>,
 }
 
 impl Tasks {
     /// A `task_*` frame, as a line of progress that names the task.
-    pub fn frame(&mut self, frame: &Value) -> Vec<Said> {
+    pub fn frame(&mut self, frame: &Value, agent: Option<&str>) -> Vec<Said> {
         let Some(id) = frame["task_id"].as_str().filter(|id| !id.is_empty()) else { return Vec::new() };
         let text = |key: &str| frame[key].as_str().map(str::trim).filter(|s| !s.is_empty());
         let line = match frame["subtype"].as_str() {
@@ -28,12 +30,21 @@ impl Tasks {
                 self.running.insert(id.to_owned());
                 format!("Task {id} started: {}", text("description").unwrap_or("background task"))
             }
-            Some("task_progress") => match text("summary").or_else(|| text("description")) {
-                Some(what) => format!("Task {id}: {what}"),
-                None => return Vec::new(),
-            },
+            Some("task_progress") => {
+                let Some(what) = text("summary").or_else(|| agent.is_none().then(|| text("description")).flatten())
+                else {
+                    return Vec::new();
+                };
+                if self.progress.get(id).is_some_and(|p| p == what) {
+                    return Vec::new();
+                }
+                self.progress.insert(id.to_owned(), what.to_owned());
+                let detail = agent.map_or_else(|| what.to_owned(), |name| format!("{name}: {what}"));
+                format!("Task {id}: {detail}")
+            }
             Some("task_notification") => {
                 self.running.remove(id);
+                self.progress.remove(id);
                 let status = text("status").unwrap_or("ended");
                 match text("summary") {
                     Some(summary) => format!("Task {id} {status}: {summary}"),
@@ -43,12 +54,13 @@ impl Tasks {
             Some("task_updated") => {
                 if matches!(frame["patch"]["status"].as_str(), Some("completed" | "failed" | "killed")) {
                     self.running.remove(id);
+                    self.progress.remove(id);
                 }
                 return Vec::new();
             }
             _ => return Vec::new(),
         };
-        vec![Said::Event(Event::Progress(line))]
+        vec![Said::Event(Event::Progress(redact(&line)))]
     }
 
     pub fn stop(&mut self, id: &str) -> Vec<Said> {

@@ -1,5 +1,6 @@
 //! Only a provider-reported relationship to the active thread admits a subagent's requests.
-//! Its turn can settle its own asks but can never settle the parent's turn.
+//! Its turn can settle its own asks but can never settle the parent's turn. What its tools do
+//! and the files it changes are told as the subagent's.
 
 use std::collections::{HashMap, HashSet};
 use std::path::Path;
@@ -8,6 +9,8 @@ use serde_json::Value;
 
 use super::asks::Asks;
 use super::files::preview;
+use super::tools::Tools;
+use crate::harness::event::Event;
 use crate::harness::session::Said;
 
 #[derive(Default)]
@@ -59,7 +62,15 @@ impl Children {
         Vec::new()
     }
 
-    pub fn notification(&mut self, parent: &str, method: &str, p: &Value, cwd: &Path, asks: &mut Asks) -> Vec<Said> {
+    pub fn notification(
+        &mut self,
+        parent: &str,
+        method: &str,
+        p: &Value,
+        cwd: &Path,
+        asks: &mut Asks,
+        tools: &mut Tools,
+    ) -> Vec<Said> {
         if method == "thread/started" {
             let t = &p["thread"];
             if let (Some(id), Some(owner)) = (t["id"].as_str(), t["parentThreadId"].as_str())
@@ -73,6 +84,8 @@ impl Children {
         let Some(thread) = p["threadId"].as_str() else { return Vec::new() };
         let Some(child) = self.0.get_mut(thread) else { return Vec::new() };
         let turn = p["turn"]["id"].as_str();
+        let live = child.allows(p["turnId"].as_str());
+        let by = Some(child.name.as_str());
         match method {
             "turn/started" if child.current.is_none() => {
                 if let Some(id) = turn.filter(|id| !child.ended.contains(*id)) {
@@ -90,13 +103,29 @@ impl Children {
                 return asks.close_thread(thread);
             }
             "serverRequest/resolved" => return asks.resolved(thread, &p["requestId"]),
-            "item/started" if child.allows(p["turnId"].as_str()) => {
+            "item/started" if live => {
                 let item = &p["item"];
                 if item["type"] == "fileChange"
                     && let Some(id) = item["id"].as_str()
                 {
                     child.changes.insert(id.to_owned(), preview(item, cwd));
                 }
+                return tools.started(item, by);
+            }
+            "item/completed" if live => {
+                let item = &p["item"];
+                if item["type"] == "fileChange" {
+                    child.changes.remove(item["id"].as_str().unwrap_or_default());
+                    return super::turn::changed(item, cwd, tools);
+                }
+                return tools.completed(item, by);
+            }
+            "item/commandExecution/outputDelta" if live => return tools.streamed(p),
+            "item/autoApprovalReview/completed" if live => return tools.reviewed(p, by),
+            "model/rerouted" if live => return super::notices::rerouted(p, by),
+            "warning" => {
+                let said = p["message"].as_str().map(|m| format!("{}: {m}", child.name));
+                return said.map(|w| Said::Event(Event::Warning(w))).into_iter().collect();
             }
             _ => {}
         }

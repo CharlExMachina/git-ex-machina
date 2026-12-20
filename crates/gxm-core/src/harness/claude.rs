@@ -8,7 +8,7 @@ use std::path::Path;
 
 use serde_json::{Value, json};
 
-use super::event::{Change, Ending, Event, FileEdit, Tool};
+use super::event::{Ending, Event};
 use super::probe::{self, Fault};
 use super::session::{Protocol, Said};
 use super::{Auth, Driver, Harness, HarnessStatus, RuntimeMode, Start};
@@ -20,8 +20,12 @@ mod control;
 mod delivery;
 mod history;
 mod inspect;
+mod notices;
+mod results;
 mod stream;
 mod tasks;
+#[cfg(test)]
+mod tools_tests;
 
 use stream::Stream;
 
@@ -140,6 +144,9 @@ impl Driver for ClaudeCode {
                 "stdio",
                 "--include-partial-messages",
                 "--replay-user-messages",
+                // Newer models show no thinking unless asked; a summary is what they publish.
+                "--thinking-display",
+                "summarized",
                 "--permission-mode",
                 if start.planning { "plan" } else { mode(start.mode) },
             ]
@@ -235,9 +242,11 @@ fn catalog(response: &Value) -> Result<super::Catalog, String> {
 }
 
 impl Stream {
-    fn assistant(&mut self, content: &Value) -> Vec<Said> {
+    /// The agent's own message: its words, its reasoning's summary, its plan and its tool calls.
+    fn assistant(&mut self, message: &Value) -> Vec<Said> {
         let mut out = Vec::new();
-        for block in content.as_array().into_iter().flatten() {
+        let id = message["id"].as_str().unwrap_or_default();
+        for (n, block) in message["content"].as_array().into_iter().flatten().enumerate() {
             match block["type"].as_str() {
                 Some("text") => {
                     let t = block["text"].as_str().unwrap_or_default();
@@ -245,81 +254,25 @@ impl Stream {
                         out.push(self.text(t));
                     }
                 }
-                Some("tool_use") => {
-                    let name = block["name"].as_str().unwrap_or("tool").to_owned();
-                    let input = &block["input"];
-                    if name == "TodoWrite" {
-                        out.extend(control::todos(input));
-                        continue;
-                    }
-                    if name == "ExitPlanMode" {
-                        continue;
-                    }
-                    if let ("Edit" | "MultiEdit" | "Write" | "NotebookEdit", Some(path)) =
-                        (name.as_str(), input["file_path"].as_str().or(input["notebook_path"].as_str()))
-                    {
-                        let change = if name == "Write" { Change::Added } else { Change::Modified };
-                        let id = block["id"].as_str().unwrap_or_default().to_owned();
-                        self.edits.insert(id, (name, FileEdit { path: path.to_owned(), change }));
-                    } else {
-                        out.push(Said::Event(Event::Tool(Tool { detail: detail(input), name })));
+                Some("thinking") => {
+                    if let Some(t) = block["thinking"].as_str().map(str::trim).filter(|t| !t.is_empty()) {
+                        out.push(Said::Event(Event::Thinking { item: format!("{id}:{n}"), text: t.to_owned() }));
                     }
                 }
+                Some("tool_use") if block["name"] == "TodoWrite" => out.extend(control::todos(&block["input"])),
+                Some("tool_use") if block["name"] == "ExitPlanMode" => {}
+                Some("tool_use") => out.extend(self.calls.call(block, None)),
                 _ => {}
             }
         }
         out
     }
-
-    /// Tool results: an edit happened once its result comes back without an error.
-    fn results(&mut self, content: &Value) -> Vec<Said> {
-        let mut out = Vec::new();
-        for block in content.as_array().into_iter().flatten().filter(|b| b["type"] == "tool_result") {
-            let Some((tool, edit)) = block["tool_use_id"].as_str().and_then(|id| self.edits.remove(id)) else {
-                continue;
-            };
-            if block["is_error"].as_bool() == Some(true) {
-                let why = block_text(&block["content"]);
-                let why = probe::last_words(&why).unwrap_or_default();
-                out.push(Said::Event(Event::Warning(format!("{tool} {} didn't happen: {why}", edit.path))));
-            } else {
-                out.push(Said::Event(Event::Edit(vec![edit])));
-            }
-        }
-        out
-    }
-}
-
-/// A tool's input on one line: the part a person recognises.
-fn detail(input: &Value) -> String {
-    let first = ["command", "file_path", "path", "pattern", "url", "query", "description", "prompt"]
-        .iter()
-        .find_map(|k| input[*k].as_str());
-    first.and_then(|s| s.lines().next()).unwrap_or_default().to_owned()
-}
-
-/// A tool result's content: a string, or text blocks.
-fn block_text(content: &Value) -> String {
-    match content {
-        Value::String(s) => s.clone(),
-        Value::Array(blocks) => blocks.iter().filter_map(|b| b["text"].as_str()).collect::<Vec<_>>().join("\n"),
-        _ => String::new(),
-    }
 }
 
 /// The turn's end, as T3 Code's `terminalStatusFromResult` reads it; with what was refused for
-/// want of approval first.
-fn result(v: &Value) -> Vec<Said> {
-    let mut out: Vec<Said> = v["permission_denials"]
-        .as_array()
-        .into_iter()
-        .flatten()
-        .map(|d| {
-            let tool = d["tool_name"].as_str().unwrap_or("tool");
-            let what = detail(&d["tool_input"]);
-            Said::Event(Event::Warning(format!("Claude Code declined {tool} {what}").trim_end().to_owned()))
-        })
-        .collect();
+/// want of approval first, unless a result already said so.
+fn result(v: &Value, calls: &results::Calls) -> Vec<Said> {
+    let mut out = calls.refused(v);
     let aborted = v["terminal_reason"].as_str().is_some_and(|r| r.starts_with("aborted"));
     let failed = v["is_error"].as_bool() == Some(true) || v["subtype"].as_str().is_some_and(|s| s != "success");
     let ending = if aborted {
@@ -344,6 +297,7 @@ fn result(v: &Value) -> Vec<Said> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::harness::{Change, FileEdit, Tool};
 
     /// Lines as Claude Code prints them, from T3 Code's recorded fixtures (`tool_call_read_only`,
     /// `tool_call_denied_write`, `claude_result_is_error`), trimmed.
@@ -386,8 +340,14 @@ mod tests {
             [
                 Said::Event(Event::Started { session: "473fb58f-85a3-4f21-b9d3-b1fdf5ef41f9".to_owned() }),
                 Said::TurnStarted,
+                Said::Event(Event::Thinking { item: ":0".to_owned(), text: "Let me read both files.".to_owned() }),
                 Said::Event(Event::Text("I'll read both files simultaneously!".to_owned())),
-                Said::Event(Event::Tool(Tool { name: "Read".to_owned(), detail: "/tmp/w/package.json".to_owned() })),
+                Said::Event(Event::Tool(Tool {
+                    id: "toolu_017Q".to_owned(),
+                    name: "Read".to_owned(),
+                    detail: "/tmp/w/package.json".to_owned(),
+                    by: None
+                })),
                 Said::Event(Event::Edit(vec![FileEdit { path: "src/lib.rs".to_owned(), change: Change::Modified }])),
                 Said::TurnEnded(Ending::Completed),
             ]
