@@ -50,18 +50,17 @@ fn render(env: &Env, name: &str, work: &Work) -> String {
     }
     s.push_str("\nCHECKOUTS\n");
     for w in &work.local.worktrees {
-        let pull = w.branch.as_deref().and_then(|b| {
-            work.open.as_ref()?.pulls.iter().find(|p| p.summary.local_branch() == Some(b)).map(|p| p.summary.number)
-        });
+        let pull = work.for_checkout(w);
         let branch = w.branch.clone().unwrap_or_else(|| "detached".to_owned());
-        let branch = pull.map_or(branch.clone(), |n| format!("{branch} · #{n}"));
-        let conflicts = pull.and_then(|n| work.conflict(n)).is_some();
+        let branch = pull.map_or(branch.clone(), |p| format!("{branch} · #{}", p.summary.number));
+        let conflicts = pull.and_then(|p| work.conflict(p.summary.number)).is_some();
+        let state = pull.and_then(|p| work.checkout(p)).map_or_else(|| w.state(&work.local.base), |(_, s)| s);
         s.push_str(&format!(
             "  {} {:<20} {:<40} {}  {}\n",
             mark(w.tone(conflicts)),
             if w.main { "main checkout" } else { &w.name },
             branch,
-            w.state(&work.local.base),
+            state,
             env.tilde(&w.path),
         ));
     }

@@ -171,6 +171,15 @@ impl Work {
         self.open.as_ref()?.pull(number)
     }
 
+    /// The open pull request `checkout` is for: the one pull request from this repository whose
+    /// branch it's on. None when there's none, or when its branch is open into two bases.
+    pub fn for_checkout(&self, checkout: &Worktree) -> Option<&Pull> {
+        let branch = checkout.branch.as_deref()?;
+        let mut from = self.open.as_ref()?.pulls.iter().filter(|p| p.summary.local_branch() == Some(branch));
+        let pull = from.next()?;
+        from.next().is_none().then_some(pull)
+    }
+
     /// The checkout on `pull`'s branch, if there is one, and its state against the pull
     /// request's own base: `clean · 1 behind feat/tokens` for one stacked on feat/tokens.
     pub fn checkout(&self, pull: &Pull) -> Option<(&Worktree, String)> {

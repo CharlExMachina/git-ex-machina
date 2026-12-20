@@ -135,6 +135,62 @@ fn someone_reads_their_open_work_from_the_terminal() {
     assert!(work.starts_with("atlas-web · 3 to review · 4 yours · 1 worktree with no PR yet\n"), "{work}");
     assert!(!work.contains("Fix avatar cache eviction"), "#129 merged, so it isn't listed:\n{work}");
 
+    // A stacked pull request's checkout reads against the branch it merges into, which moved on
+    // since. A fork's pull request from a branch of the same name claims no checkout.
+    use gxm_world::fixtures::{ANA, KENJI};
+    use gxm_world::hub::{self, Person, PullData};
+    let r = w.repo("github.com", "studio", "calc");
+    let at = |h| w.ago(gxm_world::hours(h));
+    r.commit(ANA, at(50), "Start the calculator", &["src/lexer.rs"]);
+    r.push("main");
+    r.branch("feat/tokens");
+    r.commit(KENJI, at(40), "Read number tokens", &["src/lexer.rs"]);
+    r.push("feat/tokens");
+    r.branch("feat/parse");
+    let parse = r.commit(ANA, at(30), "Parse sums", &["src/parser.rs"]);
+    r.push("feat/parse");
+    r.git(&["checkout", "--quiet", "--detach", "origin/feat/tokens"]);
+    let spans = r.commit(KENJI, at(20), "Track token spans", &["src/spans.rs"]);
+    r.git(&["push", "--quiet", "origin", "HEAD:refs/heads/feat/tokens"]);
+    r.checkout("main");
+    r.git(&["worktree", "add", "--quiet", &w.root().join("parse").display().to_string(), "feat/parse"]);
+    let pull = |number, author: Person, fork_owner, head_sha: &str, base: &str| PullData {
+        number,
+        title: format!("Pull {number}"),
+        body: String::new(),
+        merged: false,
+        draft: false,
+        author,
+        fork_owner,
+        head_ref: if number == 1 { "feat/tokens" } else { "feat/parse" }.to_owned(),
+        head_sha: head_sha.to_owned(),
+        base_ref: base.to_owned(),
+        merge_commit: None,
+        created: at(30 - number as i64),
+        commits: 1,
+        requested: Vec::new(),
+        reviews: Vec::new(),
+        comments: Vec::new(),
+        threads: Vec::new(),
+        checks: Vec::new(),
+    };
+    let add = |p: PullData| w.hub().add_pull("studio", "calc", p);
+    add(pull(1, hub::KENJI, None, &spans, "main"));
+    add(pull(2, hub::ANA, None, &parse, "feat/tokens"));
+    add(pull(3, hub::LEA, Some("lea"), &parse, "main"));
+    let calc = r.path().display().to_string();
+    let checkout = |out: &str| {
+        let rows = out.split("\nCHECKOUTS\n").nth(1).unwrap_or_default();
+        let row = rows.lines().find(|l| l.split_whitespace().nth(1) == Some("parse")).unwrap_or_default();
+        row.split_whitespace().collect::<Vec<_>>().join(" ")
+    };
+    let stacked = gxm(&w, &["work", &calc]);
+    assert!(checkout(&stacked).contains("parse feat/parse · #2 clean · 1 behind feat/tokens "), "{stacked}");
+    // Opened into main too, the checkout is no one pull request's: it reads against main.
+    add(pull(4, hub::ANA, None, &parse, "main"));
+    let twice = gxm(&w, &["work", &calc]);
+    assert!(checkout(&twice).contains("parse feat/parse clean · up to date "), "{twice}");
+
     // Signed out, the worktrees are still there: git knows them.
     w.sign_out();
     let local = gxm(&w, &["work", &m.atlas_web.display().to_string()]);

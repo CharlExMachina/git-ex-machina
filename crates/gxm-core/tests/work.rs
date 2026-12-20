@@ -298,6 +298,12 @@ fn ana_reads_stacked_pull_requests_against_their_own_bases_past_githubs_first_pa
         work.checkout(p).map(|(w, state)| format!("{} ({state})", w.name))
     };
     assert_eq!(tile(&work, 202).as_deref(), Some("parse (clean · up to date)"));
+    // And each checkout knows its pull request: the spike's branch name is only a fork's.
+    let pull_of = |work: &Work, folder: &str| {
+        let checkout = work.local.worktrees.iter().find(|w| w.name == folder);
+        checkout.and_then(|w| work.for_checkout(w)).map(|p| p.summary.number)
+    };
+    assert_eq!((pull_of(&work, "parse"), pull_of(&work, "precedence")), (Some(202), None));
 
     // Every one of #202's 129 checks is read, past GitHub's first hundred. Each failed one is
     // called by what tells it apart, the two CI builds by their 12-digit job ids.
