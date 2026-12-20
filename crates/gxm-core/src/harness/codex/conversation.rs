@@ -341,7 +341,7 @@ impl Conversation {
     /// anything else is refused in Codex's terms, so nothing waits on an answer that won't come.
     fn request(&mut self, rpc: &Value, method: &str, params: &Value) -> Vec<Said> {
         let Some(kind) = Kind::of(method) else { return vec![asks::unknown(rpc, method)] };
-        let child = params["threadId"].as_str().and_then(|id| self.turn.children.get(id));
+        let child = kind.thread(params).and_then(|id| self.turn.children.get(id));
         let changes = child.map_or(&self.turn.changes, |c| &c.changes);
         let mut asked = match asks::read(kind, params, &self.cwd, changes) {
             Ok(asked) => asked,

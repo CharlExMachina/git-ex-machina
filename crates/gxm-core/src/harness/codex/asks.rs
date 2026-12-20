@@ -4,6 +4,8 @@
 //! the person: the runtime mode is Codex's to apply, so Codex only asks what that mode leaves
 //! to a person.
 
+mod legacy;
+
 use crate::harness::form::Form;
 use std::collections::HashMap;
 use std::path::Path;
@@ -20,6 +22,8 @@ use crate::harness::{Answer, ApprovalKind, Ask, AskId, Choice, Grants, Question,
 pub(super) enum Kind {
     Command,
     FileChange,
+    LegacyCommand,
+    LegacyPatch,
     Permissions,
     Elicitation,
     UserInput,
@@ -32,6 +36,8 @@ impl Kind {
         Some(match method {
             "item/commandExecution/requestApproval" => Kind::Command,
             "item/fileChange/requestApproval" => Kind::FileChange,
+            "execCommandApproval" => Kind::LegacyCommand,
+            "applyPatchApproval" => Kind::LegacyPatch,
             "item/permissions/requestApproval" => Kind::Permissions,
             "mcpServer/elicitation/request" => Kind::Elicitation,
             "item/tool/requestUserInput" => Kind::UserInput,
@@ -40,10 +46,20 @@ impl Kind {
         })
     }
 
+    pub(super) fn thread(self, p: &Value) -> Option<&str> {
+        let key = if self.legacy() { "conversationId" } else { "threadId" };
+        p[key].as_str().filter(|s| !s.is_empty())
+    }
+
+    fn legacy(self) -> bool {
+        matches!(self, Self::LegacyCommand | Self::LegacyPatch)
+    }
+
     /// Codex's answer when the person isn't asked: declined, nothing granted, nothing answered.
     fn refusal(self) -> Value {
         match self {
             Kind::Command | Kind::FileChange => json!({ "decision": "decline" }),
+            Kind::LegacyCommand | Kind::LegacyPatch => legacy::denied(),
             Kind::Permissions => json!({ "permissions": {}, "scope": "turn" }),
             // `cancel` leaves nothing behind, where a `decline` can be kept as the person's.
             Kind::Elicitation => json!({ "action": "cancel" }),
@@ -56,7 +72,7 @@ impl Kind {
 /// A request Codex made, read: whose it is, what to ask, and how an answer goes back.
 pub(super) struct Asked {
     pub(super) thread: String,
-    /// The turn it belongs to. An MCP server may not say.
+    /// MCP and legacy requests may only name the conversation.
     pub(super) turn: Option<String>,
     kind: Kind,
     ask: Ask,
@@ -89,13 +105,15 @@ impl Asked {
 /// Reads a request of `kind`. An error says why it can't be asked; it's refused with [`refuse`].
 pub(super) fn read(kind: Kind, p: &Value, cwd: &Path, changes: &HashMap<String, String>) -> Result<Asked, String> {
     let unreadable = |what: &str| format!("Declined a request from Codex that git-ex-machina can't read ({what})");
-    let thread = p["threadId"].as_str().ok_or_else(|| unreadable("no thread"))?.to_owned();
+    let thread = kind.thread(p).ok_or_else(|| unreadable("no thread"))?.to_owned();
     let turn = p["turnId"].as_str().map(str::to_owned);
-    if turn.is_none() && kind != Kind::Elicitation {
+    if turn.is_none() && kind != Kind::Elicitation && !kind.legacy() {
         return Err(unreadable("no turn"));
     }
     let (request, reply) = match kind {
         Kind::Command => command(p, cwd)?,
+        Kind::LegacyCommand => (legacy::command(p, cwd).ok_or_else(|| unreadable("its arguments"))?, Reply::Legacy),
+        Kind::LegacyPatch => (legacy::patch(p, cwd).ok_or_else(|| unreadable("its patch"))?, Reply::Legacy),
         Kind::FileChange => (file_change(p, cwd, changes), Reply::Decision(Refusal::Either)),
         Kind::Permissions => {
             let profile: Profile = serde_json::from_value(p["permissions"].clone())
@@ -215,12 +233,16 @@ fn command(p: &Value, cwd: &Path) -> Result<(Request, Reply), String> {
 
 /// A file change names only its item, so the files are the ones that item said it changes.
 fn file_change(p: &Value, cwd: &Path, changes: &HashMap<String, String>) -> Request {
-    let mut detail = p["itemId"]
+    let detail = p["itemId"]
         .as_str()
         .and_then(|item| changes.get(item))
         .filter(|detail| !detail.is_empty())
         .cloned()
         .unwrap_or_else(|| "Change files".to_owned());
+    edit(p, cwd, detail)
+}
+
+fn edit(p: &Value, cwd: &Path, mut detail: String) -> Request {
     let mut grants = Grants::OnceOrSession;
     if let Some(root) = p["grantRoot"].as_str() {
         grants = Grants::Session;
@@ -304,6 +326,7 @@ fn elicitation(p: &Value) -> Result<(Request, Reply), String> {
 
 /// How an answer goes back to Codex.
 enum Reply {
+    Legacy,
     /// Codex's own decisions on a command or a file change.
     Decision(Refusal),
     /// Exactly the permissions asked for, for the turn or the session.
@@ -321,6 +344,10 @@ enum Reply {
 impl Reply {
     fn respond(&self, answer: &Answer) -> Result<Value, String> {
         Ok(match (self, answer) {
+            (Reply::Legacy, Answer::Allow) => json!({ "decision": "approved" }),
+            (Reply::Legacy, Answer::AllowSession) => json!({ "decision": "approved_for_session" }),
+            (Reply::Legacy, Answer::Deny) => legacy::denied(),
+            (Reply::Legacy, Answer::Cancel) => json!({ "decision": "abort" }),
             (Reply::Decision(_), Answer::Allow) => json!({ "decision": "accept" }),
             (Reply::Decision(_), Answer::AllowSession) => json!({ "decision": "acceptForSession" }),
             (Reply::Decision(r), Answer::Deny) => r.reply(false),
