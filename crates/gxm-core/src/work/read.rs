@@ -93,7 +93,7 @@ impl Open {
     pub fn read(env: &Env, local: &Local, forge: &dyn Forge) -> Result<Open, ForgeError> {
         let viewer = forge.viewer()?;
         let pulls = forge.open_pulls()?;
-        let open: Vec<&str> = pulls.iter().map(|p| p.summary.head_ref.as_str()).collect();
+        let open: Vec<&str> = pulls.iter().filter_map(|p| p.summary.local_branch()).collect();
         let unopened: Vec<&str> = local
             .worktrees
             .iter()
@@ -118,7 +118,7 @@ impl Open {
             if let Ok(out) = git::run(env, repo, &["diff", "--shortstat", &format!("{here}...{head}")]) {
                 stats.insert(n, shortstat(&out));
             }
-            if let Some(w) = local.on_branch(&p.summary.head_ref)
+            if let Some(w) = p.summary.local_branch().and_then(|b| local.on_branch(b))
                 && let Ok(out) = git::run(env, &w.path, &["rev-list", "--count", &format!("HEAD..{here}")])
                 && let Ok(count) = out.trim().parse()
             {
@@ -174,7 +174,7 @@ impl Work {
     /// The checkout on `pull`'s branch, if there is one, and its state against the pull
     /// request's own base: `clean · 1 behind feat/tokens` for one stacked on feat/tokens.
     pub fn checkout(&self, pull: &Pull) -> Option<(&Worktree, String)> {
-        let w = self.local.on_branch(&pull.summary.head_ref)?;
+        let w = self.local.on_branch(pull.summary.local_branch()?)?;
         let behind = self.open.as_ref().and_then(|o| o.behind.get(&pull.summary.number)).copied();
         Some((w, w.state_against(&pull.summary.base_ref, behind)))
     }

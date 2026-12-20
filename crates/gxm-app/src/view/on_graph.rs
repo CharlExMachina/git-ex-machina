@@ -23,7 +23,7 @@ fn lane_color(s: &App, t: &Theme) -> rune::Color {
 /// `⑂ Pull request #131 · fix/avatar-cache → main`, and what became of a review just sent.
 pub fn summary(s: &App, v: &PullView, t: &Theme) -> El {
     let p = s.pulls.index.as_ref().and_then(|i| i.pulls.iter().find(|p| p.number == v.number));
-    let mut what = p.map_or_else(String::new, |p| format!("· {} → {}", p.head_ref, p.base_ref));
+    let mut what = p.map_or_else(String::new, |p| format!("· {} → {}", p.branch_label(), p.base_ref));
     let mut line = row()
         .key(keys::PULL_SUMMARY)
         .w_full()

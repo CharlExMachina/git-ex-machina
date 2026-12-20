@@ -40,20 +40,30 @@ pub(super) fn answer(s: &mut State, body: &str) -> Value {
             json!({ "data": { "repository": { "open": { "nodes": page(false, "open") },
                 "merged": { "nodes": page(true, "merged") } } } })
         }
-        "Proposed" => {
+        "Proposed" | "ProposedPage" => {
             let (owner, name) = (str_var("owner"), str_var("name"));
             let Some((_, _, pulls)) = s.repos.iter().find(|(o, n, _)| *o == owner && *n == name) else {
                 return error("Could not resolve to a Repository");
             };
+            let query = req["query"].as_str().unwrap_or_default();
             let mut repo = serde_json::Map::new();
-            for (alias, branch) in asked(vars) {
-                let from: Vec<Value> = pulls
+            let questions = match vars["branch"].as_str() {
+                Some(branch) => vec![("pullRequests".into(), branch.to_owned())],
+                None => asked(vars),
+            };
+            let skip = str_var("after").parse::<usize>().unwrap_or(0);
+            for (alias, branch) in questions {
+                let bound = first(query, &alias);
+                let proposals: Vec<_> = pulls.iter().filter(|p| p.head_ref == branch).collect();
+                let nodes: Vec<_> = proposals
                     .iter()
-                    .filter(|p| p.head_ref == branch)
-                    .take(1)
-                    .map(|p| json!({ "number": p.number }))
+                    .skip(skip)
+                    .take(bound)
+                    .map(|p| json!({ "isCrossRepository": p.fork_owner.is_some() }))
                     .collect();
-                repo.insert(alias, json!({ "nodes": from }));
+                let end = skip + nodes.len();
+                let page = json!({ "hasNextPage": end < proposals.len(), "endCursor": end.to_string() });
+                repo.insert(alias, json!({ "nodes": nodes, "pageInfo": page }));
             }
             json!({ "data": { "repository": repo } })
         }
@@ -104,7 +114,8 @@ pub(super) fn answer(s: &mut State, body: &str) -> Value {
 
 /// How many nodes the query asks of the connection aliased `alias`: `alias: pullRequests(…, first: 30, …)`.
 fn first(query: &str, alias: &str) -> usize {
-    let Some(at) = query.find(&format!("{alias}: pullRequests(")) else { return 0 };
+    let pattern = if alias == "pullRequests" { "pullRequests(".to_owned() } else { format!("{alias}: pullRequests(") };
+    let Some(at) = query.find(&pattern) else { return 0 };
     let rest = &query[at..];
     let args = &rest[..rest.find(')').unwrap_or(rest.len())];
     let Some(n) = args.split("first:").nth(1) else { return 0 };
@@ -177,6 +188,8 @@ fn summary(owner: &str, name: &str, p: &PullData) -> Value {
         "isDraft": p.draft && !p.merged,
         "url": format!("https://github.com/{owner}/{name}/pull/{}", p.number),
         "headRefName": p.head_ref,
+        "isCrossRepository": p.fork_owner.is_some(),
+        "headRepository": { "nameWithOwner": format!("{}/{name}", p.fork_owner.unwrap_or(owner)) },
         "headRefOid": p.head_sha,
         "baseRefName": p.base_ref,
         "mergeCommit": p.merge_commit.as_ref().map(|oid| json!({ "oid": oid })),

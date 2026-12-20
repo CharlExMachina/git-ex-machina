@@ -154,7 +154,8 @@ pub fn entries(
     }
     for w in worktrees.iter().filter(|w| !w.main) {
         let (Some(branch), Some(since)) = (w.branch.as_deref(), w.edited) else { continue };
-        let proposed = pulls.iter().any(|p| p.summary.head_ref == branch) || branches_with_pulls.contains(&branch);
+        let proposed =
+            pulls.iter().any(|p| p.summary.local_branch() == Some(branch)) || branches_with_pulls.contains(&branch);
         if !proposed {
             out.push(Entry { section: Section::Unproposed, item: Item::Worktree(w.path.clone()), since });
         }

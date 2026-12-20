@@ -188,7 +188,7 @@ impl Buttons<'_> {
         } else {
             ui::button(t, Variant::Primary, Some(&icons::EYE), "Review", None)
         };
-        let head = s.open_pull_full().map(|p| p.summary.head_ref.clone());
+        let head = s.open_pull_full().and_then(|p| p.summary.local_branch()).map(str::to_owned);
         let check_out = match head {
             Some(branch) => {
                 let op = Op::Checkout(branch);

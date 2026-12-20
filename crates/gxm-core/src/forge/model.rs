@@ -31,6 +31,29 @@ impl PullState {
     }
 }
 
+/// A branch name alone cannot identify a local checkout. A fork can use the same name.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub enum HeadRepository {
+    Here,
+    Fork(String),
+    #[default]
+    Unavailable,
+}
+
+impl PullSummary {
+    pub fn local_branch(&self) -> Option<&str> {
+        matches!(self.head_repo, HeadRepository::Here).then_some(&self.head_ref)
+    }
+
+    pub fn branch_label(&self) -> String {
+        match &self.head_repo {
+            HeadRepository::Here => self.head_ref.clone(),
+            HeadRepository::Fork(name) => format!("{name}:{}", self.head_ref),
+            HeadRepository::Unavailable => format!("{} (source unavailable)", self.head_ref),
+        }
+    }
+}
+
 /// A pull request as a list of them shows it: enough to find its commits in the history.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct PullSummary {
@@ -39,6 +62,8 @@ pub struct PullSummary {
     pub state: PullState,
     pub author: User,
     /// The branch it merges from, and the commit that branch is at.
+    #[serde(default)]
+    pub head_repo: HeadRepository,
     pub head_ref: String,
     pub head_sha: String,
     /// The branch it merges into.

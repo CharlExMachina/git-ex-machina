@@ -38,6 +38,7 @@ fn pull(number: u64, author: User, created: Timestamp) -> Pull {
             title: format!("Pull {number}"),
             state: PullState::Open,
             author,
+            head_repo: crate::forge::model::HeadRepository::Here,
             head_ref: format!("branch-{number}"),
             head_sha: "abc".to_owned(),
             base_ref: "main".to_owned(),

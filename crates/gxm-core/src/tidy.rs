@@ -137,7 +137,7 @@ fn fate(
     if current == Some(b.name.as_str()) {
         return Ok(Fate::Kept(Kept::Current));
     }
-    let mine = pulls.iter().filter(|p| p.head_ref == b.name);
+    let mine = pulls.iter().filter(|p| p.local_branch() == Some(b.name.as_str()));
     if let Some(p) = mine.clone().find(|p| matches!(p.state, PullState::Open | PullState::Draft)) {
         return Ok(Fate::Kept(Kept::Open(p.number)));
     }

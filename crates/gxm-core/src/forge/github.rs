@@ -7,8 +7,8 @@ use jiff::Timestamp;
 use serde_json::{Value, json};
 
 use super::model::{
-    Check, CheckState, Comment, Event, Mergeable, Pull, PullState, PullSummary, ReviewStatus, Reviewer, Side,
-    Submission, Thread, User, Verdict,
+    Check, CheckState, Comment, Event, HeadRepository, Mergeable, Pull, PullState, PullSummary, ReviewStatus, Reviewer,
+    Side, Submission, Thread, User, Verdict,
 };
 use super::{Forge, ForgeError, http};
 use crate::remote::Provider;
@@ -78,6 +78,7 @@ const ASKS_PER_QUERY: usize = 50;
 
 const SUMMARY: &str = "fragment summary on PullRequest {
   number title state isDraft url headRefName headRefOid baseRefName
+  isCrossRepository headRepository { nameWithOwner }
   mergeCommit { oid }
   author { login ... on User { name } }
 }";
@@ -172,17 +173,40 @@ impl Forge for GitHub {
             for p in nodes(page) {
                 out.push(pull(&p)?);
             }
-            if page["pageInfo"]["hasNextPage"].as_bool() != Some(true) {
+            if !advance(page, &mut vars)? {
                 return Ok(out);
             }
-            vars["after"] = json!(text(&page["pageInfo"]["endCursor"])?);
         }
     }
 
     fn proposed(&self, branches: &[&str]) -> Result<Vec<String>, ForgeError> {
-        let field = "pullRequests(headRefName: $it, states: [OPEN, CLOSED, MERGED], first: 1) { nodes { number } }";
+        let field = "pullRequests(headRefName: $it, states: [OPEN, CLOSED, MERGED], first: 20) {
+            nodes { isCrossRepository } pageInfo { hasNextPage endCursor }
+        }";
         let answers = self.ask_each("Proposed", "String!", field, branches)?;
-        Ok(branches.iter().zip(answers).filter(|(_, a)| !nodes(a).is_empty()).map(|(b, _)| (*b).to_owned()).collect())
+        let mut proposed = Vec::new();
+        for (&branch, mut page) in branches.iter().zip(answers) {
+            let mut vars = self.repo_vars();
+            vars["branch"] = json!(branch);
+            loop {
+                if nodes(&page).iter().any(|p| p["isCrossRepository"] == false) {
+                    proposed.push(branch.to_owned());
+                    break;
+                }
+                if !advance(&page, &mut vars)? {
+                    break;
+                }
+                let query = "query ProposedPage($owner: String!, $name: String!, $branch: String!, $after: String!) {
+                    repository(owner: $owner, name: $name) {
+                        pullRequests(headRefName: $branch, states: [OPEN, CLOSED, MERGED], first: 20, after: $after) {
+                            nodes { isCrossRepository } pageInfo { hasNextPage endCursor }
+                        }
+                    }
+                }";
+                page = self.run("ProposedPage", query, &vars)?["repository"]["pullRequests"].take();
+            }
+        }
+        Ok(proposed)
     }
 
     fn landed_by(&self, commits: &[&str]) -> Result<HashMap<String, u64>, ForgeError> {
@@ -291,6 +315,18 @@ fn bad(what: &str) -> ForgeError {
     ForgeError::Parse(format!("no {what}"))
 }
 
+fn advance(page: &Value, vars: &mut Value) -> Result<bool, ForgeError> {
+    if page["pageInfo"]["hasNextPage"] != true {
+        return Ok(false);
+    }
+    let cursor = text(&page["pageInfo"]["endCursor"])?;
+    if cursor.is_empty() || vars["after"] == cursor {
+        return Err(bad("next page cursor"));
+    }
+    vars["after"] = json!(cursor);
+    Ok(true)
+}
+
 fn nodes(v: &Value) -> Vec<Value> {
     v["nodes"].as_array().cloned().unwrap_or_default()
 }
@@ -325,6 +361,11 @@ fn summary(v: &Value) -> Result<PullSummary, ForgeError> {
         title: text(&v["title"])?,
         state,
         author: user(&v["author"])?,
+        head_repo: match (v["isCrossRepository"].as_bool(), v["headRepository"]["nameWithOwner"].as_str()) {
+            (Some(false), Some(_)) => HeadRepository::Here,
+            (Some(true), Some(name)) => HeadRepository::Fork(name.to_owned()),
+            _ => HeadRepository::Unavailable,
+        },
         head_ref: text(&v["headRefName"])?,
         head_sha: text(&v["headRefOid"])?,
         base_ref: text(&v["baseRefName"])?,

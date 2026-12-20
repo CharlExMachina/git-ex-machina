@@ -186,6 +186,7 @@ fn ana_reads_stacked_pull_requests_against_their_own_bases_past_githubs_first_pa
         merged: false,
         draft: false,
         author,
+        fork_owner: None,
         head_ref: head.to_owned(),
         head_sha: head_sha.to_owned(),
         base_ref: base.to_owned(),
@@ -204,6 +205,14 @@ fn ana_reads_stacked_pull_requests_against_their_own_bases_past_githubs_first_pa
         add(pull(n, &format!("Chore {n}"), hub::LEA, &format!("chore/{n}"), &main, "main", w.ago(days(60 - n as i64))));
     }
     let merged = |p: PullData, commit: &str| PullData { merged: true, merge_commit: Some(commit.to_owned()), ..p };
+    // The first page of proposals under this name belongs entirely to forks.
+    for n in 101..=120 {
+        let fork = PullData {
+            fork_owner: Some("lea"),
+            ..pull(n, "Forked grammar", hub::LEA, "docs/grammar", &main, "main", at(1520))
+        };
+        add(merged(fork, &main));
+    }
     add(merged(pull(150, "Document the grammar", hub::ANA, "docs/grammar", &main, "main", at(1500)), &main));
     add(pull(201, "Read number tokens", hub::KENJI, "feat/tokens", &spans, "main", at(150)));
     // Its failed checks are jobs of three workflow runs, the first run's on either side.
@@ -219,6 +228,11 @@ fn ana_reads_stacked_pull_requests_against_their_own_bases_past_githubs_first_pa
     });
     add(merged(pull(203, "Track token spans", hub::KENJI, "kenji/spans", &spans, "feat/tokens", at(60)), &spans));
     add(pull(204, "Escape pipes in the README", hub::ANA, "fix/escape", &escape, "release/2.0", at(30)));
+    // A fork has a branch called spike/precedence too. It cannot claim Ana's checkout.
+    add(PullData {
+        fork_owner: Some("lea"),
+        ..pull(205, "Try another parser", hub::LEA, "spike/precedence", &main, "main", at(28))
+    });
     // Since #203, more pull requests merged than the thirty GitHub lists first.
     for n in 1..=31 {
         add(merged(
@@ -234,7 +248,10 @@ fn ana_reads_stacked_pull_requests_against_their_own_bases_past_githubs_first_pa
     let work = read();
     // Every open pull request, past the first page; Ana's own two in her section, and the one
     // worktree no pull request came from, however long ago that pull request merged.
-    assert_eq!(work.open.as_ref().map(|o| o.pulls.len()), Some(33));
+    assert_eq!(work.open.as_ref().map(|o| o.pulls.len()), Some(34));
+    let fork = work.pull(205).unwrap();
+    assert_eq!(fork.summary.branch_label(), "lea/calc:spike/precedence");
+    assert!(work.checkout(fork).is_none(), "a fork borrowed a local branch");
     assert_eq!(
         rows(&work),
         [

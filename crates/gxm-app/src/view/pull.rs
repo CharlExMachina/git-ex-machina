@@ -97,7 +97,7 @@ pub fn header(s: &App, p: &Pull, t: &Theme) -> El {
         )
         .child(ref_badge(t, gxm_core::history::RefKind::Head, &sum.base_ref, t.accent))
         .child(text("from").font(ty::CAPTION).color(t.ink_muted))
-        .child(ref_badge(t, gxm_core::history::RefKind::LocalBranch, &sum.head_ref, lane.unwrap_or(t.lane(4))))
+        .child(ref_badge(t, gxm_core::history::RefKind::LocalBranch, &sum.branch_label(), lane.unwrap_or(t.lane(4))))
         .child(text(format!("· opened {}", time::ago(p.created, s.env.now()))).font(ty::CAPTION).color(t.ink_muted));
     col()
         .w_full()

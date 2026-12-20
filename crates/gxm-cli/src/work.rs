@@ -50,10 +50,9 @@ fn render(env: &Env, name: &str, work: &Work) -> String {
     }
     s.push_str("\nCHECKOUTS\n");
     for w in &work.local.worktrees {
-        let pull = w
-            .branch
-            .as_deref()
-            .and_then(|b| work.open.as_ref()?.pulls.iter().find(|p| p.summary.head_ref == b).map(|p| p.summary.number));
+        let pull = w.branch.as_deref().and_then(|b| {
+            work.open.as_ref()?.pulls.iter().find(|p| p.summary.local_branch() == Some(b)).map(|p| p.summary.number)
+        });
         let branch = w.branch.clone().unwrap_or_else(|| "detached".to_owned());
         let branch = pull.map_or(branch.clone(), |n| format!("{branch} · #{n}"));
         let conflicts = pull.and_then(|n| work.conflict(n)).is_some();
@@ -85,7 +84,7 @@ fn entry(env: &Env, work: &Work, e: &Entry) -> String {
             if e.section == Section::Review {
                 meta.push(p.summary.author.name.clone());
             }
-            meta.push(p.summary.head_ref.clone());
+            meta.push(p.summary.branch_label());
             if let Some((a, r)) = work.open.as_ref().and_then(|o| o.stats.get(n)) {
                 meta.push(format!("+{a} −{r}"));
             }

@@ -62,6 +62,7 @@ pub struct PullData {
     pub draft: bool,
     pub author: Person,
     pub head_ref: String,
+    pub fork_owner: Option<&'static str>,
     pub head_sha: String,
     pub base_ref: String,
     pub merge_commit: Option<String>,
