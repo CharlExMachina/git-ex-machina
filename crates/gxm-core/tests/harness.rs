@@ -344,3 +344,21 @@ done
     assert!(!harness::available(w.env())[0].usable(), "never substitute a different installation");
     assert!(harness::settings(w.env()).unwrap().profiles(Harness::ClaudeCode).iter().any(|p| p.name == "Default"));
 }
+
+#[test]
+fn every_driver_has_one_identity_in_profiles_and_the_terminal() {
+    use gxm_core::harness::Capability;
+    let mut names = std::collections::BTreeSet::new();
+    for h in Harness::ALL {
+        let driver = h.driver();
+        assert_eq!(driver.harness(), h);
+        assert!(names.insert(h.id()));
+        assert_eq!(serde_json::to_value(h).unwrap(), h.id());
+        assert_eq!(Harness::from_id(h.id()), Some(h));
+        assert_eq!(Harness::from_id(driver.binary()), Some(h));
+        assert!(driver.check_mode(Start::default().mode).is_ok());
+        if driver.capabilities().supports(Capability::ForkAt) {
+            assert!(driver.capabilities().supports(Capability::Fork));
+        }
+    }
+}

@@ -37,7 +37,7 @@ Usage:
   gxm auth token                  Print the token, for scripts
   gxm auth logout                 Forget the sign-in
   gxm agents [--json]             The agent harnesses here (Claude Code, Codex), and which is preferred
-  gxm agents prefer NAME          Use NAME (claude-code, codex) from now on
+  gxm agents prefer NAME          Prefer NAME from the list in `gxm agents`
   gxm agents sessions [OPTIONS]   Find past conversations in this folder
   gxm agents history SESSION      Read a conversation and its fork checkpoints
   gxm agents run [OPTIONS] PROMPT

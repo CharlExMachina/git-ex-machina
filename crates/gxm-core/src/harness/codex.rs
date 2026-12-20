@@ -45,7 +45,11 @@ impl Driver for Codex {
     }
 
     fn capabilities(&self) -> super::Capabilities {
-        super::Capabilities::NATIVE
+        super::Capabilities::CODEX
+    }
+
+    fn modes(&self) -> &'static [RuntimeMode] {
+        &RuntimeMode::ALL
     }
 
     fn archive(&self) -> Option<&dyn super::Archive> {

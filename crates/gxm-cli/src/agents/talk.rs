@@ -348,7 +348,10 @@ impl Talk {
             Ending::Failed(_) => false,
         };
         self.over(&line, fine);
-        if let (true, Some(session)) = (self.chat, &self.session) {
+        if self.chat
+            && self.supports(Capability::Resume)
+            && let Some(session) = &self.session
+        {
             let resume = format!(
                 "  continue with: gxm agents chat --agent {} {} --resume {}",
                 self.agent.id(),

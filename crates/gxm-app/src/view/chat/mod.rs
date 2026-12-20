@@ -9,7 +9,7 @@ mod transcript;
 use gxm_core::harness::{Auth, Capability, Ending, History, RuntimeMode, display};
 use rune::{El, ScrollSpec, col, el, icon, row, text};
 
-use crate::chat::{Change, Chat, Host, Input, Panel};
+use crate::chat::{Change, Chat, Host, Input, Panel, Phase};
 use crate::icons;
 use crate::state::App;
 use crate::theme::{Theme, size, ty};
@@ -66,17 +66,27 @@ pub(super) fn workspace(s: &App, chat: &Chat, t: &Theme) -> El {
     let new = button::<App>(t, "agent-new", "New chat", Variant::Secondary, !chat.flow.active(), |c| {
         c.change(Change::New);
     });
-    let earlier =
-        button::<App>(t, "agent-history", "Earlier chats", Variant::Ghost, chat.ready() && !chat.flow.active(), |c| {
-            c.toggle(Panel::History);
-        });
+    let mut conversations = row().w_full().gap(6.).child(new.grow(1.));
+    if chat.supports(Capability::Resume) && chat.harness().is_some_and(|h| h.driver().archive().is_some()) {
+        let earlier = button::<App>(
+            t,
+            "agent-history",
+            "Earlier chats",
+            Variant::Ghost,
+            chat.ready() && !chat.flow.active(),
+            |c| {
+                c.toggle(Panel::History);
+            },
+        );
+        conversations = conversations.child(earlier.grow(1.));
+    }
     let details = col()
         .w_full()
         .gap(12.)
         .padding(14.)
         .child(controls::<App>(chat, t))
         .child(ui::label(t, "Conversations"))
-        .child(row().w_full().gap(6.).child(new.grow(1.)).child(earlier.grow(1.)));
+        .child(conversations);
     let refresh =
         ui::icon_button(t, Variant::Ghost, &icons::REFRESH, None, "Check agents again", false).key("agent-refresh");
     let settings = ui::button(t, Variant::Ghost, Some(&icons::SETTINGS), "Agent settings", None)
@@ -146,6 +156,7 @@ pub fn status(chat: &Chat, t: &Theme) -> El {
 pub fn controls<S: Host>(chat: &Chat, t: &Theme) -> El {
     let f = &chat.flow;
     let can_change = !f.phase.busy() && !chat.jobs.opening();
+    let changeable = |feature| can_change && chat.ready() && (f.phase == Phase::Draft || chat.supports(feature));
     let can_choose = can_change && f.tasks.is_empty() && chat.agents.is_some();
     let name = chat.harness().map_or("Choose agent", |h| h.name());
     let profile = chat.profile.as_ref();
@@ -173,7 +184,7 @@ pub fn controls<S: Host>(chat: &Chat, t: &Theme) -> El {
                 "agent-model",
                 model,
                 effort.unwrap_or("Default effort"),
-                can_change && chat.ready(),
+                changeable(Capability::ChangeModel),
                 Panel::Models,
             )
             .help("Ask the agent for models. This may run startup hooks."),
@@ -190,7 +201,7 @@ pub fn controls<S: Host>(chat: &Chat, t: &Theme) -> El {
             } else {
                 "Change permissions"
             },
-            can_change && !f.planning && chat.ready(),
+            !f.planning && changeable(Capability::ChangeMode),
             Panel::Modes,
         ));
     if chat.supports(Capability::Plan) {
@@ -200,10 +211,18 @@ pub fn controls<S: Host>(chat: &Chat, t: &Theme) -> El {
         );
     }
     if f.session.is_some() {
-        let mut actions = row().gap(6.).w_full().child(
-            button::<S>(t, "agent-tools", "Session tools", Variant::Ghost, !f.phase.busy(), |c| c.toggle(Panel::Tools))
+        let mut actions = row().gap(6.).w_full();
+        if [Capability::Usage, Capability::Skills, Capability::McpStatus, Capability::Compact, Capability::Fork]
+            .into_iter()
+            .any(|feature| chat.supports(feature))
+        {
+            actions = actions.child(
+                button::<S>(t, "agent-tools", "Session tools", Variant::Ghost, !f.phase.busy(), |c| {
+                    c.toggle(Panel::Tools);
+                })
                 .grow(1.),
-        );
+            );
+        }
         if !f.tasks.is_empty() {
             let label = format!("Tasks ({})", f.tasks.len());
             actions =

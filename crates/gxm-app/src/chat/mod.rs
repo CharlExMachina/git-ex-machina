@@ -123,6 +123,12 @@ impl Chat {
         if self.bound.as_ref().is_some_and(|account| *account != self.account()) {
             return Some("The signed-in account changed. Switch back or start a new chat.");
         }
+        if self.flow.phase == Phase::Draft
+            && matches!(self.flow.history, History::Resume(_))
+            && !self.supports(harness::Capability::Resume)
+        {
+            return Some("This agent can't resume the session. Start a new chat.");
+        }
         None
     }
 

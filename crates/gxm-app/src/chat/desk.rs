@@ -1,6 +1,7 @@
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
+use gxm_core::harness::Capability;
 use rune::{Key, KeyEvent, TextEdit, Tx, Waker};
 
 use super::{Chat, Input, Panel, Phase};
@@ -40,6 +41,14 @@ impl Desk {
 
     pub fn owns(&self, dir: &Path) -> bool {
         self.chats.get(dir).is_some_and(|c| c.flow.active())
+    }
+}
+
+impl Chat {
+    fn release_if_idle(&mut self) {
+        if self.flow.phase == Phase::Idle && self.flow.tasks.is_empty() && self.supports(Capability::Resume) {
+            self.input(Input::Close);
+        }
     }
 }
 
@@ -86,9 +95,7 @@ impl App {
     pub fn back_from_chat(&mut self) {
         if let Some(chat) = self.chats.active_mut() {
             chat.panel = Panel::None;
-            if chat.flow.phase == Phase::Idle && chat.flow.tasks.is_empty() {
-                chat.input(Input::Close);
-            }
+            chat.release_if_idle();
         }
         self.chats.current = None;
     }
@@ -129,9 +136,7 @@ impl App {
                 if waiting && !chat.flow.asks.is_empty() {
                     self.toasts.show(&format!("Agent needs your answer in {}", self.env.tilde(dir)), tx);
                 }
-                if chat.flow.phase == Phase::Idle && chat.flow.tasks.is_empty() {
-                    chat.input(Input::Close);
-                }
+                chat.release_if_idle();
             }
         }
         if reread {

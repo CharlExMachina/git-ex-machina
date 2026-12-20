@@ -42,7 +42,11 @@ impl Session {
     }
 
     pub fn send(&self, command: Command) -> Result<(), String> {
-        self.harness.driver().capabilities().check_command(&command)?;
+        let driver = self.harness.driver();
+        driver.capabilities().check_command(&command)?;
+        if let Command::SetMode(mode) = &command {
+            driver.check_mode(*mode)?;
+        }
         self.inputs.send(Input::Command(command)).map_err(|_| "The agent session ended.".to_owned())
     }
 

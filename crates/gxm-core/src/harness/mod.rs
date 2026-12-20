@@ -130,6 +130,17 @@ pub type Prepared = (Vec<String>, Box<dyn session::Protocol>);
 pub trait Driver: Send + Sync {
     fn harness(&self) -> Harness;
     fn capabilities(&self) -> Capabilities;
+    /// Modes the adapter can express. The account or project can restrict these further.
+    fn modes(&self) -> &'static [RuntimeMode] {
+        &[RuntimeMode::ApprovalRequired]
+    }
+    fn check_mode(&self, mode: RuntimeMode) -> Result<(), String> {
+        if self.modes().contains(&mode) {
+            Ok(())
+        } else {
+            Err(format!("{} doesn't support {}.", self.name(), mode.name()))
+        }
+    }
     fn archive(&self) -> Option<&dyn Archive> {
         None
     }
@@ -225,6 +236,7 @@ impl Profile {
         let (context, program) = self.resolve(env)?;
         let request = self.apply(start)?;
         let driver = self.harness.driver();
+        driver.check_mode(request.mode)?;
         driver.capabilities().check_start(&request, ongoing)?;
         let (args, protocol) = driver.prepare(&context, &program, &request, ongoing)?;
         run::spawn(&context, self.harness, &request, run::Launch { program, args, protocol }, wake, ongoing)

@@ -101,7 +101,8 @@ fn profiles<S: Host>(chat: &Chat, t: &Theme) -> Vec<El> {
 fn modes<S: Host>(chat: &Chat, t: &Theme) -> Vec<El> {
     let mut items = Vec::new();
     for mode in RuntimeMode::ALL {
-        let allowed = chat.catalog.as_ref().is_none_or(|c| c.modes.contains(&mode));
+        let allowed = chat.harness().is_some_and(|h| h.driver().modes().contains(&mode))
+            && chat.catalog.as_ref().is_none_or(|c| c.modes.contains(&mode));
         let detail = if allowed { mode.summary() } else { "Unavailable in this profile" };
         items.push(choice::<S>(
             t,

@@ -46,6 +46,10 @@ impl Driver for ClaudeCode {
         super::Capabilities::CLAUDE
     }
 
+    fn modes(&self) -> &'static [RuntimeMode] {
+        &RuntimeMode::ALL
+    }
+
     fn archive(&self) -> Option<&dyn super::Archive> {
         Some(self)
     }

@@ -32,7 +32,7 @@ use Capability::*;
 pub struct Capabilities(pub &'static [Capability]);
 
 impl Capabilities {
-    pub(super) const NATIVE: Self = Self(&[
+    pub(super) const CODEX: Self = Self(&[
         Resume,
         Fork,
         ForkAt,

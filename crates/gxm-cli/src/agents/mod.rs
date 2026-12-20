@@ -17,7 +17,7 @@ use gxm_core::harness::{self, Auth, Harness, Profile};
 pub const USAGE: &str = "\
 Usage:
   gxm agents [--json]             The agent harnesses on this computer, and which is preferred
-  gxm agents prefer NAME          Use NAME (claude-code, codex) from now on
+  gxm agents prefer NAME          Prefer NAME from the list in `gxm agents`
   gxm agents profiles [--json]    Show each agent's profiles and the active one
   gxm agents models NAME [--profile PROFILE] [--json]
                                   Ask the agent for its models, effort levels and modes
@@ -35,7 +35,7 @@ Usage:
 
 Options (before the prompt):
   --in DIR          The folder to work in (default: the current one)
-  --agent NAME      claude-code or codex (default: the preferred one, never another)
+  --agent NAME      Name in `gxm agents` (default: the preferred one, never another)
   --profile NAME    Use a saved profile for --agent for this session
   --plan            Start in the agent’s native Plan mode for review before implementation
   --mode MODE       supervised (default), auto-accept-edits, auto or full-access
