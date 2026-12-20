@@ -205,7 +205,8 @@ pub struct Settings {
 
 impl Settings {
     pub fn active(&self, h: Harness) -> Profile {
-        self.active.get(&h).and_then(|name| self.profile(h, name)).unwrap_or_else(|| Profile::default_for(h))
+        let name = self.active.get(&h).map_or("Default", String::as_str);
+        self.profile(h, name).unwrap_or_else(|| Profile::default_for(h))
     }
 
     pub fn profile(&self, h: Harness, name: &str) -> Option<Profile> {
@@ -217,11 +218,10 @@ impl Settings {
     }
 
     pub fn profiles(&self, h: Harness) -> Vec<Profile> {
-        let mut profiles: Vec<_> = self.profiles.iter().filter(|p| p.harness == h).cloned().collect();
-        if !profiles.iter().any(|p| p.name == "Default") {
-            profiles.insert(0, Profile::default_for(h));
-        }
-        profiles
+        let first = self.profile(h, "Default").unwrap_or_else(|| Profile::default_for(h));
+        std::iter::once(first)
+            .chain(self.profiles.iter().filter(|p| p.harness == h && p.name != "Default").cloned())
+            .collect()
     }
 }
 
@@ -250,19 +250,68 @@ pub fn choice(env: &Env) -> Option<Harness> {
 }
 
 pub fn prefer(env: &Env, harness: Harness) -> Result<(), String> {
-    change(env, |s| s.preferred = Some(harness))
-}
-
-pub fn configure(env: &Env, mut profile: Profile) -> Result<(), String> {
-    profile.normalize(env)?;
     change(env, |s| {
-        s.active.insert(profile.harness, profile.name.clone());
-        s.profiles.retain(|p| p.harness != profile.harness || p.name != profile.name);
-        s.profiles.push(profile);
+        s.preferred = Some(harness);
+        Ok(())
     })
 }
 
-fn change(env: &Env, edit: impl FnOnce(&mut Settings)) -> Result<(), String> {
+/// Saves `profile` under its name, replacing the one saved there, and makes it the one its
+/// harness runs.
+pub fn configure(env: &Env, profile: Profile) -> Result<(), String> {
+    let name = profile.name.trim().to_owned();
+    profile.save(env, Some(&name), true)
+}
+
+impl Profile {
+    /// Saves this profile in place of the one named `was` (a new profile when None), so a
+    /// rename keeps its place as the one that runs. `activate` makes it the one that runs.
+    pub fn save(mut self, env: &Env, was: Option<&str>, activate: bool) -> Result<(), String> {
+        self.normalize(env)?;
+        change(env, |s| s.put(self, was, activate))
+    }
+
+    /// Takes this profile off the app's list, and nothing more: its executable, its config
+    /// folder and the sign-in kept there stay where they are.
+    pub fn forget(&self, env: &Env) -> Result<(), String> {
+        change(env, |s| s.remove(self.harness, &self.name))
+    }
+}
+
+impl Settings {
+    fn put(&mut self, profile: Profile, was: Option<&str>, activate: bool) -> Result<(), String> {
+        let (h, name) = (profile.harness, profile.name.clone());
+        if was == Some("Default") && name != "Default" {
+            return Err("Default keeps its name. Add a profile to use another.".into());
+        }
+        if was != Some(name.as_str()) && self.profile(h, &name).is_some() {
+            return Err(format!("Another {} profile is named {name}.", h.name()));
+        }
+        let runs = self.active.get(&h).map(String::as_str);
+        if activate || (was.is_some() && runs == was) {
+            self.active.insert(h, name);
+        }
+        if let Some(existing) = self.profiles.iter_mut().find(|p| p.harness == h && Some(p.name.as_str()) == was) {
+            *existing = profile;
+        } else {
+            self.profiles.push(profile);
+        }
+        Ok(())
+    }
+
+    fn remove(&mut self, h: Harness, name: &str) -> Result<(), String> {
+        if name == "Default" {
+            return Err("Default always stays. Clear its fields to reset it.".into());
+        }
+        if self.active(h).name == name {
+            return Err(format!("{} runs {name}. Use another profile before forgetting this one.", h.name()));
+        }
+        self.profiles.retain(|p| p.harness != h || p.name != name);
+        Ok(())
+    }
+}
+
+fn change(env: &Env, edit: impl FnOnce(&mut Settings) -> Result<(), String>) -> Result<(), String> {
     let path = env.config_dir.join("agents.json");
     env.off_ui_thread(&format_args!("updating {}", path.display()));
     let why = |e: io::Error| format!("{}: {e}", path.display());
@@ -271,7 +320,7 @@ fn change(env: &Env, edit: impl FnOnce(&mut Settings)) -> Result<(), String> {
         OpenOptions::new().create(true).truncate(false).write(true).open(path.with_extension("lock")).map_err(why)?;
     lock.lock().map_err(why)?;
     let mut saved = settings(env)?;
-    edit(&mut saved);
+    edit(&mut saved)?;
     write_json(&path, &saved).map_err(why)
 }
 
@@ -284,4 +333,60 @@ pub(super) fn write_json(path: &Path, value: &impl Serialize) -> io::Result<()> 
     file.as_file().sync_all()?;
     file.persist(path)?;
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn named(name: &str, model: Option<&str>) -> Profile {
+        Profile { name: name.into(), model: model.map(Into::into), ..Profile::default_for(Harness::ClaudeCode) }
+    }
+
+    const CLAUDE: Harness = Harness::ClaudeCode;
+
+    #[test]
+    fn saving_keeps_the_running_profile_and_a_rename_carries_it() {
+        let mut s = Settings::default();
+        s.put(named("Work", None), None, false).unwrap();
+        assert_eq!(s.active(CLAUDE).name, "Default", "a new profile doesn't run until it's chosen");
+        s.put(named("Work", Some("opus")), Some("Work"), true).unwrap();
+        assert_eq!(s.active(CLAUDE).model.as_deref(), Some("opus"));
+        s.put(named("Studio", Some("opus")), Some("Work"), false).unwrap();
+        assert_eq!(s.active(CLAUDE).name, "Studio", "the running profile follows its new name");
+        assert!(s.profile(CLAUDE, "Work").is_none());
+        assert_eq!(s.profiles(CLAUDE).iter().map(|p| p.name.as_str()).collect::<Vec<_>>(), ["Default", "Studio"]);
+        assert!(s.profile(Harness::Codex, "Studio").is_none(), "names are per harness");
+    }
+
+    #[test]
+    fn a_name_belongs_to_one_profile_and_default_keeps_its_own() {
+        let mut s = Settings::default();
+        s.put(named("Work", None), None, false).unwrap();
+        s.put(named("Home", None), None, false).unwrap();
+        assert!(s.put(named("Work", None), None, false).is_err(), "adding over another profile");
+        assert!(s.put(named("Work", None), Some("Home"), false).is_err(), "renaming onto another profile");
+        assert!(s.put(named("Default", None), Some("Home"), false).is_err(), "renaming onto Default");
+        assert!(s.put(named("Mine", None), Some("Default"), false).is_err(), "renaming Default");
+        assert_eq!(s.profiles(CLAUDE).len(), 3);
+        s.put(named("Default", Some("sonnet")), Some("Default"), false).unwrap();
+        assert_eq!(s.active(CLAUDE).model.as_deref(), Some("sonnet"), "Default runs when nothing else was chosen");
+        let order = |s: &Settings| s.profiles(CLAUDE).into_iter().map(|p| p.name).collect::<Vec<_>>();
+        assert_eq!(order(&s), ["Default", "Work", "Home"]);
+        s.put(named("Work", Some("sonnet")), Some("Work"), true).unwrap();
+        assert_eq!(order(&s), ["Default", "Work", "Home"]);
+    }
+
+    #[test]
+    fn forgetting_takes_only_a_profile_that_isnt_running_and_never_swaps_in_default() {
+        let mut s = Settings::default();
+        s.put(named("Work", None), None, true).unwrap();
+        s.put(named("Home", None), None, false).unwrap();
+        assert!(s.remove(CLAUDE, "Work").is_err(), "the running profile stays");
+        assert_eq!(s.active(CLAUDE).name, "Work");
+        assert!(s.remove(CLAUDE, "Default").is_err());
+        s.remove(CLAUDE, "Home").unwrap();
+        s.remove(CLAUDE, "Home").unwrap();
+        assert_eq!(s.profiles(CLAUDE).iter().map(|p| p.name.as_str()).collect::<Vec<_>>(), ["Default", "Work"]);
+    }
 }

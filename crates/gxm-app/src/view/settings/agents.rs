@@ -4,6 +4,7 @@
 
 use gxm_core::harness::{Auth, Harness, HarnessStatus, Profile};
 
+mod models;
 mod profiles;
 use rune::{El, col, icon, row, text};
 

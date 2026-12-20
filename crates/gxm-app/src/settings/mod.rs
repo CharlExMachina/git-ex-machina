@@ -11,12 +11,12 @@
 mod agents;
 mod work;
 
-pub use agents::ProfileDraft;
+pub use agents::{Account, Agents, ProfileDraft};
 
 use std::collections::{HashMap, HashSet, VecDeque};
 
 use gxm_core::forge::admin::{Page, Reading, Repo, Role, Scope, Write};
-use gxm_core::harness::{Catalog, Harness, HarnessStatus, Profile, Settings};
+use gxm_core::harness::{Catalog, Harness, Profile};
 use gxm_core::local::{Lfs, LocalChange, LocalSettings, RemoteChange, RemoteEntry, Signing};
 use gxm_core::tidy::Branch;
 use rune::TextEdit;
@@ -161,22 +161,8 @@ pub enum Found {
     Branches(Vec<Branch>),
     RemoteBranches(Vec<String>),
     Agents(Agents),
-    Models(Catalog),
-}
-
-/// The agent harnesses found on this computer, in the order the page lists them, and the one
-/// the person chose, if they did.
-#[derive(Clone, Debug)]
-pub struct Agents {
-    pub statuses: Vec<HarnessStatus>,
-    pub settings: Settings,
-}
-
-impl Agents {
-    /// A saved choice keeps prompts on the selected account, even when it signs out.
-    pub fn preferred(&self) -> Option<Harness> {
-        gxm_core::harness::pick(self.settings.preferred, &self.statuses)
-    }
+    /// An account's models, or why it couldn't list them.
+    Models(Account, Result<Catalog, String>),
 }
 
 /// Each read's answer, in the order asked.
@@ -194,7 +180,15 @@ pub enum Action {
     DeleteBranches(Vec<Branch>),
     /// Makes this the agent harness the app drives.
     PreferAgent(Harness),
-    SaveProfile(Profile),
+    /// Saves a profile in place of the one named `was` (a new one when None); `activate` makes
+    /// it the one its harness runs.
+    SaveProfile {
+        profile: Profile,
+        was: Option<String>,
+        activate: bool,
+    },
+    /// Takes a saved profile off the list. Its files and sign-in stay.
+    ForgetProfile(Profile),
 }
 
 impl Action {
@@ -212,7 +206,7 @@ impl Action {
             Action::Remote(_) => vec![What::Remotes],
             Action::Track(_) | Action::Untrack(_) => vec![What::Lfs],
             Action::DeleteBranches(_) => vec![What::Branches, What::RemoteBranches],
-            Action::PreferAgent(_) | Action::SaveProfile(_) => vec![What::Agents],
+            Action::PreferAgent(_) | Action::SaveProfile { .. } | Action::ForgetProfile(_) => vec![What::Agents],
         }
     }
 
@@ -224,7 +218,9 @@ impl Action {
             Action::Local(_) | Action::Remote(_) => "Saved in .git/config".to_owned(),
             Action::Track(_) | Action::Untrack(_) => "Saved in .gitattributes".to_owned(),
             Action::DeleteBranches(_) => "Deleted".to_owned(),
-            Action::PreferAgent(_) | Action::SaveProfile(_) => "Saved for every repository".to_owned(),
+            Action::PreferAgent(_) | Action::SaveProfile { .. } | Action::ForgetProfile(_) => {
+                "Saved for every repository".to_owned()
+            }
         }
     }
 }
@@ -390,6 +386,9 @@ pub fn step(m: &mut Model, event: Event, provider: &str) -> Vec<Effect> {
             vec![]
         }
         Event::Pick(section) => {
+            if section == Section::Agents {
+                m.found.retain(|what, _| !matches!(what, What::Models(_)));
+            }
             m.section = section;
             m.confirm = Confirm::None;
             read(m, section.reads(m.scope))
@@ -399,10 +398,8 @@ pub fn step(m: &mut Model, event: Event, provider: &str) -> Vec<Effect> {
             read(m, vec![What::Forge(Page::Secrets(scope))])
         }
         Event::LoadModels(h) => {
-            let what = What::Models(h);
-            m.found.remove(&what);
-            m.errors.remove(&what);
-            read(m, vec![what])
+            m.found.remove(&What::Models(h));
+            read(m, vec![What::Models(h)])
         }
         Event::Do(action) => {
             optimistic(m, &action);
@@ -425,11 +422,6 @@ pub fn step(m: &mut Model, event: Event, provider: &str) -> Vec<Effect> {
             };
             if let (Action::Forge(Write::Delete), Ok(_)) = (&action, &result) {
                 m.deleted = true;
-            }
-            if let (Action::SaveProfile(p), Ok(_)) = (&action, &result) {
-                m.found.remove(&What::Models(p.harness));
-                m.errors.remove(&What::Models(p.harness));
-                m.profile = ProfileDraft::default();
             }
             if let Ok(found) = result {
                 land(m, found);
@@ -545,6 +537,12 @@ impl Model {
             Some(Found::Agents(a)) => Some(a),
             _ => None,
         }
+    }
+
+    /// The saved profile open in Settings › Agents, as it's saved.
+    pub fn editing(&self) -> Option<Profile> {
+        let (h, name) = (self.profile.harness?, self.profile.saved.as_deref()?);
+        self.agents()?.settings.profile(h, name)
     }
 
     pub fn remote_branches(&self) -> &[String] {
