@@ -140,6 +140,8 @@ pub trait Driver: Send + Sync {
     fn login_flags(&self) -> &'static [&'static str] {
         &[]
     }
+    /// Shell variables that would override a profile's own account or service.
+    fn account_variables(&self) -> &'static [&'static str];
     fn config_binding(&self) -> ConfigBinding;
     /// Asks the harness at `program` for its version and whether it's signed in.
     fn probe(&self, env: &Env, program: &Path) -> HarnessStatus;

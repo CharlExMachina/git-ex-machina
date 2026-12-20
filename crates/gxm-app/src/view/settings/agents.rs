@@ -37,7 +37,7 @@ pub fn agents(s: &App, t: &Theme) -> Vec<El> {
         let rows = a
             .statuses
             .iter()
-            .map(|h| agent_row(t, h, preferred == Some(h.harness), &a.settings.active(h.harness)))
+            .map(|h| agent_row(t, &s.env, h, preferred == Some(h.harness), &a.settings.active(h.harness)))
             .collect();
         out.push(parts::group(t, "On this computer", vec![parts::list(t, rows)]));
     }
@@ -86,7 +86,7 @@ fn empty(t: &Theme) -> El {
 }
 
 /// One harness: its name, what it is here, and choosing it.
-fn agent_row(t: &Theme, h: &HarnessStatus, preferred: bool, profile: &Profile) -> El {
+fn agent_row(t: &Theme, env: &gxm_core::env::Env, h: &HarnessStatus, preferred: bool, profile: &Profile) -> El {
     let id = h.harness.id();
     let about = match (&h.version, &h.auth) {
         (None, _) if !h.installed() => "Not installed".to_owned(),
@@ -122,7 +122,7 @@ fn agent_row(t: &Theme, h: &HarnessStatus, preferred: bool, profile: &Profile) -
     }
     let mut r = parts::item("agent", id).child(row().size(16.0, 16.0).center().child(status_icon(t, h))).child(words);
     if h.auth == Auth::SignedOut {
-        r = r.child(copy_command(t, &format!("login-{id}"), "Copy sign-in command", profile.login_command()));
+        r = r.child(copy_command(t, &format!("login-{id}"), "Copy sign-in command", profile.login_command(env)));
     } else if !h.installed() && profile.binary.is_none() {
         r = r.child(copy_command(
             t,

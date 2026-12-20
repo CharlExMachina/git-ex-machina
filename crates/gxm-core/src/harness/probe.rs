@@ -45,10 +45,7 @@ pub fn command(env: &Env, program: &Path) -> Command {
         cmd.env_remove("LD_LIBRARY_PATH").env_remove("LD_PRELOAD");
     }
     if let Some((name, dir)) = &env.agent_config {
-        // A profile that points at another login must not inherit a key for the default account.
-        for key in
-            ["OPENAI_API_KEY", "CODEX_API_KEY", "ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN", "CLAUDE_CODE_OAUTH_TOKEN"]
-        {
+        for key in super::Harness::ALL.into_iter().flat_map(|h| h.driver().account_variables()) {
             cmd.env_remove(key);
         }
         match name {

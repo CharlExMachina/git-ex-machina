@@ -268,6 +268,7 @@ fn someone_checks_their_agents_and_runs_a_prompt_from_the_terminal() {
     }
     // The preferred agent isn't ready: it says so rather than running another.
     assert_eq!(gxm(&w, &["agents", "prefer", "claude-code"]), "Claude Code is preferred\n");
+    w.install_tool("codex", "#!/bin/sh\necho unrelated > \"$HOME/probed-unrelated-account\"\nexit 1\n");
     let unready = gxm_run(&w, &["agents", "run", "--in", "site", "Resolve"]);
     assert!(
         String::from_utf8_lossy(&unready.stderr)
@@ -275,6 +276,7 @@ fn someone_checks_their_agents_and_runs_a_prompt_from_the_terminal() {
         "{unready:?}"
     );
     assert_eq!(std::fs::read_to_string(site.join("README.md")).expect("read README"), readme);
+    assert!(!w.env().home.join("probed-unrelated-account").exists());
     assert!(gxm(&w, &["agents", "run", "--help"]).contains("--mode MODE"));
 
     // Asking for a harness that can't run says why it couldn't start.

@@ -56,6 +56,10 @@ impl Driver for ClaudeCode {
         &["--claudeai", "--console", "--sso"]
     }
 
+    fn account_variables(&self) -> &'static [&'static str] {
+        &["ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN", "ANTHROPIC_BASE_URL", "CLAUDE_CODE_OAUTH_TOKEN"]
+    }
+
     fn config_binding(&self) -> super::ConfigBinding {
         super::ConfigBinding::Environment("CLAUDE_CONFIG_DIR")
     }

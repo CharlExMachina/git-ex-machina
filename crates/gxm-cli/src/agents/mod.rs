@@ -85,24 +85,27 @@ fn work(env: &Env, args: &[String], chat: bool, out: &mut impl Write) -> Result<
 /// The harness named, or else the preferred one. Never another in its place.
 fn agent(env: &Env, named: Option<Harness>, account: Option<&str>) -> Result<Profile, String> {
     let settings = harness::settings(env)?;
-    let not_ready =
-        |s: &harness::HarnessStatus| s.problem.clone().unwrap_or_else(|| format!("{} isn't ready", s.harness.name()));
-    if let Some(h) = named {
+    if let Some(h) = named.or(settings.preferred) {
         let profile = setup::selected(&settings, h, account)?;
         let status = profile.status(env);
-        return if status.usable() { Ok(profile) } else { Err(not_ready(&status)) };
+        if status.usable() {
+            return Ok(profile);
+        }
+        let reason = status.problem.unwrap_or_else(|| format!("{} isn't ready", h.name()));
+        return Err(if named.is_some() {
+            reason
+        } else {
+            format!(
+                "{} is preferred but isn't ready: {reason} Name another with --agent, or change it with gxm agents prefer.",
+                h.name()
+            )
+        });
     }
-    let statuses = settings.statuses(env);
-    let chosen = settings.preferred;
-    match (harness::pick(chosen, &statuses), chosen.and_then(|c| statuses.iter().find(|s| s.harness == c))) {
-        (Some(h), _) => Ok(settings.active(h)),
-        (None, Some(s)) => Err(format!(
-            "{} is preferred but isn't ready: {} Name another with --agent, or change it with gxm agents prefer.",
-            s.harness.name(),
-            not_ready(s)
-        )),
-        (None, None) => Err("no agent harness is ready: gxm agents says why".to_owned()),
-    }
+    Harness::ALL
+        .into_iter()
+        .map(|h| settings.active(h))
+        .find(|profile| profile.status(env).usable())
+        .ok_or_else(|| "no agent harness is ready: gxm agents says why".to_owned())
 }
 
 fn list(env: &Env, json: bool, out: &mut impl Write) -> Result<(), String> {

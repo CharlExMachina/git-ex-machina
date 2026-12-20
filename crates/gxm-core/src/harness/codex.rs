@@ -60,6 +60,10 @@ impl Driver for Codex {
         &["--device-auth"]
     }
 
+    fn account_variables(&self) -> &'static [&'static str] {
+        &["OPENAI_API_KEY", "CODEX_API_KEY", "OPENAI_BASE_URL"]
+    }
+
     fn config_binding(&self) -> super::ConfigBinding {
         super::ConfigBinding::Environment("CODEX_HOME")
     }

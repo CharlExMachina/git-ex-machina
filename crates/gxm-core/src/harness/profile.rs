@@ -49,14 +49,26 @@ impl Profile {
         self.harness.driver().catalog(&context, &program)
     }
 
-    pub fn login_command(&self) -> String {
+    pub fn login_command(&self, env: &Env) -> String {
         let d = self.harness.driver();
-        let quote = |path: &Path| format!("'{}'", path.to_string_lossy().replace('\'', "'\\''"));
+        let quote = |path: &Path| {
+            let quoted = |p: &Path| p.to_string_lossy().replace('\'', "'\\''");
+            match path.strip_prefix(&env.home) {
+                Ok(rest) if rest.as_os_str().is_empty() => "\"$HOME\"".to_owned(),
+                Ok(rest) => format!("\"$HOME\"'/{}'", quoted(rest)),
+                Err(_) => format!("'{}'", quoted(path)),
+            }
+        };
         let program = self.binary.as_deref().map(quote).unwrap_or_else(|| d.binary().to_owned());
-        let start = match (&self.config_dir, d.config_binding()) {
-            (Some(dir), ConfigBinding::Environment(name)) => format!("env {name}={} {program}", quote(dir)),
-            (Some(dir), ConfigBinding::Argument(flag)) => format!("{program} {flag} {}", quote(dir)),
-            (None, _) => program,
+        let start = if let Some(dir) = &self.config_dir {
+            let clear = d.account_variables().iter().map(|k| format!(" -u {k}")).collect::<String>();
+            let invocation = match d.config_binding() {
+                ConfigBinding::Environment(name) => format!("{name}={} {program}", quote(dir)),
+                ConfigBinding::Argument(flag) => format!("{program} {flag} {}", quote(dir)),
+            };
+            format!("env{clear} {invocation}")
+        } else {
+            program
         };
         format!("{start} {}", d.login_args().join(" "))
     }
@@ -105,7 +117,7 @@ impl Profile {
         }
         let program = if let Some(path) = &self.binary {
             if !path.is_absolute() || !is_executable(path) {
-                return Err(format!("{} is not an executable. Check the {} profile.", path.display(), self.name));
+                return Err(format!("{} is not an executable. Check the {} profile.", env.tilde(path), self.name));
             }
             path.clone()
         } else {
@@ -113,7 +125,7 @@ impl Profile {
         };
         if let Some(home) = &self.config_dir {
             if !home.is_absolute() || (home.exists() && !home.is_dir()) {
-                return Err(format!("{} is not a configuration folder.", home.display()));
+                return Err(format!("{} is not a configuration folder.", env.tilde(home)));
             }
             context.agent_config = Some((driver.config_binding(), home.clone()));
         }

@@ -225,6 +225,33 @@ fn two_writers_preserve_profiles_and_the_selected_provider() {
 }
 
 #[test]
+fn a_copied_login_uses_the_same_account_as_the_configured_agent() {
+    let w = World::new();
+    let agent = w.install_tool(
+        "company's agent",
+        r#"#!/bin/sh
+[ "$1 $2" = "auth login" ] || exit 1
+[ "$CLAUDE_CONFIG_DIR" = "$HOME/Jo's work" ] || exit 2
+[ -z "$ANTHROPIC_API_KEY$ANTHROPIC_BASE_URL$CLAUDE_CODE_OAUTH_TOKEN" ] || exit 3
+"#,
+    );
+    let mut p = harness::Profile::default_for(Harness::ClaudeCode);
+    p.binary = Some(agent);
+    p.config_dir = Some(w.env().home.join("Jo's work"));
+    let status = std::process::Command::new("/bin/sh")
+        .env_clear()
+        .env("PATH", "/usr/bin:/bin")
+        .env("HOME", &w.env().home)
+        .env("ANTHROPIC_API_KEY", "synthetic")
+        .env("ANTHROPIC_BASE_URL", "https://example.invalid")
+        .env("CLAUDE_CODE_OAUTH_TOKEN", "synthetic")
+        .args(["-c", &p.login_command(w.env())])
+        .status()
+        .unwrap();
+    assert!(status.success(), "{status}");
+}
+
+#[test]
 fn a_custom_install_and_config_apply_to_status_login_and_sessions_together() {
     let w = World::new();
     let program = w.install_tool("my-agent", r#"#!/bin/sh

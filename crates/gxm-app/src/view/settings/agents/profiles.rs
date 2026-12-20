@@ -129,7 +129,7 @@ fn account(t: &Theme, agents: &Agents, e: &Editing, checking: bool) -> El {
         Some(st) => row().gap(8.0).center_y().child(status_icon(t, st)).child(said(t, e.h, st)),
         None => parts::note(t, "Save this profile to check its account."),
     };
-    let command = e.typed.login_command();
+    let command = e.typed.login_command(e.env);
     let sign_in = row()
         .w_full()
         .gap(8.0)
