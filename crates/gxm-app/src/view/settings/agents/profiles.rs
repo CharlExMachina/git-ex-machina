@@ -76,7 +76,7 @@ pub(super) fn editor(s: &App, t: &Theme, agents: &Agents, h: Harness) -> Vec<El>
             t,
             "agent-home",
             &draft.config,
-            &format!("Default {}", h.driver().config_var()),
+            &format!("Default {}", h.driver().config_binding().key()),
             !busy,
             false,
             |s| &mut s.settings.profile.config,

@@ -94,6 +94,21 @@ impl HarnessStatus {
     }
 }
 
+/// How a provider selects a configuration directory for every invocation, including sign-in.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ConfigBinding {
+    Environment(&'static str),
+    Argument(&'static str),
+}
+
+impl ConfigBinding {
+    pub fn key(self) -> &'static str {
+        match self {
+            Self::Environment(name) | Self::Argument(name) => name,
+        }
+    }
+}
+
 /// What a driver knows about its harness.
 pub trait Driver: Send + Sync {
     fn harness(&self) -> Harness;
@@ -112,7 +127,7 @@ pub trait Driver: Send + Sync {
         )
     }
     fn login_args(&self) -> &'static [&'static str];
-    fn config_var(&self) -> &'static str;
+    fn config_binding(&self) -> ConfigBinding;
     /// Asks the harness at `program` for its version and whether it's signed in.
     fn probe(&self, env: &Env, program: &Path) -> HarnessStatus;
     fn catalog(&self, _env: &Env, _program: &Path) -> Result<Catalog, String> {

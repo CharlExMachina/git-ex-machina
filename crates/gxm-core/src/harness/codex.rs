@@ -46,8 +46,8 @@ impl Driver for Codex {
         &["login"]
     }
 
-    fn config_var(&self) -> &'static str {
-        "CODEX_HOME"
+    fn config_binding(&self) -> super::ConfigBinding {
+        super::ConfigBinding::Environment("CODEX_HOME")
     }
 
     fn install_command(&self) -> &'static str {

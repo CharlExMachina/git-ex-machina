@@ -4,12 +4,11 @@ use std::collections::BTreeMap;
 use std::fs::{self, OpenOptions};
 use std::io::{self, Write as _};
 use std::path::{Path, PathBuf};
-use std::process::Command;
 use std::time::Duration;
 
 use serde::{Deserialize, Serialize};
 
-use super::{Catalog, Driver, Harness, Start, probe};
+use super::{Catalog, ConfigBinding, Driver, Harness, Start, probe};
 use crate::env::{Env, is_executable};
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -53,17 +52,19 @@ impl Profile {
     pub fn login_command(&self) -> String {
         let d = self.harness.driver();
         let quote = |path: &Path| format!("'{}'", path.to_string_lossy().replace('\'', "'\\''"));
-        let prefix =
-            self.config_dir.as_deref().map(|p| format!("env {}={} ", d.config_var(), quote(p))).unwrap_or_default();
         let program = self.binary.as_deref().map(quote).unwrap_or_else(|| d.binary().to_owned());
-        format!("{prefix}{program} {}", d.login_args().join(" "))
+        let start = match (&self.config_dir, d.config_binding()) {
+            (Some(dir), ConfigBinding::Environment(name)) => format!("env {name}={} {program}", quote(dir)),
+            (Some(dir), ConfigBinding::Argument(flag)) => format!("{program} {flag} {}", quote(dir)),
+            (None, _) => program,
+        };
+        format!("{start} {}", d.login_args().join(" "))
     }
 
     /// The provider owns the terminal and the entire login exchange.
     pub fn login(&self, env: &Env) -> Result<(), String> {
         let (context, program) = self.resolve(env)?;
-        let mut cmd = Command::new(program);
-        probe::child_env(&context, &mut cmd);
+        let mut cmd = probe::command(&context, &program);
         let exit =
             cmd.current_dir(&env.home).args(self.harness.driver().login_args()).status().map_err(|e| e.to_string())?;
         if exit.success() { Ok(()) } else { Err(format!("{} sign-in ended with {exit}.", self.harness.name())) }
@@ -105,7 +106,7 @@ impl Profile {
             if !home.is_absolute() || (home.exists() && !home.is_dir()) {
                 return Err(format!("{} is not a configuration folder.", home.display()));
             }
-            context.agent_config = Some((driver.config_var(), home.clone()));
+            context.agent_config = Some((driver.config_binding(), home.clone()));
         }
         Ok((context, program))
     }

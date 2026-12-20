@@ -8,6 +8,7 @@ use std::process::Command;
 use std::sync::mpsc;
 use std::time::{Duration, Instant};
 
+use super::ConfigBinding;
 use super::process::Process;
 use crate::env::Env;
 
@@ -32,7 +33,8 @@ pub type Turn = (Vec<String>, bool);
 
 /// The harness's environment: the person's own, or (isolated) only the sandbox's home and path,
 /// so a test's harness can't see the developer's keys, tools or `~/.claude`.
-pub fn child_env(env: &Env, cmd: &mut Command) {
+pub fn command(env: &Env, program: &Path) -> Command {
+    let mut cmd = Command::new(program);
     if env.isolated {
         cmd.env_clear().envs(env.git_vars.iter().map(|(k, v)| (k, v)));
     }
@@ -49,18 +51,21 @@ pub fn child_env(env: &Env, cmd: &mut Command) {
         {
             cmd.env_remove(key);
         }
-        cmd.env(name, dir);
+        match name {
+            ConfigBinding::Environment(key) => cmd.env(key, dir),
+            ConfigBinding::Argument(flag) => cmd.arg(flag).arg(dir),
+        };
     }
     cmd.env("HOME", &env.home);
     if let Ok(path) = std::env::join_paths(&env.path) {
         cmd.env("PATH", path);
     }
+    cmd
 }
 
 fn open(env: &Env, program: &Path, args: &[&str]) -> Result<Process, Fault> {
     env.off_ui_thread(&format_args!("checking {}", program.display()));
-    let mut cmd = Command::new(program);
-    child_env(env, &mut cmd);
+    let mut cmd = command(env, program);
     Process::spawn(cmd.args(args).current_dir(&env.home)).map_err(|e| Fault::Spawn(e.to_string()))
 }
 
@@ -183,5 +188,17 @@ mod tests {
     fn the_last_words_skip_blank_lines() {
         assert_eq!(last_words("warming up\nInvalid API key\n\n").as_deref(), Some("Invalid API key"));
         assert_eq!(last_words("  \n"), None);
+    }
+
+    #[test]
+    fn a_driver_can_pass_a_profile_directory_as_one_global_argument() {
+        let home = tempfile::tempdir().unwrap();
+        let mut env = Env::sandbox(home.path(), jiff::Timestamp::UNIX_EPOCH);
+        let dir = home.path().join("Another profile");
+        env.agent_config = Some((ConfigBinding::Argument("--data-dir"), dir.clone()));
+        let mut cmd = command(&env, Path::new("agent"));
+        cmd.args(["acp", "--stdio"]);
+        let args: Vec<_> = cmd.get_args().collect();
+        assert_eq!(args, ["--data-dir", dir.to_str().unwrap(), "acp", "--stdio"]);
     }
 }

@@ -47,8 +47,8 @@ impl Driver for ClaudeCode {
         &["auth", "login"]
     }
 
-    fn config_var(&self) -> &'static str {
-        "CLAUDE_CONFIG_DIR"
+    fn config_binding(&self) -> super::ConfigBinding {
+        super::ConfigBinding::Environment("CLAUDE_CONFIG_DIR")
     }
 
     fn install_command(&self) -> &'static str {

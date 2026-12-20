@@ -3,7 +3,6 @@
 
 use std::io::Write as _;
 use std::path::PathBuf;
-use std::process;
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
 use std::time::{Duration, Instant};
 
@@ -82,9 +81,8 @@ pub(super) fn spawn(
     ongoing: bool,
 ) -> Result<Session, String> {
     env.off_ui_thread(&format_args!("starting {}", harness.name()));
-    let mut cmd = process::Command::new(&launch.program);
+    let mut cmd = super::probe::command(env, &launch.program);
     cmd.args(&launch.args).current_dir(&start.dir);
-    super::probe::child_env(env, &mut cmd);
     let mut process =
         Process::spawn(&mut cmd).map_err(|e| format!("couldn't start {}: {e}", launch.program.display()))?;
     let group = process.group.clone();

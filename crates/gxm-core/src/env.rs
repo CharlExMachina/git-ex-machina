@@ -43,7 +43,7 @@ pub struct Env {
     pub path: Vec<PathBuf>,
     pub(crate) shell: Option<PathBuf>,
     pub(crate) login_path: Arc<OnceLock<Vec<PathBuf>>>,
-    pub(crate) agent_config: Option<(&'static str, PathBuf)>,
+    pub(crate) agent_config: Option<(crate::harness::ConfigBinding, PathBuf)>,
 }
 
 /// The running app as an installation: its version, and the bundle it was started from. Only an
