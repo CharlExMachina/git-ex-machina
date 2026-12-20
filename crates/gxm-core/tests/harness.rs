@@ -157,3 +157,31 @@ fn stop_during_an_unresponsive_handshake_is_bounded_even_when_the_pipe_fills() {
     assert_eq!(session.next_event(Duration::from_secs(5)), Some(Event::Ended(Ending::Stopped)));
     assert_eq!(session.next_event(Duration::from_secs(1)), None);
 }
+
+#[test]
+fn checking_claude_never_starts_a_session_or_runs_its_project_hooks() {
+    let w = World::new();
+    w.install_tool(
+        "claude",
+        r#"#!/bin/sh
+case "$1 $2" in
+    "--version ") echo '2.1.353 (Claude Code)' ;;
+    "auth status") echo '{"loggedIn":false,"authMethod":"none","apiProvider":"firstParty"}'; exit 1 ;;
+    *) echo session > started; exit 42 ;;
+esac
+"#,
+    );
+    let statuses = harness::available(w.env());
+    assert!(!w.env().home.join("started").exists(), "a status check launched a session");
+    assert_eq!(statuses[0].auth, Auth::SignedOut);
+    assert!(!statuses[0].usable());
+    w.install_tool(
+        "claude",
+        r#"#!/bin/sh
+if [ "$1" = --version ]; then echo '2.1.353'; else echo '{}'; fi
+"#,
+    );
+    let unknown = &harness::available(w.env())[0];
+    assert_eq!(unknown.auth, Auth::Unknown);
+    assert!(unknown.problem.is_some() && !unknown.usable());
+}

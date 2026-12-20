@@ -37,6 +37,12 @@ pub fn claude(w: &World, signed_in: bool, agent: Agent) {
     } else {
         r#"{"tokenSource":"none","apiKeySource":"none","apiProvider":"firstParty"}"#.to_owned()
     };
+    let login = if signed_in {
+        format!(r#"{{"loggedIn":true,"authMethod":"claude.ai","email":"{AGENT_EMAIL}"}}"#)
+    } else {
+        r#"{"loggedIn":false,"authMethod":"none"}"#.to_owned()
+    };
+    let exit = if signed_in { 0 } else { 1 };
     let session = "7d295979-f2e5-43cb-a9ee-b05f140f3ed8";
     let init = format!(
         r#"{{"type":"system","subtype":"init","apiKeySource":"none","claude_code_version":"{CLAUDE_VERSION}","cwd":"'"$PWD"'","tools":["Read","Edit","Bash"],"model":"claude-sonnet-4-6","permissionMode":"default","session_id":"{session}"}}"#
@@ -84,6 +90,7 @@ pub fn claude(w: &World, signed_in: bool, agent: Agent) {
 # Claude Code {CLAUDE_VERSION}, as the world installs it.
 case "$1" in
   --version) echo "{CLAUDE_VERSION} (Claude Code)"; exit 0 ;;
+  auth) [ "$2" = status ] || exit 2; echo '{login}'; exit {exit} ;;
   -p) ;;
   *) echo "claude: this world's claude only speaks stream-json" >&2; exit 2 ;;
 esac

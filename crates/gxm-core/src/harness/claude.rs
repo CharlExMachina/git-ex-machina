@@ -2,8 +2,7 @@
 //! uses under T3 Code's `ClaudeAdapterV2.ts`. A prompt goes in as a `user` message on stdin;
 //! out come `system`, `assistant`, `user` (tool results) and finally `result`.
 //!
-//! Its health check follows T3 Code's `ClaudeProvider.ts`: `claude --version`, then the SDK's
-//! `initialize` control request, whose answer names the account (or says there's none).
+//! Background checks use the CLI’s status command. A stream-json handshake can run project hooks.
 
 use std::collections::HashMap;
 use std::path::Path;
@@ -60,22 +59,43 @@ impl Driver for ClaudeCode {
                 return s;
             }
         }
-        let mut account = None;
-        let asked = probe::converse(env, program, &STREAM, vec![initialize()], probe::AUTH_TIMEOUT, |line| {
-            account = initialized(line);
-            (Vec::new(), account.is_some())
-        });
-        match (asked, account) {
-            (Ok(()), Some(Some(who))) => s.auth = Auth::SignedIn(who.label()),
-            (Ok(()), Some(None)) => {
-                s.auth = Auth::SignedOut;
-                s.problem = Some(SIGNED_OUT.to_owned());
+        let status = probe::output(env, program, &["auth", "status", "--json"], probe::AUTH_TIMEOUT);
+        let json = match status {
+            Ok(text) => Some((text, true)),
+            Err(Fault::Exited(Some(1), text)) => Some((text, false)),
+            Err(Fault::Timeout) => {
+                s.problem = Some("Timed out checking Claude Code sign-in.".into());
+                return s;
             }
-            // It ran, so the sign-in is only unknown: T3 Code warns and lets it be used.
-            (Err(Fault::Timeout), _) => {}
-            (_, _) => s.problem = Some("Claude Code failed while checking account status.".to_owned()),
-        }
+            Err(_) => None,
+        };
+        s.auth = json.map_or(Auth::Unknown, |(text, success)| auth(&text, success));
+        s.problem = match s.auth {
+            Auth::SignedOut => Some(SIGNED_OUT.to_owned()),
+            Auth::Unknown => {
+                Some("Could not confirm sign-in. Check `claude auth status` and update Claude Code.".into())
+            }
+            Auth::SignedIn(_) => None,
+        };
         s
+    }
+
+    fn catalog(&self, env: &Env, program: &Path) -> Result<super::Catalog, String> {
+        let mut args = STREAM.to_vec();
+        args.push("--no-session-persistence");
+        let mut reply = None;
+        probe::converse(env, program, &args, vec![initialize()], probe::AUTH_TIMEOUT, |line| {
+            if let Ok(v) = serde_json::from_str::<Value>(line)
+                && v["type"] == "control_response"
+                && v["response"]["request_id"] == INIT_ID
+            {
+                reply = Some(v);
+            }
+            (Vec::new(), reply.is_some())
+        })
+        .map_err(|_| "Could not load models from Claude Code.".to_owned())?;
+        let response = reply.ok_or("Claude Code did not report its models.")?;
+        catalog(&response["response"]["response"])
     }
 
     fn launch(&self, start: &Start) -> (Vec<String>, Box<dyn Protocol>) {
@@ -96,42 +116,50 @@ fn initialize() -> String {
     json!({ "type": "control_request", "request_id": INIT_ID, "request": { "subtype": "initialize" } }).to_string()
 }
 
-/// Who's signed in, from the answer to [`initialize`]: Some(None) when no one is.
-#[derive(Clone, Debug, PartialEq, Eq)]
-struct Account {
-    email: Option<String>,
-    api_key: bool,
-    provider: Option<String>,
-}
-
-impl Account {
-    fn label(&self) -> Option<String> {
-        match (&self.email, self.api_key, self.provider.as_deref()) {
-            (Some(e), _, _) => Some(e.clone()),
-            (None, true, _) => Some("API key".to_owned()),
-            (None, false, Some("bedrock")) => Some("Amazon Bedrock".to_owned()),
-            _ => None,
+fn auth(text: &str, success: bool) -> Auth {
+    let Ok(status) = serde_json::from_str::<Value>(text) else { return Auth::Unknown };
+    match status["loggedIn"].as_bool() {
+        Some(false) => Auth::SignedOut,
+        Some(true) if success => {
+            let label =
+                status["email"].as_str().filter(|s| !s.is_empty()).or_else(|| match status["authMethod"].as_str() {
+                    Some("api_key" | "apiKey") => Some("API key"),
+                    Some("bedrock") => Some("Amazon Bedrock"),
+                    _ => None,
+                });
+            Auth::SignedIn(label.map(str::to_owned))
         }
+        _ => Auth::Unknown,
     }
 }
 
-/// Reads the `initialize` answer, if `line` is it. As T3 Code's `claudeAuthStatus`: only a
-/// token source of `none`, with no API key or account behind it, means signed out.
-fn initialized(line: &str) -> Option<Option<Account>> {
-    let v: Value = serde_json::from_str(line).ok()?;
-    let response = v.get("response").filter(|_| v["type"] == "control_response")?;
-    if response["request_id"] != INIT_ID {
-        return None;
+fn catalog(response: &Value) -> Result<super::Catalog, String> {
+    let rows = response["models"].as_array().ok_or("Claude Code did not report a model list.")?;
+    let models = rows
+        .iter()
+        .filter_map(|row| {
+            let id = row["value"].as_str().filter(|v| !v.is_empty())?;
+            Some(super::Model {
+                id: if id == "default" { String::new() } else { id.to_owned() },
+                name: row["displayName"].as_str().unwrap_or(id).to_owned(),
+                efforts: row["supportedEffortLevels"]
+                    .as_array()
+                    .into_iter()
+                    .flatten()
+                    .filter_map(Value::as_str)
+                    .map(str::to_owned)
+                    .collect(),
+            })
+        })
+        .collect();
+    let mut modes = RuntimeMode::ALL.to_vec();
+    if !rows.iter().any(|m| m["supportsAutoMode"] == true) || response["auto_mode_disabled"] == true {
+        modes.retain(|m| *m != RuntimeMode::Auto);
     }
-    let a = &response["response"]["account"];
-    let str_of = |k: &str| a.get(k).and_then(Value::as_str).filter(|s| !s.is_empty()).map(str::to_owned);
-    let provider = str_of("apiProvider");
-    let api_key = str_of("apiKeySource").is_some_and(|k| k != "none");
-    let account = Account { email: str_of("email"), api_key, provider: provider.clone() };
-    let third_party = provider.as_deref().is_some_and(|p| p != "firstParty");
-    let token = str_of("tokenSource").is_some_and(|t| t != "none");
-    let signed_in = third_party || token || api_key || account.email.is_some() || str_of("subscriptionType").is_some();
-    Some(signed_in.then_some(account))
+    if response["bypass_permissions_disabled"] == true {
+        modes.retain(|m| *m != RuntimeMode::FullAccess);
+    }
+    Ok(super::Catalog { models, modes })
 }
 
 /// A session's stream-json, read.
@@ -358,19 +386,15 @@ mod tests {
     }
 
     #[test]
-    fn the_initialize_answer_says_who_is_signed_in() {
-        let answer = |account: &str| {
-            format!(
-                r#"{{"type":"control_response","response":{{"subtype":"success","request_id":"{INIT_ID}","response":{{"commands":[],"account":{account}}}}}}}"#
-            )
-        };
-        let who =
-            initialized(&answer(r#"{"email":"ana@example.com","subscriptionType":"max","tokenSource":"claude.ai"}"#));
-        assert_eq!(who.flatten().and_then(|a| a.label()).as_deref(), Some("ana@example.com"));
-        let key = initialized(&answer(r#"{"tokenSource":"none","apiKeySource":"ANTHROPIC_API_KEY"}"#));
-        assert_eq!(key.flatten().and_then(|a| a.label()).as_deref(), Some("API key"));
-        assert_eq!(initialized(&answer(r#"{"tokenSource":"none","apiKeySource":"none"}"#)), Some(None), "signed out");
-        assert_eq!(initialized(INIT), None, "not the answer");
+    fn account_checks_require_an_explicit_login_and_never_start_a_turn() {
+        assert_eq!(
+            auth(r#"{"loggedIn":true,"email":"ana@example.com"}"#, true),
+            Auth::SignedIn(Some("ana@example.com".into()))
+        );
+        assert_eq!(auth(r#"{"loggedIn":true,"authMethod":"api_key"}"#, true), Auth::SignedIn(Some("API key".into())));
+        assert_eq!(auth(r#"{"loggedIn":false}"#, false), Auth::SignedOut);
+        assert_eq!(auth(r#"{"loggedIn":true}"#, false), Auth::Unknown);
+        assert_eq!(auth("{}", true), Auth::Unknown);
     }
 
     #[test]
