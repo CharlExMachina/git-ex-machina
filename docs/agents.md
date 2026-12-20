@@ -88,7 +88,7 @@ When you resume or fork in chat, the terminal shows the earlier prompts and repl
 | `/interrupt`, Ctrl-C | Interrupt this turn. A second Ctrl-C closes the session. |
 | `/help`, `/quit` | List commands or finish the chat. |
 
-Use the resume command printed when you exit. To branch without changing the original conversation, use `--fork SESSION`, optionally with `--through CHECKPOINT`. Use the same provider, account and folder. The provider must still have that history. A fork copies conversation context. It leaves files on disk as they are.
+Use the resume command printed when you exit. To branch without changing the original conversation, use `--fork SESSION`, optionally with `--through CHECKPOINT`. Use the same provider, account and folder. GXM checks the session and any checkpoint against that profile’s history in the selected folder before sending the prompt. If the history has been removed or cannot be verified, start a new conversation. A fork copies conversation context. It leaves files on disk as they are.
 
 ## How it connects
 
@@ -98,7 +98,7 @@ The integration was exercised on Linux with Codex 0.178.0 and Claude Code 2.1.35
 
 To add another provider, register its stable ID in [Harness](../crates/gxm-core/src/harness/mod.rs). Implement `Driver` for discovery, configuration, sign-in, models and launch, and [Protocol](../crates/gxm-core/src/harness/session.rs) for its native messages. Declare the modes and [capabilities](../crates/gxm-core/src/harness/capabilities.rs) the driver supports. Add [Archive](../crates/gxm-core/src/harness/history.rs) only if the provider can list and read past turns. Exercise the adapter with a scripted peer in the [conversation tests](../crates/gxm-core/tests/conversation.rs).
 
-Antigravity would need an Agent Client Protocol adapter. A driver can already pass a profile folder as a launch argument with `ConfigBinding::Argument`. This release includes Codex and Claude Code.
+Drivers offering resume or fork must implement `Archive` to verify a session in its original profile and worktree. Antigravity would need an Agent Client Protocol adapter. A driver can already pass a profile folder as a launch argument with `ConfigBinding::Argument`. This release includes Codex and Claude Code.
 
 `cargo xtask verify` runs the offline fixture tests. The optional live checks below each send **three metered prompts** to a signed-in agent in a disposable Git repository. They check a follow-up, resume and a clean working tree.
 

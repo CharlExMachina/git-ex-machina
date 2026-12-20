@@ -60,17 +60,10 @@ pub fn converse(env: &Env, cwd: &Path, o: Options, chat: bool, out: &mut impl Wr
     };
     let mut talk = Talk::new(&agent, &start.dir, chat, interactive, !start.prompt.is_empty());
     if chat && start.history.source().is_some() {
-        match agent.transcript(env, &start.dir, &start.history) {
-            Ok(past) => {
-                let text = super::history::display(&past, agent.harness.name(), false);
-                out.write_all(super::screen::clean(&text).as_bytes()).map_err(|e| e.to_string())?;
-                talk.restore(past);
-            }
-            Err(e) => {
-                writeln!(out, "History preview unavailable. {}", super::screen::clean(&e))
-                    .map_err(|e| e.to_string())?;
-            }
-        }
+        let past = agent.transcript(env, &start.dir, &start.history)?;
+        let text = super::history::display(&past, agent.harness.name(), false);
+        out.write_all(super::screen::clean(&text).as_bytes()).map_err(|e| e.to_string())?;
+        talk.restore(past);
     }
     let mut session = None;
     if !start.prompt.is_empty() {

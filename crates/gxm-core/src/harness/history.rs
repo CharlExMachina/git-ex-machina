@@ -32,6 +32,22 @@ pub struct Transcript {
 pub trait Archive: Send + Sync {
     fn list(&self, env: &Env, program: &Path, dir: &Path) -> Result<Vec<PastSession>, String>;
     fn read(&self, env: &Env, program: &Path, dir: &Path, id: &str) -> Result<Transcript, String>;
+    /// Verify a native id without replaying a whole conversation when the provider allows it.
+    fn check_session(&self, env: &Env, program: &Path, dir: &Path, id: &str) -> Result<(), String> {
+        self.read(env, program, dir, id).map(|_| ())
+    }
+}
+
+impl Transcript {
+    pub(super) fn through(&mut self, checkpoint: &str) -> Result<(), String> {
+        let index = self
+            .turns
+            .iter()
+            .position(|turn| turn.checkpoint.as_deref() == Some(checkpoint))
+            .ok_or("That checkpoint isn't in this conversation.")?;
+        self.turns.truncate(index + 1);
+        Ok(())
+    }
 }
 
 impl Profile {
@@ -53,12 +69,7 @@ impl Profile {
         let (context, program) = self.resolve(env)?;
         let mut past = self.archive()?.read(&context, &program, &folder(dir)?, id)?;
         if let Some(point) = history.checkpoint() {
-            let index = past
-                .turns
-                .iter()
-                .position(|turn| turn.checkpoint.as_deref() == Some(point))
-                .ok_or("That checkpoint isn't in this conversation.")?;
-            past.turns.truncate(index + 1);
+            past.through(point)?;
         }
         Ok(past)
     }

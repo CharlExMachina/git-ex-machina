@@ -37,15 +37,23 @@ impl Archive for ClaudeCode {
         Ok(sessions)
     }
 
-    fn read(&self, env: &Env, _program: &Path, dir: &Path, id: &str) -> Result<Transcript, String> {
-        check_id(id)?;
-        for project in projects(env, dir)? {
-            if let Some((_, turns)) = read(&project.join(format!("{id}.jsonl")), dir, id, false)? {
-                return Ok(Transcript { id: id.into(), turns });
-            }
-        }
-        Err(ABSENT.to_owned())
+    fn check_session(&self, env: &Env, _program: &Path, dir: &Path, id: &str) -> Result<(), String> {
+        transcript(env, dir, id, true).map(|_| ())
     }
+
+    fn read(&self, env: &Env, _program: &Path, dir: &Path, id: &str) -> Result<Transcript, String> {
+        transcript(env, dir, id, false)
+    }
+}
+
+fn transcript(env: &Env, dir: &Path, id: &str, preview: bool) -> Result<Transcript, String> {
+    check_id(id)?;
+    for project in projects(env, dir)? {
+        if let Some((_, turns)) = read(&project.join(format!("{id}.jsonl")), dir, id, preview)? {
+            return Ok(Transcript { id: id.into(), turns });
+        }
+    }
+    Err(ABSENT.to_owned())
 }
 
 fn unreadable(e: &io::Error) -> String {

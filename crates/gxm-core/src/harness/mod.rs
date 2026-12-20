@@ -240,6 +240,14 @@ impl Profile {
         let driver = self.harness.driver();
         driver.check_mode(request.mode)?;
         driver.capabilities().check_start(&request, ongoing)?;
+        if let Some(id) = request.history.source() {
+            let archive = driver.archive().ok_or("This agent can't verify a saved conversation in this folder.")?;
+            if let Some(checkpoint) = request.history.checkpoint() {
+                archive.read(&context, &program, &request.dir, id)?.through(checkpoint)?;
+            } else {
+                archive.check_session(&context, &program, &request.dir, id)?;
+            }
+        }
         let (args, protocol) = driver.prepare(&context, &program, &request, ongoing)?;
         run::spawn(&context, self.harness, &request, run::Launch { program, args, protocol }, wake, ongoing)
     }

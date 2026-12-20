@@ -169,3 +169,64 @@ fn a_script_tells_a_limit_from_a_rejected_sign_in_and_from_any_other_failure() {
     assert_eq!(run.status.code(), Some(75), "{stdout}{stderr}");
     assert!(stdout.ends_with("✗ limit reached: You have hit your usage limit.\n"), "{stdout}");
 }
+
+#[test]
+fn resume_and_fork_verify_scope_before_a_provider_receives_the_prompt() {
+    use gxm_world::fixtures::agents;
+
+    let w = World::new();
+    for name in ["atlas-web", "other"] {
+        std::fs::create_dir_all(w.code().join(name)).unwrap_or_else(|e| panic!("test folder: {e}"));
+    }
+    agents::codex_chat(&w);
+    agents::claude_chat(&w);
+    for (name, command, option, dir) in [
+        ("codex", "run", "--resume", "other"),
+        ("codex", "chat", "--fork", "other"),
+        ("claude-code", "run", "--resume", "other"),
+        ("claude-code", "chat", "--fork", "other"),
+    ] {
+        let output =
+            gxm(&w, &["agents", command, "--agent", name, "--in", dir, option, "earlier", "private follow-up"]);
+        let (stdout, stderr) = said(&output);
+        assert!(
+            !output.status.success() && stderr.contains("folder and profile"),
+            "{name} {option}: {stdout} {stderr}"
+        );
+        assert!(!stdout.contains("started session") && !stdout.contains("private follow-up"));
+    }
+    let invalid = gxm(
+        &w,
+        &[
+            "agents",
+            "run",
+            "--agent",
+            "codex",
+            "--in",
+            "atlas-web",
+            "--fork",
+            "earlier",
+            "--through",
+            "does-not-exist",
+            "private follow-up",
+        ],
+    );
+    assert!(!invalid.status.success() && said(&invalid).1.contains("checkpoint"), "{invalid:?}");
+    let valid = gxm(
+        &w,
+        &[
+            "agents",
+            "run",
+            "--agent",
+            "codex",
+            "--in",
+            "atlas-web",
+            "--fork",
+            "earlier",
+            "--through",
+            "at-cache",
+            "Continue",
+        ],
+    );
+    assert!(valid.status.success() && said(&valid).0.contains("selected checkpoint"), "{valid:?}");
+}

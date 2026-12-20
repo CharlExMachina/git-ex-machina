@@ -27,7 +27,7 @@ impl Archive for Codex {
         Ok(sessions)
     }
 
-    fn read(&self, env: &Env, program: &Path, dir: &Path, id: &str) -> Result<Transcript, String> {
+    fn check_session(&self, env: &Env, program: &Path, dir: &Path, id: &str) -> Result<(), String> {
         // A bare thread id does not scope a read to this worktree or account.
         let mut query = threads(dir);
         query["includedThreadIds"] = json!([id]);
@@ -35,10 +35,11 @@ impl Archive for Codex {
         pages(env, program, "thread/list", query, |row| {
             found |= session_id(row, dir) == Some(id);
         })?;
-        if !found {
-            return Err(ABSENT.into());
-        }
+        found.then_some(()).ok_or_else(|| ABSENT.into())
+    }
 
+    fn read(&self, env: &Env, program: &Path, dir: &Path, id: &str) -> Result<Transcript, String> {
+        self.check_session(env, program, dir, id)?;
         let params = json!({"threadId":id, "limit":25,"itemsView":"summary","sortDirection":"desc","deferImages":true});
         let mut turns = Vec::new();
         let mut seen = HashSet::new();
