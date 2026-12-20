@@ -138,7 +138,7 @@ impl Flow {
             }
             Input::Steer if self.phase == Phase::Working && self.can_send() && self.images.is_empty() => {
                 let text = std::mem::take(&mut self.prompt).text.clone();
-                self.feed.push(Speaker::You, &text);
+                self.feed.push(Speaker::Instruction, &text);
                 Some(Effect::Send(Command::Steer(text)))
             }
             Input::Answer(id, answer) if self.phase == Phase::Working => {
@@ -265,6 +265,9 @@ impl Flow {
                 self.confirm();
             }
             Event::SettingRejected(_) | Event::ReportFailed(_) | Event::Report(_) => self.confirm(),
+            Event::SteerRejected { text, .. } if self.prompt.text.is_empty() && self.images.is_empty() => {
+                self.prompt = TextEdit::new(text);
+            }
             Event::PromptRejected(_) => {
                 self.restore();
                 self.unsent();

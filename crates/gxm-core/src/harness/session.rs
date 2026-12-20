@@ -120,7 +120,7 @@ impl Machine {
     }
 
     fn stop(&mut self, close: bool, out: &mut Vec<Effect>) {
-        self.steers.clear();
+        self.reject_steers(out);
         match &mut self.state {
             State::Stopping { close: closing, .. } => *closing |= close,
             State::Waiting => self.end(Ending::Stopped, out),
@@ -135,6 +135,12 @@ impl Machine {
                     self.settle(vec![Said::TurnEnded(Ending::Stopped)], out);
                 }
             }
+        }
+    }
+
+    fn reject_steers(&mut self, out: &mut Vec<Effect>) {
+        for text in self.steers.drain(..) {
+            out.push(Effect::Emit(Event::SteerRejected { text, reason: "The turn ended.".into() }));
         }
     }
 
@@ -173,8 +179,20 @@ impl Machine {
                 self.steers.push(text.clone());
                 return;
             }
-            Command::Steer(_) if self.state != State::Working => {
-                out.push(warning("The turn is no longer running. Your message was not sent."));
+            Command::Steer(text) if self.state != State::Working => {
+                out.push(Effect::Emit(Event::SteerRejected {
+                    text: text.clone(),
+                    reason: "The turn is no longer running.".into(),
+                }));
+                return;
+            }
+            Command::Steer(text) => {
+                let said = self.protocol.command(Command::Steer(text.clone()));
+                if let [Said::Event(Event::Warning(why))] = &said[..] {
+                    out.push(Effect::Emit(Event::SteerRejected { text: text.clone(), reason: why.clone() }));
+                } else {
+                    self.settle(said, out);
+                }
                 return;
             }
             Command::Inspect(_) if self.state != State::Idle => {
@@ -233,10 +251,7 @@ impl Machine {
                     _ => {}
                 },
                 Said::TurnEnded(ending) => {
-                    if !self.steers.is_empty() {
-                        self.steers.clear();
-                        out.push(warning("The turn ended before the new instruction could be sent."));
-                    }
+                    self.reject_steers(out);
                     self.resolve_all(out);
                     let interrupted = matches!(self.state, State::Stopping { .. });
                     if !interrupted
@@ -476,7 +491,7 @@ mod tests {
         assert_eq!(step(&mut m, Input::Line("done".into())), [Effect::Emit(Event::TurnEnded(Ending::Stopped))]);
         assert_eq!(m.state, State::Idle);
         let steer = step(&mut m, Input::Command(Command::Steer("too late".into())));
-        assert!(matches!(&steer[..], [Effect::Emit(Event::Warning(_))]));
+        assert!(matches!(&steer[..], [Effect::Emit(Event::SteerRejected { text, .. })] if text=="too late"));
         step(&mut m, Input::Command(Command::Prompt("next".into())));
         assert_eq!(m.state, State::Starting);
         step(&mut m, Input::Line("go".into()));

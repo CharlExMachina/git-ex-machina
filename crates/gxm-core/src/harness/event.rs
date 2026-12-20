@@ -67,6 +67,10 @@ pub enum Event {
     /// A problem the harness reported that didn't end the session (a retried request).
     Warning(String),
     PromptRejected(String),
+    SteerRejected {
+        text: String,
+        reason: String,
+    },
     /// The session is over. Always the last event.
     Ended(Ending),
 }
@@ -233,6 +237,7 @@ impl Event {
                 format!("✎ {}", each.join(", "))
             }
             Event::Warning(w) | Event::PromptRejected(w) => format!("! {w}"),
+            Event::SteerRejected { reason, .. } => format!("! Instruction not sent. {reason}"),
             Event::TurnEnded(Ending::Completed) | Event::Ended(Ending::Completed) => "✓ done".to_owned(),
             Event::TurnEnded(Ending::Stopped) | Event::Ended(Ending::Stopped) => "■ stopped".to_owned(),
             Event::TurnEnded(Ending::Failed(why)) | Event::Ended(Ending::Failed(why)) => format!("✗ failed: {why}"),

@@ -46,7 +46,7 @@ enum Call {
     Config(Vec<Value>),
     Turn,
     Compact,
-    Steer,
+    Steer(String),
     Interrupt,
 }
 
@@ -154,11 +154,11 @@ impl Conversation {
                 None => self.not_started("Codex started no turn".to_owned()),
             },
             (Call::Turn | Call::Compact, Some(why)) => self.not_started(why),
-            (Call::Steer, Some(why)) => vec![warn(format!("Codex didn't take the message: {why}"))],
+            (Call::Steer(text), Some(why)) => vec![event(Event::SteerRejected { text, reason: why })],
             (Call::Interrupt, Some(why)) if matches!(self.phase, Phase::Live(_)) => {
                 vec![warn(format!("Codex couldn't stop the turn: {why}"))]
             }
-            (Call::Compact | Call::Steer | Call::Interrupt, _) => Vec::new(),
+            (Call::Compact | Call::Steer(_) | Call::Interrupt, _) => Vec::new(),
         }
     }
 
@@ -478,7 +478,7 @@ impl Protocol for Conversation {
             Command::Steer(text) => match &self.phase {
                 Phase::Live(turn) => {
                     let params = json!({ "threadId": self.thread, "expectedTurnId": turn, "input": [words(&text)] });
-                    vec![self.call(Call::Steer, "turn/steer", params)]
+                    vec![self.call(Call::Steer(text), "turn/steer", params)]
                 }
                 _ => vec![warn("No turn is running to steer.")],
             },

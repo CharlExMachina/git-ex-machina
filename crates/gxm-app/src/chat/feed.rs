@@ -5,6 +5,7 @@ use gxm_core::harness::{Event, Prompt, Tail, Transcript, display};
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum Speaker {
     You,
+    Instruction,
     Agent,
     Plan,
     Activity,
@@ -85,6 +86,18 @@ impl Feed {
                 }
             }
             Event::Text(text) => self.push(Speaker::Agent, text),
+            Event::SteerRejected { text, reason } => {
+                let text = display::clean(text);
+                let body = format!("Not sent · {text}\n{}", display::clean(reason));
+                if let Some(entry) =
+                    self.entries.iter_mut().rev().find(|e| e.speaker == Speaker::Instruction && e.text == text)
+                {
+                    entry.speaker = Speaker::Problem;
+                    entry.text = body;
+                } else {
+                    self.push(Speaker::Problem, &body);
+                }
+            }
             Event::Tool(tool) => {
                 if !tool.id.is_empty() {
                     self.tools.insert(tool.id.clone(), self.entries.len());

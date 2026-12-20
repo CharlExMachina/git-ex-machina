@@ -363,7 +363,13 @@ fn an_idle_conversation_takes_prompts_and_compactions_and_a_live_one_is_steered(
     assert_eq!(steer[0]["params"], p);
     let refused =
         format!(r#"{{"id":{},"error":{{"code":-32600,"message":"expected turn mismatch"}}}}"#, steer[0]["id"]);
-    assert_eq!(s.feed(&refused), [warning("Codex didn't take the message: expected turn mismatch")]);
+    assert_eq!(
+        s.feed(&refused),
+        [Said::Event(Event::SteerRejected {
+            text: "Actually, use rebase".into(),
+            reason: "expected turn mismatch".into(),
+        })]
+    );
     let changed = events(&s.p.command(Command::SetMode(RuntimeMode::FullAccess)));
     assert_eq!(changed[0], Event::ModeChanged(RuntimeMode::FullAccess));
     assert_eq!(changed[1], Event::Progress("Codex takes the new permissions from its next turn.".to_owned()));

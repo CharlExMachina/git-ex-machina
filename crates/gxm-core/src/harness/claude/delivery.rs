@@ -23,7 +23,7 @@ const TRIES: u8 = 15;
 #[derive(Default)]
 pub(super) struct Delivery {
     active: HashSet<String>,
-    queued: HashSet<String>,
+    queued: HashMap<String, String>,
     waiting: bool,
     /// Root tool calls without a result, in the order Claude started them.
     calls: Vec<Call>,
@@ -53,7 +53,7 @@ impl Delivery {
         message["uuid"] = Value::String(id.clone());
         if steer {
             message["priority"] = Value::String("next".into());
-            self.queued.insert(id);
+            self.queued.insert(id, message["message"]["content"].as_str().unwrap_or_default().to_owned());
             self.nudge()
         } else {
             *self = Self { unsupported: self.unsupported, ..Self::default() };
@@ -63,7 +63,7 @@ impl Delivery {
     }
 
     fn accept(&mut self, id: &str) {
-        if self.queued.remove(id) {
+        if self.queued.remove(id).is_some() {
             if self.waiting {
                 self.active.clear();
                 self.waiting = false;
@@ -74,7 +74,7 @@ impl Delivery {
 
     pub fn lifecycle(&mut self, frame: &Value) -> Vec<Said> {
         let Some(id) = frame["command_uuid"].as_str() else { return Vec::new() };
-        if !self.queued.contains(id) {
+        if !self.queued.contains_key(id) {
             return Vec::new();
         }
         match frame["state"].as_str() {
@@ -83,8 +83,11 @@ impl Delivery {
                 vec![Said::TurnStarted]
             }
             Some("cancelled" | "discarded" | "refused") => {
-                self.queued.remove(id);
-                let mut out = vec![Said::Event(Event::Warning("Claude Code did not take the new instruction.".into()))];
+                let Some(text) = self.queued.remove(id) else { return Vec::new() };
+                let mut out = vec![Said::Event(Event::SteerRejected {
+                    text,
+                    reason: "Claude Code did not take the new instruction.".into(),
+                })];
                 if self.waiting && self.queued.is_empty() {
                     self.waiting = false;
                     out.push(Said::TurnEnded(Ending::Completed));

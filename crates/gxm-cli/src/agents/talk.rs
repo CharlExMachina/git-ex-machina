@@ -212,7 +212,7 @@ impl Talk {
             Event::Checkpoint(id) => self.checkpoints.push(id),
             Event::TurnEnded(ending) => self.turn_ended(&ending),
             Event::Ended(ending) => self.ended(&ending),
-            Event::Warning(_) | Event::Notice(_) => self.say(&e.line()),
+            Event::Warning(_) | Event::Notice(_) | Event::SteerRejected { .. } => self.say(&e.line()),
             Event::ReportFailed(_) if !self.interactive => self.over(&e.line(), false),
             Event::PromptRejected(_) => {
                 if !self.interactive {

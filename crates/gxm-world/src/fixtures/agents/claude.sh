@@ -26,6 +26,9 @@ while IFS= read -r line; do
     *'"behavior":"deny"'*'review only'*)
       say 'I will leave selection.rs untouched and only review the change.'
       printf '{"type":"result","subtype":"success","is_error":false,"session_id":"%s"}\n' "$session" ;;
+    *'"priority":"next"'*)
+      id=${line#*\"uuid\":\"}; id=${id%%\"*}
+      printf '{"type":"command_lifecycle","command_uuid":"%s","state":"refused"}\n' "$id" ;;
     *'"type":"user"'*)
       printf '{"type":"system","subtype":"init","permissionMode":"default","session_id":"%s"}\n' "$session"
       case "$line" in

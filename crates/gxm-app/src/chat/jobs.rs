@@ -92,10 +92,13 @@ impl Chat {
             }
             Effect::Send(command) => {
                 let prompt = matches!(command, Command::Prompt(_) | Command::Compact);
+                let instruction = if let Command::Steer(text) = &command { Some(text.clone()) } else { None };
                 if let Some(conn) = &self.connection
                     && let Err(why) = conn.send(command)
                 {
-                    self.flow.step(if prompt {
+                    self.flow.step(if let Some(text) = instruction {
+                        Input::Received(Event::SteerRejected { text, reason: why })
+                    } else if prompt {
                         Input::Received(Event::PromptRejected(why))
                     } else {
                         Input::Rejected(why)

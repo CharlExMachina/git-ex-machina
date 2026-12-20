@@ -42,6 +42,24 @@ fn approvals_follow_the_request_and_only_success_releases_the_next_prompt() {
 }
 
 #[test]
+fn an_instruction_that_the_provider_declines_leaves_a_newer_draft_alone() {
+    let mut f = Flow::default();
+    f.prompt.text = "Review".into();
+    f.step(Input::Send);
+    f.step(Input::Received(Event::Started { session: "one".into() }));
+    for message in ["Check tests", "Check docs"] {
+        f.prompt.text = message.into();
+        assert!(matches!(f.step(Input::Steer), Some(Effect::Send(Command::Steer(_)))));
+    }
+    f.prompt.text = "new draft".into();
+    f.step(Input::Received(Event::SteerRejected { text: "Check tests".into(), reason: "too late".into() }));
+    assert_eq!(f.feed.entries[1].text, "Not sent · Check tests\ntoo late");
+    assert_eq!(f.feed.entries[2].text, "Check docs");
+    assert_eq!(f.prompt.text, "new draft");
+    assert!(f.queue.is_empty() && f.phase == Phase::Working);
+}
+
+#[test]
 fn stopping_during_startup_retains_the_writer_until_the_provider_has_exited() {
     let mut f = Flow::default();
     f.prompt.text = "Go".into();

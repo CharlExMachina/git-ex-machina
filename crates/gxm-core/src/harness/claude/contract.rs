@@ -129,7 +129,9 @@ fn a_refused_steer_is_visible_and_finishes_the_waiting_turn() {
     assert!(held.contains(&Said::AwaitTurn));
     let refused =
         s.line(&json!({"type":"command_lifecycle","state":"refused","command_uuid":sent["uuid"]}).to_string());
-    assert!(matches!(&refused[..], [Said::Event(Event::Warning(_)), Said::TurnEnded(Ending::Completed)]));
+    assert!(
+        matches!(&refused[..], [Said::Event(Event::SteerRejected { text, .. }), Said::TurnEnded(Ending::Completed)] if text=="Later")
+    );
 }
 
 #[test]

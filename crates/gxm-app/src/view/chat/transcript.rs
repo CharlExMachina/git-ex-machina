@@ -59,6 +59,7 @@ pub(super) fn log<S: Host>(chat: &Chat, t: &Theme) -> El {
     for (n, entry) in f.feed.entries.iter().enumerate() {
         let label = match entry.speaker {
             Speaker::You => "You",
+            Speaker::Instruction => "Your instruction",
             Speaker::Agent => chat.harness().map_or("Agent", |h| h.name()),
             Speaker::Plan => "Proposed plan",
             Speaker::Activity | Speaker::Problem => "",
@@ -101,7 +102,7 @@ pub(super) fn log<S: Host>(chat: &Chat, t: &Theme) -> El {
                     item = item.padding(14.).radius(size::RADIUS_MD).box_shadow(Theme::ring(1., t.accent));
                 }
             }
-            Speaker::You => {
+            Speaker::You | Speaker::Instruction => {
                 item = item
                     .px(14.)
                     .py(10.)
