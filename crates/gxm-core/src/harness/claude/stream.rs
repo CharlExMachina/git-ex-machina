@@ -5,9 +5,14 @@ use base64::Engine as _;
 use serde_json::{Value, json};
 
 use super::super::session::{Protocol, Said};
-use super::super::{Command, Ending, Event, FileEdit, RuntimeMode, Usage};
+use super::super::{Catalog, Command, Ending, Event, FileEdit, RuntimeMode, Usage};
 use super::control::Controls;
 use super::{INIT_ID, initialize, mode, result};
+
+enum Setting {
+    Mode(RuntimeMode),
+    Model(String),
+}
 
 pub(super) struct Stream {
     prompt: Option<String>,
@@ -23,7 +28,9 @@ pub(super) struct Stream {
     checkpoint: Option<String>,
     current: Option<String>,
     preview: Option<String>,
-    changing: Option<RuntimeMode>,
+    catalog: Option<Catalog>,
+    changing: Option<(String, Setting)>,
+    change_id: u64,
     wrote_text: bool,
 }
 
@@ -43,7 +50,9 @@ impl Stream {
             checkpoint: None,
             current: None,
             preview: None,
+            catalog: None,
             changing: None,
+            change_id: 0,
             wrote_text: false,
         }
     }
@@ -71,7 +80,7 @@ impl Stream {
         vec![Said::Reply(message.to_string())]
     }
 
-    fn validate(&self, response: &Value) -> Result<(), String> {
+    fn validate(&mut self, response: &Value) -> Result<(), String> {
         if let Some(actual) = runtime(&response["current_permission_mode"])
             && actual != self.requested
         {
@@ -91,6 +100,7 @@ impl Stream {
                     .unwrap_or(name)
             });
             catalog.validate(model, self.effort.as_deref(), self.requested)?;
+            self.catalog = Some(catalog);
         }
         Ok(())
     }
@@ -108,16 +118,47 @@ impl Stream {
                 }
                 self.message(prompt, false)
             }
-            Some("gxm-mode") => {
-                let Some(requested) = self.changing.take() else { return Vec::new() };
-                if reply["subtype"] != "success" {
-                    return vec![Said::Event(Event::Warning(reason()))];
-                }
-                let actual = runtime(&reply["response"]["mode"]).unwrap_or(requested);
-                vec![Said::Event(Event::ModeChanged(actual))]
+            Some(id) if self.changing.as_ref().is_some_and(|(key, _)| key == id) => {
+                let Some((_, setting)) = self.changing.take() else { return Vec::new() };
+                let event = if reply["subtype"] == "success" {
+                    self.changed(setting, &reply["response"])
+                } else {
+                    Event::SettingRejected(reason())
+                };
+                vec![Said::Event(event)]
             }
             _ => Vec::new(),
         }
+    }
+
+    fn changed(&mut self, setting: Setting, reply: &Value) -> Event {
+        match setting {
+            Setting::Model(model) => {
+                self.model = (model != "default").then(|| model.clone());
+                Event::ModelChanged(model)
+            }
+            Setting::Mode(requested) => {
+                let actual = runtime(&reply["mode"]).unwrap_or(requested);
+                self.requested = actual;
+                if actual == requested {
+                    Event::ModeChanged(actual)
+                } else {
+                    Event::SettingRejected(format!(
+                        "Requested {} but Claude Code selected {}.",
+                        requested.name(),
+                        actual.name()
+                    ))
+                }
+            }
+        }
+    }
+
+    fn change(&mut self, setting: Setting, request: &Value) -> Vec<Said> {
+        self.change_id += 1;
+        let key = format!("gxm-change-{}", self.change_id);
+        let reply = control(&key, request);
+        self.changing = Some((key, setting));
+        vec![reply]
     }
 
     fn init(&mut self, frame: &Value) -> Vec<Said> {
@@ -253,7 +294,7 @@ impl Protocol for Stream {
 
     fn command(&mut self, command: Command) -> Vec<Said> {
         if self.changing.is_some() && !matches!(command, Command::Answer(..)) {
-            return vec![Said::Event(Event::Warning("Wait for Claude Code to confirm the permission change.".into()))];
+            return vec![Said::Event(Event::Warning("Wait for Claude Code to confirm the change.".into()))];
         }
         match command {
             Command::Answer(id, answer) => self.pending.answer(id, answer),
@@ -261,8 +302,24 @@ impl Protocol for Stream {
             Command::Steer(prompt) => self.message(prompt, true),
             Command::Compact => self.message("/compact".to_owned(), false),
             Command::SetMode(requested) => {
-                self.changing = Some(requested);
-                vec![control("gxm-mode", &json!({"subtype":"set_permission_mode","mode":mode(requested)}))]
+                if self.catalog.as_ref().is_some_and(|catalog| !catalog.modes.contains(&requested)) {
+                    return vec![Said::Event(Event::SettingRejected(format!(
+                        "{} is disabled for this profile.",
+                        requested.name()
+                    )))];
+                }
+                self.change(Setting::Mode(requested), &json!({"subtype":"set_permission_mode","mode":mode(requested)}))
+            }
+            Command::SetModel(name) => {
+                let Some(catalog) = &self.catalog else {
+                    return vec![Said::Event(Event::SettingRejected("Claude Code did not list its models.".into()))];
+                };
+                let id = (name != "default").then_some(name.as_str());
+                if let Err(why) = catalog.validate(id, self.effort.as_deref(), self.requested) {
+                    return vec![Said::Event(Event::SettingRejected(why))];
+                }
+                let request = json!({"subtype":"set_model","model":id});
+                self.change(Setting::Model(name), &request)
             }
         }
     }

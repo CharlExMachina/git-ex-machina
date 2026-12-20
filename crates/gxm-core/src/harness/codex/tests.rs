@@ -575,3 +575,29 @@ fn an_account_restricting_approvals_is_not_offered_every_mode() {
     assert_eq!(super::allowed_modes(&rules), Some(vec![RuntimeMode::AutoAcceptEdits, RuntimeMode::Auto]));
     assert_eq!(super::allowed_modes(&json!({"requirements":{"allowedSandboxModes":[]}})), Some(Vec::new()));
 }
+
+#[test]
+fn model_and_mode_changes_respect_the_selected_profiles_catalog() {
+    let mut s = session(RuntimeMode::ApprovalRequired, |_| {});
+    let start = Start { dir: PathBuf::from(&s.cwd), prompt: "start".into(), ..Start::default() };
+    let catalog = Catalog {
+        models: ["provider-default", "second"]
+            .map(|m| Model { id: m.into(), name: m.into(), efforts: Vec::new() })
+            .into(),
+        modes: vec![RuntimeMode::ApprovalRequired],
+    };
+    s.p = super::conversation(&start, Some(catalog)).1;
+    s.open_thread();
+    s.feed(TURN_ANSWER);
+    s.feed(COMPLETED);
+    assert!(matches!(&s.p.command(Command::SetMode(RuntimeMode::FullAccess))[..], [Said::Event(Event::Warning(_))]));
+    assert!(matches!(&s.p.command(Command::SetModel("missing".into()))[..], [Said::Event(Event::Warning(_))]));
+    assert_eq!(
+        s.p.command(Command::SetModel("default".into())),
+        [Said::Event(Event::ModelChanged("provider-default".into()))]
+    );
+    assert_eq!(s.p.command(Command::SetModel("second".into())), [Said::Event(Event::ModelChanged("second".into()))]);
+    let next = sent(&s.p.command(Command::Prompt("next".into())));
+    assert_eq!(next[0]["params"]["model"], "second");
+    assert_eq!(next[0]["params"]["approvalPolicy"], "untrusted");
+}

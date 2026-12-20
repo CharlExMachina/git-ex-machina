@@ -45,6 +45,7 @@ enum Phase {
     /// A prompt is on its way and the agent hasn't started on it.
     Sent,
     Working,
+    Changing,
     /// Between turns.
     Idle,
     /// The session was asked to end.
@@ -57,6 +58,7 @@ const HELP: &str = "\
   /steer TEXT   Add TEXT to the running turn
   /interrupt    Stop the running turn (or Ctrl-C)
   /mode MODE    Change permissions between turns: supervised, auto-accept-edits, auto, full-access
+  /model NAME   Switch to a listed model between turns, or use default
   /checkpoints  Show the completed turns you can fork
   /compact      Summarise the conversation so far, to free up context
   /cancel       Dismiss the request being asked
@@ -123,7 +125,7 @@ impl Talk {
 
     /// Whether the agent owes the next word: a turn is running and no one is being asked.
     pub fn awaits_agent(&self) -> bool {
-        matches!(self.phase, Phase::Sent | Phase::Working) && self.asks.is_empty()
+        matches!(self.phase, Phase::Sent | Phase::Working | Phase::Changing) && self.asks.is_empty()
     }
 
     pub fn hidden(&self) -> Option<AskId> {
@@ -225,7 +227,25 @@ impl Talk {
                     self.next();
                 }
             }
-            Event::ModeChanged(_) => self.say(&e.line()),
+            Event::ModeChanged(_) | Event::ModelChanged(_) => {
+                self.say(&e.line());
+                if self.phase == Phase::Changing {
+                    self.phase = Phase::Idle;
+                    self.next();
+                }
+            }
+            Event::SettingRejected(_) => {
+                self.say(&e.line());
+                if !self.queue.is_empty() {
+                    self.queue.clear();
+                    self.say("  Settings didn't change as requested. Queued messages were not sent.");
+                }
+                if !self.interactive {
+                    self.over("Session closed after a rejected change.", false);
+                } else if self.phase == Phase::Changing {
+                    self.phase = Phase::Idle;
+                }
+            }
             Event::Text(_) | Event::Progress(_) | Event::Tool(_) | Event::Edit(_) => {
                 self.began();
                 self.say(&e.line());
@@ -378,9 +398,19 @@ impl Talk {
             self.prompt(text, !self.interactive);
         } else {
             self.queue.push_back(text);
-            if self.interactive {
+            if self.phase == Phase::Changing && self.interactive {
+                self.say("  queued until the agent confirms the change");
+            } else if self.interactive {
                 self.say("  queued until this turn ends (/steer adds it to the turn now)");
             }
+        }
+    }
+
+    fn invalid_command(&mut self, message: &str) {
+        if self.interactive {
+            self.say(&format!("  {message}"));
+        } else {
+            self.over(message, false);
         }
     }
 
@@ -392,7 +422,7 @@ impl Talk {
             _ if !self.chat => self.say("  Commands are for gxm agents chat: here Ctrl-C stops the agent."),
             Typed::Help => self.say(HELP),
             Typed::Quit => self.quit(),
-            _ if phase == Phase::Opening => self.say("  Send a message first."),
+            _ if phase == Phase::Opening => self.invalid_command("Send a message first."),
             Typed::Interrupt if matches!(phase, Phase::Sent | Phase::Working) => self.interrupt(),
             Typed::Interrupt => self.say("  Nothing is running."),
             Typed::Steer(text) if text.is_empty() => self.say("  /steer takes a message, like /steer use the v2 API"),
@@ -412,11 +442,23 @@ impl Talk {
                 }
             }
             Typed::Steer(text) => self.acts.push(Out::Send(Command::Steer(text))),
-            Typed::Mode(_) | Typed::Compact if !idle => self.say("  Wait for this turn to end first."),
+            Typed::Mode(_) | Typed::Model(_) | Typed::Compact if !idle => {
+                self.invalid_command("Wait for this turn to end first.");
+            }
             Typed::Mode(id) => match args::runtime_mode(&id) {
-                Ok(mode) => self.acts.push(Out::Send(Command::SetMode(mode))),
-                Err(why) => self.say(&format!("  {why}")),
+                Ok(mode) => {
+                    self.phase = Phase::Changing;
+                    self.acts.push(Out::Send(Command::SetMode(mode)));
+                }
+                Err(why) => self.invalid_command(&why),
             },
+            Typed::Model(name) if name.is_empty() => {
+                self.invalid_command("/model takes a name. See gxm agents models.");
+            }
+            Typed::Model(name) => {
+                self.phase = Phase::Changing;
+                self.acts.push(Out::Send(Command::SetModel(name)));
+            }
             Typed::Compact => {
                 self.acts.push(Out::Send(Command::Compact));
                 self.phase = Phase::Sent;
@@ -438,7 +480,7 @@ impl Talk {
                 self.acts.push(Out::Exit(Ok(())));
                 return;
             }
-            Phase::Sent | Phase::Working | Phase::Idle => {}
+            Phase::Sent | Phase::Working | Phase::Changing | Phase::Idle => {}
         }
         match self.queue.len() {
             0 => {}
@@ -511,6 +553,7 @@ enum Typed {
     Interrupt,
     Steer(String),
     Mode(String),
+    Model(String),
     Compact,
     Checkpoints,
     Cancel,
@@ -526,6 +569,7 @@ impl Typed {
             "/interrupt" => Typed::Interrupt,
             "/steer" => Typed::Steer(rest.to_owned()),
             "/mode" => Typed::Mode(rest.to_owned()),
+            "/model" => Typed::Model(rest.to_owned()),
             "/checkpoints" => Typed::Checkpoints,
             "/compact" => Typed::Compact,
             "/cancel" => Typed::Cancel,
@@ -666,6 +710,56 @@ mod tests {
     }
 
     #[test]
+    fn a_message_waits_until_the_agent_confirms_the_new_permissions() {
+        let mut t = talk(Harness::ClaudeCode, true, true, true);
+        let (_, acts) = feed(
+            &mut t,
+            vec![
+                started(),
+                ev(Event::TurnEnded(Ending::Completed)),
+                typed("/mode supervised"),
+                typed("Review this"),
+                ev(Event::Warning("Retrying".into())),
+            ],
+        );
+        assert_eq!(acts, [Out::Send(Command::SetMode(RuntimeMode::ApprovalRequired))]);
+        let (_, acts) = feed(&mut t, vec![ev(Event::ModeChanged(RuntimeMode::ApprovalRequired))]);
+        assert_eq!(acts, [Out::Send(Command::Prompt("Review this".into()))]);
+    }
+
+    #[test]
+    fn rejection_never_sends_a_prompt_under_the_previous_settings() {
+        let mut t = talk(Harness::ClaudeCode, true, true, true);
+        let (shown, acts) = feed(
+            &mut t,
+            vec![
+                started(),
+                ev(Event::TurnEnded(Ending::Completed)),
+                typed("/model sonnet"),
+                typed("Apply this"),
+                ev(Event::SettingRejected("refused".into())),
+            ],
+        );
+        assert!(shown.contains("refused") && shown.contains("were not sent"));
+        assert_eq!(acts, [Out::Send(Command::SetModel("sonnet".into()))]);
+        let (_, acts) = feed(&mut t, vec![typed("different")]);
+        assert_eq!(acts, [Out::Send(Command::Prompt("different".into()))]);
+    }
+
+    #[test]
+    fn a_script_cannot_carry_on_under_stale_permissions() {
+        for (after, command) in [(false, "/mode supervised"), (true, "/mode typo"), (true, "/model")] {
+            let mut t = talk(Harness::ClaudeCode, true, false, true);
+            feed(&mut t, vec![started()]);
+            if after {
+                feed(&mut t, vec![ev(Event::TurnEnded(Ending::Completed))]);
+            }
+            let (_, acts) = feed(&mut t, vec![typed(command), typed("Apply these changes")]);
+            assert!(matches!(&acts[..], [Out::Exit(Err(_))]), "{command} {acts:?}");
+        }
+    }
+
+    #[test]
     fn a_chat_queues_follow_ups_steers_and_changes_mode_between_turns() {
         let mut t = talk(Harness::ClaudeCode, true, true, true);
         let (text, acts) =
@@ -691,7 +785,7 @@ mod tests {
         );
         assert_eq!(
             text,
-            "  no mode named \"yolo\" (supervised, auto-accept-edits, auto, full-access)\n› › \nPermissions changed to Full access\n› "
+            "  no mode named \"yolo\" (supervised, auto-accept-edits, auto, full-access)\n› Permissions changed to Full access\n› "
         );
         assert_eq!(acts, [Out::Send(Command::SetMode(RuntimeMode::FullAccess))]);
 

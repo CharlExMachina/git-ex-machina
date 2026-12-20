@@ -94,6 +94,7 @@ pub enum Command {
     Steer(String),
     Answer(AskId, Answer),
     SetMode(RuntimeMode),
+    SetModel(String),
     Compact,
 }
 

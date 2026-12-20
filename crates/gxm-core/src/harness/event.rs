@@ -32,6 +32,8 @@ pub enum Event {
     Ask(Ask),
     Resolved(AskId),
     ModeChanged(RuntimeMode),
+    ModelChanged(String),
+    SettingRejected(String),
     Checkpoint(String),
     TurnEnded(Ending),
     Text(String),
@@ -110,6 +112,8 @@ impl Event {
             Event::Ask(a) => format!("? {}", a.description()),
             Event::Resolved(_) | Event::Checkpoint(_) => String::new(),
             Event::ModeChanged(mode) => format!("Permissions changed to {}", mode.name()),
+            Event::ModelChanged(name) => format!("Model changed to {name}"),
+            Event::SettingRejected(why) => format!("! {why}"),
             Event::Tool(t) if t.detail.is_empty() => format!("→ {}", t.name),
             Event::Tool(t) => format!("→ {}: {}", t.name, t.detail),
             Event::Edit(files) => {

@@ -14,7 +14,7 @@ use super::children::Children;
 use super::{already_initialized, client, initialized, policy, refusal};
 use crate::harness::event::{Change, Ending, Event, FileEdit, Tool, Usage};
 use crate::harness::session::{Protocol, Said};
-use crate::harness::{Command, History, RuntimeMode, Start};
+use crate::harness::{Catalog, Command, History, RuntimeMode, Start};
 
 /// Where the conversation is.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -48,6 +48,7 @@ pub(super) struct Conversation {
     /// The session's folder, as the filesystem names it.
     cwd: PathBuf,
     history: History,
+    catalog: Option<Catalog>,
     checkpoint: Option<String>,
     model: Option<String>,
     effort: Option<String>,
@@ -79,12 +80,13 @@ struct Turn {
 }
 
 impl Conversation {
-    pub(super) fn new(start: &Start, cwd: PathBuf) -> Conversation {
+    pub(super) fn new(start: &Start, cwd: PathBuf, catalog: Option<Catalog>) -> Conversation {
         let mut input = vec![words(&start.prompt)];
         input.extend(start.images.iter().map(|i| json!({ "type": "localImage", "path": i.to_string_lossy() })));
         Conversation {
             cwd,
             history: start.history.clone(),
+            catalog,
             checkpoint: None,
             model: start.model.clone(),
             effort: start.effort.clone(),
@@ -458,7 +460,25 @@ impl Protocol for Conversation {
                 _ => vec![warn("No turn is running to steer.")],
             },
             Command::Answer(id, answer) => self.asks.answer(id, &answer),
+            Command::SetModel(requested) => {
+                let Some(catalog) = &self.catalog else {
+                    return vec![warn("Codex did not report its models.")];
+                };
+                let model = if requested == "default" {
+                    catalog.models.first().map(|m| m.id.clone()).unwrap_or_default()
+                } else {
+                    requested
+                };
+                if let Err(why) = catalog.validate(Some(&model), self.effort.as_deref(), self.mode) {
+                    return vec![warn(why)];
+                }
+                self.model = Some(model.clone());
+                vec![event(Event::ModelChanged(model))]
+            }
             Command::SetMode(mode) => {
+                if self.catalog.as_ref().is_some_and(|catalog| !catalog.modes.contains(&mode)) {
+                    return vec![warn(format!("{} is disabled for this Codex profile.", mode.name()))];
+                }
                 self.mode = mode;
                 let mut out = vec![event(Event::ModeChanged(mode))];
                 if matches!(self.phase, Phase::Starting | Phase::Live(_)) {

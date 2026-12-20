@@ -8,6 +8,7 @@ use super::{Ask, AskId, Command, Ending, Event};
 pub enum State {
     Starting,
     Working,
+    Changing,
     Idle,
     Stopping { close: bool, sent: bool },
     Ended(Ending),
@@ -109,6 +110,7 @@ impl Machine {
         self.steers.clear();
         match &mut self.state {
             State::Stopping { close: closing, .. } => *closing |= close,
+            State::Changing => self.end(Ending::Stopped, out),
             State::Idle if close => self.end(Ending::Completed, out),
             State::Idle | State::Ended(_) => {}
             State::Starting | State::Working => {
@@ -149,7 +151,7 @@ impl Machine {
                 return;
             }
             Command::Prompt(_) | Command::Compact if self.state != State::Idle => {
-                out.push(warning("A turn is still running. Wait for it or steer it."));
+                out.push(Effect::Emit(Event::PromptRejected("Wait for the current operation to finish.".into())));
                 return;
             }
             Command::Steer(text) if self.state == State::Starting => {
@@ -160,14 +162,24 @@ impl Machine {
                 out.push(warning("The turn is no longer running. Your message was not sent."));
                 return;
             }
-            Command::SetMode(_) if self.state != State::Idle => {
-                out.push(warning("Wait for this turn to finish before changing permissions."));
+            Command::SetMode(_) | Command::SetModel(_) if self.state != State::Idle => {
+                out.push(Effect::Emit(Event::SettingRejected(
+                    "Wait for this turn to finish before changing settings.".into(),
+                )));
                 return;
             }
             _ => {}
         }
         let begins_turn = matches!(command, Command::Prompt(_) | Command::Compact);
+        let changing = matches!(command, Command::SetMode(_) | Command::SetModel(_));
         let said = self.protocol.command(command);
+        if changing {
+            if let [Said::Event(Event::Warning(why))] = &said[..] {
+                out.push(Effect::Emit(Event::SettingRejected(why.clone())));
+                return;
+            }
+            self.state = State::Changing;
+        }
         if begins_turn {
             if let [Said::Event(Event::Warning(why))] = &said[..] {
                 out.push(Effect::Emit(Event::PromptRejected(why.clone())));
@@ -185,6 +197,10 @@ impl Machine {
                     State::Stopping { sent, .. } if !*sent => {
                         *sent = true;
                         self.interrupt(out);
+                    }
+                    State::Changing => {
+                        self.end(Ending::Failed("The provider started a turn during a settings change.".into()), out);
+                        break;
                     }
                     State::Starting | State::Idle => {
                         self.state = State::Working;
@@ -227,6 +243,11 @@ impl Machine {
                 Said::Event(e) => {
                     match &e {
                         Event::Started { .. } => self.started = true,
+                        Event::ModeChanged(_) | Event::ModelChanged(_) | Event::SettingRejected(_)
+                            if self.state == State::Changing =>
+                        {
+                            self.state = State::Idle;
+                        }
                         Event::Ask(ask) if self.pending.insert(ask.id, ask.clone()).is_some() => {
                             self.end(Ending::Failed("Duplicate agent request.".into()), out);
                             break;
@@ -257,6 +278,9 @@ pub fn step(m: &mut Machine, input: Input) -> Vec<Effect> {
         Input::Command(command) => m.command(command, &mut out),
         Input::Interrupt => m.stop(!m.ongoing, &mut out),
         Input::Stop | Input::Close => m.stop(true, &mut out),
+        Input::Deadline if m.state == State::Changing => {
+            m.end(Ending::Failed("Timed out waiting for the agent to confirm the change.".into()), &mut out);
+        }
         Input::Deadline => m.end(Ending::Failed("Timed out waiting for the agent to start.".into()), &mut out),
         Input::Failed(why) => m.end(Ending::Failed(why), &mut out),
         Input::Exited { code, stderr } => {
@@ -320,6 +344,22 @@ mod tests {
         let mut m = Machine::new(Box::new(Echo), ongoing);
         assert_eq!(step(&mut m, Input::Spawned)[0], Effect::Write("hello".into()));
         m
+    }
+
+    #[test]
+    fn changing_settings_does_not_allow_another_prompt_and_has_a_deadline() {
+        let mut m = begin(true);
+        step(&mut m, Input::Line("go".into()));
+        step(&mut m, Input::Line("done".into()));
+        let send = |c| Input::Command(c);
+        step(&mut m, send(Command::SetModel("next".into())));
+        assert!(matches!(
+            &step(&mut m, send(Command::Prompt("Hold".into())))[..],
+            [Effect::Emit(Event::PromptRejected(_))]
+        ));
+        assert!(
+            matches!(&step(&mut m, Input::Deadline)[..], [Effect::Finish(Ending::Failed(why))] if why.contains("confirm"))
+        );
     }
 
     #[test]

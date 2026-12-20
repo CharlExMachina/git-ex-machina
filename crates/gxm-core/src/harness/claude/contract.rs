@@ -149,7 +149,7 @@ fn no_prompt_runs_with_uncertain_permissions() {
     let events = s.command(Command::Prompt("Next".into()));
     assert!(matches!(&events[..], [Said::Event(Event::Warning(_))]));
     let refusal = json!({"type":"control_response","response":{"subtype":"error","request_id":mode["request_id"],"error":"disabled"}});
-    assert_eq!(s.line(&refusal.to_string()), [Said::Event(Event::Warning("disabled".into()))]);
+    assert_eq!(s.line(&refusal.to_string()), [Said::Event(Event::SettingRejected("disabled".into()))]);
     assert_eq!(response(&s.command(Command::Prompt("After refusal".into())))["message"]["content"], "After refusal");
 }
 
@@ -197,4 +197,26 @@ fn a_managed_permission_downgrade_is_reported_before_any_prompt() {
     s.open();
     let events=s.line(r#"{"type":"control_response","response":{"subtype":"success","request_id":"gxm-initialize","response":{"current_permission_mode":"default","bypass_permissions_disabled":true}}}"#);
     assert!(matches!(&events[..], [Said::TurnEnded(Ending::Failed(why))] if why.contains("Full access")));
+}
+
+#[test]
+fn model_and_mode_changes_wait_for_their_own_acknowledgement() {
+    let mut s = Stream::new("First");
+    s.open();
+    s.line(r#"{"type":"control_response","response":{"request_id":"gxm-initialize","subtype":"success","response":{"models":[{"value":"sonnet"},{"value":"default"}]}}}"#);
+    assert!(matches!(&s.command(Command::SetModel("invented".into()))[..], [Said::Event(Event::SettingRejected(_))]));
+    let first = response(&s.command(Command::SetModel("sonnet".into())));
+    assert_eq!(first["request"], json!({"subtype":"set_model","model":"sonnet"}));
+    let reply =
+        |key: &Value| json!({"type":"control_response","response":{"request_id":key,"subtype":"success"}}).to_string();
+    assert_eq!(s.line(&reply(&first["request_id"])), [Said::Event(Event::ModelChanged("sonnet".into()))]);
+    let reset = response(&s.command(Command::SetModel("default".into())));
+    assert_eq!(reset["request"], json!({"subtype":"set_model","model":null}));
+    assert!(s.line(&reply(&first["request_id"])).is_empty());
+    assert_eq!(s.line(&reply(&reset["request_id"])), [Said::Event(Event::ModelChanged("default".into()))]);
+    let mode = response(&s.command(Command::SetMode(RuntimeMode::ApprovalRequired)));
+    let answer = json!({"type":"control_response","response":{"request_id":mode["request_id"],"subtype":"success","response":{"mode":"acceptEdits"}}});
+    assert!(
+        matches!(&s.line(&answer.to_string())[..], [Said::Event(Event::SettingRejected(why))] if why.contains("Auto-accept edits"))
+    );
 }

@@ -174,19 +174,25 @@ impl Driver for Codex {
         }
     }
 
-    fn preflight(&self, env: &Env, program: &Path, start: &Start) -> Result<(), String> {
-        if start.model.is_some() || start.effort.is_some() || start.mode != RuntimeMode::ApprovalRequired {
-            self.catalog(env, program)?.validate(start.model.as_deref(), start.effort.as_deref(), start.mode)?;
+    fn prepare(&self, env: &Env, program: &Path, start: &Start, ongoing: bool) -> Result<super::Prepared, String> {
+        if ongoing || start.model.is_some() || start.effort.is_some() || start.mode != RuntimeMode::ApprovalRequired {
+            let catalog = self.catalog(env, program)?;
+            catalog.validate(start.model.as_deref(), start.effort.as_deref(), start.mode)?;
+            return Ok(conversation(start, Some(catalog)));
         }
-        Ok(())
+        Ok(self.launch(start))
     }
 
     fn launch(&self, start: &Start) -> (Vec<String>, Box<dyn Protocol>) {
-        // The thread is scoped to the folder as the filesystem names it, which is how Codex
-        // reports it back.
-        let cwd = std::fs::canonicalize(&start.dir).unwrap_or_else(|_| start.dir.clone());
-        (vec!["app-server".to_owned()], Box::new(conversation::Conversation::new(start, cwd)))
+        conversation(start, None)
     }
+}
+
+fn conversation(start: &Start, catalog: Option<Catalog>) -> super::Prepared {
+    // The thread is scoped to the folder as the filesystem names it, which is how Codex
+    // reports it back.
+    let cwd = std::fs::canonicalize(&start.dir).unwrap_or_else(|_| start.dir.clone());
+    (vec!["app-server".to_owned()], Box::new(conversation::Conversation::new(start, cwd, catalog)))
 }
 
 /// Who's signed in, from `account/read`.
