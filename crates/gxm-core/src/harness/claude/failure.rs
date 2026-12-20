@@ -99,13 +99,12 @@ impl Seen {
     fn cause(&self, result: &Value, status: Option<u64>) -> Cause {
         let resets: Option<Vec<Timestamp>> = self.blocked.values().copied().collect();
         let limit = Cause::Limit { reset: resets.and_then(|r| r.into_iter().max()) };
-        // What the turn saw explains an API error that has no status of its own.
-        let explains = matches!(result["terminal_reason"].as_str(), None | Some("api_error" | "blocking_limit"));
+        let api_stopped = matches!(result["terminal_reason"].as_str(), None | Some("api_error" | "blocking_limit"));
         match (status, self.refused) {
             (Some(429), _) => limit,
             (Some(401), _) => Cause::SignIn,
             (Some(_), _) => Cause::Other,
-            (None, _) if !explains => Cause::Other,
+            (None, _) if !api_stopped => Cause::Other,
             (None, Some(Cause::SignIn)) => Cause::SignIn,
             (None, Some(Cause::Limit { .. })) => limit,
             (None, _) if !self.blocked.is_empty() => limit,

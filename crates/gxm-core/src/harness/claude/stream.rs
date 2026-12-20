@@ -262,7 +262,6 @@ impl Stream {
         self.current = None;
         self.preview = None;
         self.wrote_text = false;
-        // What was refused for want of approval comes first, unless the result already said so.
         said.extend(self.calls.refused(frame));
         said.push(Said::TurnEnded(ending));
         self.calls = Calls::default();

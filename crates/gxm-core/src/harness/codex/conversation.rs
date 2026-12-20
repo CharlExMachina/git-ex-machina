@@ -369,7 +369,6 @@ impl Conversation {
 
     fn notification(&mut self, method: &str, p: &Value) -> Vec<Said> {
         if method == "account/rateLimits/updated" {
-            // Each turn starts with no allowance of its own, so one told between turns is dropped.
             self.turn.reset = failure::reset(&p["rateLimits"]).or(self.turn.reset);
             return inspect::warning(&p["rateLimits"]).into_iter().map(warn).collect();
         }
