@@ -77,10 +77,10 @@ fn entry(env: &Env, work: &Work, e: &Entry) -> String {
         Item::Pull(n) => {
             let Some(p) = work.pull(*n) else { return String::new() };
             let viewer = work.open.as_ref().map_or("", |o| o.viewer.login.as_str());
-            let worktree = work.local.on_branch(&p.summary.head_ref);
             let conflict = work.conflict(*n);
-            let tile = worktree
-                .map_or_else(|| "no worktree".to_owned(), |w| format!("worktree {} ({})", w.name, w.state(base)));
+            let tile = work
+                .checkout(p)
+                .map_or_else(|| "no worktree".to_owned(), |(w, state)| format!("worktree {} ({state})", w.name));
             let mut meta = vec![];
             if e.section == Section::Review {
                 meta.push(p.summary.author.name.clone());

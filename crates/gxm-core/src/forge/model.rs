@@ -109,6 +109,12 @@ pub struct Check {
     /// The workflow run it belongs to, whose failed jobs can be run again together.
     #[serde(default)]
     pub run: Option<String>,
+    /// That run's workflow, `CI`: what tells apart jobs of the same name in two workflows.
+    #[serde(default)]
+    pub workflow: Option<String>,
+    /// What started that run, `push` or `pull_request`: what tells apart one workflow's two runs.
+    #[serde(default)]
+    pub event: Option<String>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]

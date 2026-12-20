@@ -1,13 +1,17 @@
 //! What a pull request conflicts in, and which merge into its base caused it, worked out with
-//! git: the merge is tried in memory (`git merge-tree`), and the culprit is the newest pull
-//! request merged into the base since the branch forked that changed a conflicting file.
+//! git: the merge is tried in memory (`git merge-tree`), and the culprit is the newest change
+//! to a conflicting file that a pull request merged into the base since the branch forked. Git
+//! here finds the changes ([`suspects`]); the provider says which pull request merged each.
 
 use std::path::Path;
 
 use super::read::Base;
 use crate::env::Env;
-use crate::forge::model::PullSummary;
 use crate::git;
+
+/// How many of the newest changes to the conflicting files the provider is asked about: past
+/// these, changes pushed without a pull request leave the culprit unnamed.
+const SUSPECTS: usize = 5;
 
 /// A pull request's conflicts with its base.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -37,20 +41,39 @@ impl Conflict {
     }
 }
 
-/// What merging `head` into `base` conflicts in, for a pull request the provider says conflicts.
-/// `merged` are pull requests already merged, any of which may be the cause. When git here can't
-/// tell, because a side isn't fetched or its copy of the base is behind and merges cleanly, the
-/// provider's word stands, without detail.
-pub fn find(env: &Env, repo: &Path, base: &Base, head: &str, merged: &[PullSummary]) -> Conflict {
-    let mut conflict = Conflict { base: base.name.clone(), files: Vec::new(), since: None };
-    if let Some(here) = &base.here
-        && let Some(files) = conflicting_files(env, repo, here, head)
-        && !files.is_empty()
-    {
-        conflict.since = culprit(env, repo, here, head, &files, merged);
-        conflict.files = files;
+/// What merging `head` into `base` conflicts in, for a pull request the provider says conflicts,
+/// with no culprit yet. When git here can't tell, because a side isn't fetched or its copy of the
+/// base is behind and merges cleanly, the provider's word stands, without detail.
+pub fn find(env: &Env, repo: &Path, base: &Base, head: &str) -> Conflict {
+    let files = base.here.as_deref().and_then(|here| conflicting_files(env, repo, here, head)).unwrap_or_default();
+    Conflict { base: base.name.clone(), files, since: None }
+}
+
+/// The newest commits on `base`'s first-parent line since `head` forked from it that changed one
+/// of `files`, newest first: each is a merge (or a squash) into the base, or a push to it. The
+/// newest a pull request merged is the culprit.
+pub fn suspects(env: &Env, repo: &Path, base: &Base, head: &str, files: &[String]) -> Vec<String> {
+    let Some(here) = base.here.as_deref().filter(|_| !files.is_empty()) else { return Vec::new() };
+    // Each commit's change against its first parent, merges included, which `-- <path>` would
+    // leave out: they take the file from their other parent.
+    let args = ["log", "--first-parent", "--diff-merges=first-parent", "--name-only", "--format=%x00%H", here];
+    let Ok(out) = git::run(env, repo, &[&args[..], &[&format!("^{head}")]].concat()) else { return Vec::new() };
+    let mut found: Vec<String> = Vec::new();
+    let mut commit = None;
+    for line in out.lines() {
+        if let Some(c) = line.strip_prefix('\0') {
+            commit = Some(c);
+        } else if let Some(c) = commit
+            && files.iter().any(|f| f == line)
+            && found.last().map(String::as_str) != Some(c)
+        {
+            found.push(c.to_owned());
+            if found.len() == SUSPECTS {
+                break;
+            }
+        }
     }
-    conflict
+    found
 }
 
 /// The files merging `head` into `base` conflicts in: empty when it merges cleanly, None when
@@ -78,34 +101,6 @@ fn conflicting_files(env: &Env, repo: &Path, base: &str, head: &str) -> Option<V
         }
         _ => None,
     }
-}
-
-/// The newest merged pull request whose merge is in `base` but not in `head`, and that changed
-/// one of `files`.
-fn culprit(env: &Env, repo: &Path, base: &str, head: &str, files: &[String], merged: &[PullSummary]) -> Option<u64> {
-    let mut found: Option<(i64, u64)> = None;
-    for p in merged {
-        let Some(commit) = p.merge_commit.as_deref() else { continue };
-        let in_base = git::run(env, repo, &["merge-base", "--is-ancestor", commit, base]).is_ok();
-        if !in_base || git::run(env, repo, &["merge-base", "--is-ancestor", commit, head]).is_ok() {
-            continue;
-        }
-        // What the merge brought into the base: its change against its first parent.
-        let Ok(changed) = git::run(env, repo, &["diff", "--name-only", &format!("{commit}^"), commit]) else {
-            continue;
-        };
-        if !changed.lines().any(|f| files.iter().any(|c| c == f)) {
-            continue;
-        }
-        let when = git::run(env, repo, &["log", "-1", "--format=%ct", commit])
-            .ok()
-            .and_then(|t| t.trim().parse::<i64>().ok())
-            .unwrap_or(0);
-        if found.is_none_or(|(t, _)| when > t) {
-            found = Some((when, p.number));
-        }
-    }
-    found.map(|(_, n)| n)
 }
 
 #[cfg(test)]

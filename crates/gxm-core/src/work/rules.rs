@@ -279,7 +279,8 @@ pub struct Checks<'a> {
     pub passed: usize,
     pub failed: usize,
     pub running: usize,
-    /// Failed first, then running, then the rest, each in the provider's order.
+    /// Failed and running first, then the rest, each in the provider's order: a failed check
+    /// run again keeps its row.
     pub rows: Vec<&'a Check>,
 }
 
@@ -287,6 +288,35 @@ impl Checks<'_> {
     /// Everything passed (or was skipped): one summary line says it all.
     pub fn all_passed(&self) -> bool {
         self.failed == 0 && self.running == 0
+    }
+}
+
+/// What a person calls `check` among `all`, the pull request's checks: its name, unless another
+/// check has it too. Then, as GitHub writes them, its workflow before it, `CI / build`, then
+/// what started that workflow after it, `CI / build (push)`, until it's the only one; failing
+/// that, its job too: `CI / build (push) · job 4012`.
+pub fn check_label(check: &Check, all: &[Check]) -> String {
+    let twins: Vec<&Check> = all.iter().filter(|c| c.name == check.name).collect();
+    if twins.len() < 2 {
+        return check.name.clone();
+    }
+    let in_workflow = |c: &Check| match &c.workflow {
+        Some(w) => format!("{w} / {}", c.name),
+        None => c.name.clone(),
+    };
+    let with_event = |c: &Check| match &c.event {
+        Some(e) => format!("{} ({e})", in_workflow(c)),
+        None => in_workflow(c),
+    };
+    for label in [&in_workflow as &dyn Fn(&Check) -> String, &with_event] {
+        let mine = label(check);
+        if twins.iter().filter(|c| label(c) == mine).count() == 1 {
+            return mine;
+        }
+    }
+    match &check.job {
+        Some(job) => format!("{} · job {job}", with_event(check)),
+        None => with_event(check),
     }
 }
 
@@ -298,9 +328,8 @@ pub fn checks(pull: &Pull) -> Option<Checks<'_>> {
     let count = |s| pull.checks.iter().filter(|c| c.state == s).count();
     let mut rows: Vec<&Check> = pull.checks.iter().collect();
     rows.sort_by_key(|c| match c.state {
-        CheckState::Failed => 0,
-        CheckState::Pending => 1,
-        CheckState::Passed | CheckState::Skipped => 2,
+        CheckState::Failed | CheckState::Pending => 0,
+        CheckState::Passed | CheckState::Skipped => 1,
     });
     Some(Checks {
         passed: count(CheckState::Passed),
@@ -425,8 +454,10 @@ pub fn stuck(pull: &Pull, viewer: &str, conflict: Option<&Conflict>) -> Vec<Reas
             }
         }
     }
+    // Running checks matter once none fails. Said only then, re-running a failed check doesn't
+    // add a line, which would move what's below it under the pointer.
     let running = pull.checks.iter().filter(|c| c.state == CheckState::Pending).count();
-    if running > 0 {
+    if running > 0 && failing == 0 {
         out.push(Reason::Running(running));
     }
     if out.is_empty() && next(pull) == Next::Merge {

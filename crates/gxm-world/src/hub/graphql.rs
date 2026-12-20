@@ -29,9 +29,41 @@ pub(super) fn answer(s: &mut State, body: &str) -> Value {
                 return error("Could not resolve to a Repository");
             };
             let (owner, name) = (str_var("owner"), str_var("name"));
-            let open: Vec<Value> = pulls.iter().filter(|p| !p.merged).map(|p| summary(&owner, &name, p)).collect();
-            let merged: Vec<Value> = pulls.iter().filter(|p| p.merged).map(|p| summary(&owner, &name, p)).collect();
-            json!({ "data": { "repository": { "open": { "nodes": open }, "merged": { "nodes": merged } } } })
+            let query = req["query"].as_str().unwrap_or_default();
+            // Each list is GitHub's first page, newest first: as far as the world knows, the
+            // last updated are the last opened.
+            let page = |merged: bool, alias: &str| -> Vec<Value> {
+                let mut these: Vec<&PullData> = pulls.iter().filter(|p| p.merged == merged).collect();
+                these.sort_by_key(|p| std::cmp::Reverse(p.created));
+                these.iter().take(first(query, alias)).map(|p| summary(&owner, &name, p)).collect()
+            };
+            json!({ "data": { "repository": { "open": { "nodes": page(false, "open") },
+                "merged": { "nodes": page(true, "merged") } } } })
+        }
+        "Proposed" => {
+            let (owner, name) = (str_var("owner"), str_var("name"));
+            let Some((_, _, pulls)) = s.repos.iter().find(|(o, n, _)| *o == owner && *n == name) else {
+                return error("Could not resolve to a Repository");
+            };
+            let mut repo = serde_json::Map::new();
+            for (alias, branch) in asked(vars) {
+                let from: Vec<Value> = pulls
+                    .iter()
+                    .filter(|p| p.head_ref == branch)
+                    .take(1)
+                    .map(|p| json!({ "number": p.number }))
+                    .collect();
+                repo.insert(alias, json!({ "nodes": from }));
+            }
+            json!({ "data": { "repository": repo } })
+        }
+        "LandedBy" => {
+            let (owner, name) = (str_var("owner"), str_var("name"));
+            let mut repo = serde_json::Map::new();
+            for (alias, oid) in asked(vars) {
+                repo.insert(alias, associated(s, &owner, &name, &oid));
+            }
+            json!({ "data": { "repository": repo } })
         }
         "Pull" => {
             let (owner, name) = (str_var("owner"), str_var("name"));
@@ -68,6 +100,57 @@ pub(super) fn answer(s: &mut State, body: &str) -> Value {
         "MergePull" => merge(s, vars),
         other => error(&format!("the world's GitHub doesn't answer {other:?}")),
     }
+}
+
+/// How many nodes the query asks of the connection aliased `alias`: `alias: pullRequests(…, first: 30, …)`.
+fn first(query: &str, alias: &str) -> usize {
+    let Some(at) = query.find(&format!("{alias}: pullRequests(")) else { return 0 };
+    let rest = &query[at..];
+    let args = &rest[..rest.find(')').unwrap_or(rest.len())];
+    let Some(n) = args.split("first:").nth(1) else { return 0 };
+    n.trim_start().split(|c: char| !c.is_ascii_digit()).next().and_then(|d| d.parse().ok()).unwrap_or(0)
+}
+
+/// A query's aliased questions, `a0`, `a1`, …, each with its variable: the app asks one per
+/// worktree branch, or per commit, this way.
+fn asked(vars: &Value) -> Vec<(String, String)> {
+    let mut out: Vec<(usize, String)> = vars
+        .as_object()
+        .into_iter()
+        .flatten()
+        .filter_map(|(k, v)| Some((k.strip_prefix('a')?.parse().ok()?, v.as_str()?.to_owned())))
+        .collect();
+    out.sort();
+    out.into_iter().map(|(i, v)| (format!("a{i}"), v)).collect()
+}
+
+/// A commit as GitHub's `object(oid:)` answers it, with the pull requests associated with it:
+/// the merged one whose merge made it, and, while it isn't on the default branch, the open ones
+/// whose branch holds it. Oldest first, as GitHub orders them; null for a commit it hasn't.
+fn associated(s: &State, owner: &str, name: &str, oid: &str) -> Value {
+    let bare = s.remotes.join("github.com").join(owner).join(format!("{name}.git"));
+    let git = |args: &[&str]| gxm_core::git::run(&s.env, &bare, args).is_ok();
+    if !git(&["cat-file", "-e", &format!("{oid}^{{commit}}")]) {
+        return Value::Null;
+    }
+    let Some((_, _, pulls)) = s.repos.iter().find(|(o, n, _)| o == owner && n == name) else { return Value::Null };
+    let on_main = git(&["merge-base", "--is-ancestor", oid, "refs/heads/main"]);
+    let mut with: Vec<&PullData> = pulls
+        .iter()
+        .filter(|p| match p.merged {
+            true => p.merge_commit.as_deref() == Some(oid),
+            false => !on_main && git(&["merge-base", "--is-ancestor", oid, &p.head_sha]),
+        })
+        .collect();
+    with.sort_by_key(|p| p.created);
+    let nodes: Vec<Value> = with
+        .iter()
+        .map(|p| {
+            json!({ "number": p.number, "state": if p.merged { "MERGED" } else { "OPEN" },
+                    "mergeCommit": p.merge_commit.as_ref().map(|oid| json!({ "oid": oid })) })
+        })
+        .collect();
+    json!({ "associatedPullRequests": { "nodes": nodes } })
 }
 
 fn person(p: &Person) -> Value {
@@ -191,7 +274,8 @@ fn pull(s: &State, owner: &str, name: &str, p: &PullData) -> Value {
             json!({ "__typename": "CheckRun", "name": c.name, "status": status, "conclusion": conclusion,
                     "title": c.title, "startedAt": started.to_string(), "completedAt": done,
                     "databaseId": super::actions::job_id(p.number, i),
-                    "checkSuite": { "workflowRun": { "databaseId": super::actions::run_id(p.number, c.workflow) } } })
+                    "checkSuite": { "workflowRun": { "databaseId": super::actions::run_id(p.number, c.workflow),
+                        "event": c.event, "workflow": { "name": c.workflow_name } } } })
         })
         .collect();
     v["id"] = json!(node_id(owner, name, p.number));

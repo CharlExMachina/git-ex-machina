@@ -157,6 +157,8 @@ pub fn atlas_work(w: &World, atlas: &Path) {
         seconds,
         queued: false,
         workflow: 0,
+        workflow_name: "CI",
+        event: "pull_request",
     };
     let green = || vec![check("build", true, 123), check("test", true, 221), check("lint", true, 38)];
     let say =

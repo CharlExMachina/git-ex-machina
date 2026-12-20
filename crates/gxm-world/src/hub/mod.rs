@@ -131,6 +131,9 @@ pub struct CheckData {
     pub queued: bool,
     /// Which of the pull request's workflow runs it's a job of, counting from 0.
     pub workflow: u32,
+    /// That run's workflow, `CI`, and what started it, `pull_request`, as GitHub names them.
+    pub workflow_name: &'static str,
+    pub event: &'static str,
 }
 
 /// A comment a review carried: a new thread on a line, or a reply to `thread`.

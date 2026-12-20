@@ -81,7 +81,16 @@ fn thread(resolved: bool, line: Option<u32>, said: &[(User, Timestamp)]) -> Thre
 }
 
 fn check(name: &str, state: CheckState) -> Check {
-    Check { name: name.to_owned(), state, title: String::new(), seconds: Some(60), job: None, run: None }
+    Check {
+        name: name.to_owned(),
+        state,
+        title: String::new(),
+        seconds: Some(60),
+        job: None,
+        run: None,
+        workflow: None,
+        event: None,
+    }
 }
 
 fn worktree(name: &str, branch: Option<&str>, edited: Timestamp) -> Worktree {
@@ -261,17 +270,76 @@ fn stuck_says_why_worst_first() {
 }
 
 #[test]
-fn checks_list_failed_first_and_vanish_without_ci() {
+fn checks_list_failed_and_running_first_and_vanish_without_ci() {
     let mut p = pull(1, ana(), ago(1));
     assert_eq!(checks(&p), None, "a repository with no CI has no checks card");
     p.checks = vec![check("build", CheckState::Passed), check("lint", CheckState::Passed)];
     assert!(checks(&p).is_some_and(|c| c.all_passed() && c.passed == 2));
     p.checks.push(check("e2e", CheckState::Failed));
     p.checks.push(check("docs", CheckState::Pending));
+    p.checks.push(check("test", CheckState::Failed));
     let c = checks(&p).unwrap_or_else(|| panic!("checks"));
     let order: Vec<&str> = c.rows.iter().map(|c| c.name.as_str()).collect();
-    assert_eq!(order, ["e2e", "docs", "build", "lint"]);
-    assert_eq!((c.failed, c.running, c.all_passed()), (1, 1, false));
+    assert_eq!(order, ["e2e", "docs", "test", "build", "lint"]);
+    assert_eq!((c.failed, c.running, c.all_passed()), (2, 1, false));
+}
+
+/// What re-running a failed check does to what the inspector lists: the check, now running,
+/// stays in its row, and the reasons above keep their length, so nothing moves under the
+/// pointer that pressed its ↻ (where another ↻ would take the next click).
+#[test]
+fn a_check_run_again_keeps_its_place() {
+    let mut p = pull(127, ana(), ago(6));
+    p.checks = vec![
+        check("build", CheckState::Failed),
+        check("test", CheckState::Passed),
+        check("lint", CheckState::Failed),
+        check("e2e", CheckState::Failed),
+    ];
+    let rows = |p: &Pull| -> Vec<String> {
+        checks(p).map(|c| c.rows.iter().map(|c| c.name.clone()).collect()).unwrap_or_default()
+    };
+    let why = |p: &Pull| -> Vec<String> { stuck(p, "ana-ruiz", None).iter().map(|r| r.sentence(at(NOW))).collect() };
+    let (rows_before, why_before) = (rows(&p), why(&p));
+    assert_eq!(why_before, ["3 checks are failing", "No one is asked to review it"]);
+    p.checks[2].state = CheckState::Pending;
+    assert_eq!(rows(&p), rows_before);
+    assert_eq!(why(&p), ["2 checks are failing", "No one is asked to review it"]);
+    // Once none fails, it says they're running, in a line of its own.
+    p.checks[0].state = CheckState::Pending;
+    p.checks[3].state = CheckState::Pending;
+    assert_eq!(rows(&p), rows_before);
+    assert_eq!(why(&p), ["No one is asked to review it", "3 checks are still running"]);
+}
+
+#[test]
+fn a_check_is_called_by_its_name_unless_another_shares_it() {
+    let job = |name: &str, workflow: &str, event: &str, id: &str| Check {
+        workflow: Some(workflow.to_owned()),
+        event: Some(event.to_owned()),
+        job: Some(id.to_owned()),
+        ..check(name, CheckState::Failed)
+    };
+    let all = [
+        job("lint", "CI", "pull_request", "1"),
+        job("build", "CI", "pull_request", "2"),
+        job("build", "CI", "push", "3"),
+        job("build", "Docs", "pull_request", "4"),
+        job("test", "CI", "push", "5"),
+        job("test", "CI", "push", "6"),
+    ];
+    let labels: Vec<String> = all.iter().map(|c| check_label(c, &all)).collect();
+    assert_eq!(
+        labels,
+        [
+            "lint",
+            "CI / build (pull_request)",
+            "CI / build (push)",
+            "Docs / build",
+            "CI / test (push) · job 5",
+            "CI / test (push) · job 6",
+        ]
+    );
 }
 
 #[test]

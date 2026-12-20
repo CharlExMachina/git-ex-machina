@@ -49,12 +49,15 @@ pub struct Open {
     pub viewer: User,
     /// Open pull requests in full, drafts included.
     pub pulls: Vec<Pull>,
-    /// Every branch a pull request came from, merged and closed ones too.
+    /// The worktrees' branches that a merged or closed pull request came from.
     pub branches: Vec<String>,
     /// For each pull request that conflicts with its base: in what, and since which merge.
     pub conflicts: HashMap<u64, Conflict>,
     /// Lines added and removed since it forked from its base, when git here has both.
     pub stats: HashMap<u64, (u32, u32)>,
+    /// For each pull request checked out here, the commits its base has that the checkout
+    /// doesn't, when git here has the base.
+    pub behind: HashMap<u64, u32>,
 }
 
 /// A repository's work, as the list shows it.
@@ -83,31 +86,57 @@ impl Local {
 }
 
 impl Open {
-    /// Asks `forge` for the viewer and the open pull requests, then git for their conflicts
-    /// and sizes, each against its own base.
+    /// Asks `forge` for the viewer and the open pull requests, then git for their conflicts,
+    /// sizes and checkouts, each against its own base. The provider is asked only about what's
+    /// here, however long the repository's history: which worktrees' branches a pull request
+    /// came from, and which pull requests merged the changes the conflicts came from.
     pub fn read(env: &Env, local: &Local, forge: &dyn Forge) -> Result<Open, ForgeError> {
         let viewer = forge.viewer()?;
         let pulls = forge.open_pulls()?;
-        let all: Vec<PullSummary> = forge.pulls()?;
-        let merged: Vec<PullSummary> = all.iter().filter(|p| p.merge_commit.is_some()).cloned().collect();
-        let mut branches: Vec<String> = all.iter().map(|p| p.head_ref.clone()).collect();
-        branches.sort();
-        branches.dedup();
+        let open: Vec<&str> = pulls.iter().map(|p| p.summary.head_ref.as_str()).collect();
+        let unopened: Vec<&str> = local
+            .worktrees
+            .iter()
+            .filter(|w| !w.main)
+            .filter_map(|w| w.branch.as_deref())
+            .filter(|b| !open.contains(b))
+            .collect();
+        let branches = if unopened.is_empty() { Vec::new() } else { forge.proposed(&unopened)? };
         let repo = &local.repo;
         let mut conflicts = HashMap::new();
+        let mut suspects: HashMap<u64, Vec<String>> = HashMap::new();
         let mut stats = HashMap::new();
+        let mut behind = HashMap::new();
         for p in &pulls {
-            let (base, head) = (Base::of(env, repo, &p.summary), &p.summary.head_sha);
+            let (n, base, head) = (p.summary.number, Base::of(env, repo, &p.summary), &p.summary.head_sha);
             if p.mergeable == Mergeable::Conflicts {
-                conflicts.insert(p.summary.number, conflicts::find(env, repo, &base, head, &merged));
+                let conflict = conflicts::find(env, repo, &base, head);
+                suspects.insert(n, conflicts::suspects(env, repo, &base, head, &conflict.files));
+                conflicts.insert(n, conflict);
             }
-            if let Some(here) = &base.here
-                && let Ok(out) = git::run(env, repo, &["diff", "--shortstat", &format!("{here}...{head}")])
+            let Some(here) = &base.here else { continue };
+            if let Ok(out) = git::run(env, repo, &["diff", "--shortstat", &format!("{here}...{head}")]) {
+                stats.insert(n, shortstat(&out));
+            }
+            if let Some(w) = local.on_branch(&p.summary.head_ref)
+                && let Ok(out) = git::run(env, &w.path, &["rev-list", "--count", &format!("HEAD..{here}")])
+                && let Ok(count) = out.trim().parse()
             {
-                stats.insert(p.summary.number, shortstat(&out));
+                behind.insert(n, count);
             }
         }
-        Ok(Open { viewer, pulls, branches, conflicts, stats })
+        let mut asked: Vec<&str> = suspects.values().flatten().map(String::as_str).collect();
+        asked.sort_unstable();
+        asked.dedup();
+        if !asked.is_empty() {
+            let landed = forge.landed_by(&asked)?;
+            for (n, commits) in &suspects {
+                if let Some(c) = conflicts.get_mut(n) {
+                    c.since = commits.iter().find_map(|commit| landed.get(commit)).copied();
+                }
+            }
+        }
+        Ok(Open { viewer, pulls, branches, conflicts, stats, behind })
     }
 
     pub fn pull(&self, number: u64) -> Option<&Pull> {
@@ -140,6 +169,14 @@ impl Work {
 
     pub fn pull(&self, number: u64) -> Option<&Pull> {
         self.open.as_ref()?.pull(number)
+    }
+
+    /// The checkout on `pull`'s branch, if there is one, and its state against the pull
+    /// request's own base: `clean · 1 behind feat/tokens` for one stacked on feat/tokens.
+    pub fn checkout(&self, pull: &Pull) -> Option<(&Worktree, String)> {
+        let w = self.local.on_branch(&pull.summary.head_ref)?;
+        let behind = self.open.as_ref().and_then(|o| o.behind.get(&pull.summary.number)).copied();
+        Some((w, w.state_against(&pull.summary.base_ref, behind)))
     }
 
     /// The conflicts git found for pull request `number`.

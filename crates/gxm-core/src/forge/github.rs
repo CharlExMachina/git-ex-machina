@@ -1,6 +1,8 @@
 //! GitHub, through its GraphQL API: one request per question, and a review sent as one
 //! pending review that collects every comment and reply, then is submitted.
 
+use std::collections::HashMap;
+
 use jiff::Timestamp;
 use serde_json::{Value, json};
 
@@ -46,7 +48,33 @@ impl GitHub {
     fn repo_vars(&self) -> Value {
         json!({ "owner": self.owner, "name": self.name })
     }
+
+    /// The repository's answer to `field` for each of `items`, asked in as few requests as
+    /// GitHub takes: `field` once per item, aliased `a0`, `a1`, …, with the item, of GraphQL type
+    /// `ty`, in place of `$it`.
+    fn ask_each(&self, operation: &str, ty: &str, field: &str, items: &[&str]) -> Result<Vec<Value>, ForgeError> {
+        let mut out = Vec::new();
+        for chunk in items.chunks(ASKS_PER_QUERY) {
+            let declared: String = (0..chunk.len()).map(|i| format!(", $a{i}: {ty}")).collect();
+            let asked: String =
+                (0..chunk.len()).map(|i| format!("    a{i}: {}\n", field.replace("$it", &format!("$a{i}")))).collect();
+            let query = format!(
+                "query {operation}($owner: String!, $name: String!{declared}) {{\n  repository(owner: $owner, name: $name) {{\n{asked}  }}\n}}"
+            );
+            let mut vars = self.repo_vars();
+            for (i, item) in chunk.iter().enumerate() {
+                vars[format!("a{i}").as_str()] = json!(item);
+            }
+            let mut data = self.run(operation, &query, &vars)?;
+            out.extend((0..chunk.len()).map(|i| data["repository"][format!("a{i}").as_str()].take()));
+        }
+        Ok(out)
+    }
 }
+
+/// How many items [`GitHub::ask_each`] asks about in one request, which keeps it far under
+/// GitHub's limits however many worktrees or commits there are.
+const ASKS_PER_QUERY: usize = 50;
 
 const SUMMARY: &str = "fragment summary on PullRequest {
   number title state isDraft url headRefName headRefOid baseRefName
@@ -71,7 +99,7 @@ const FULL: &str = "fragment full on PullRequest {
   lastCommit: commits(last: 1) { nodes { commit { committedDate statusCheckRollup { contexts(first: 100) { nodes {
     __typename
     ... on CheckRun { name status conclusion title startedAt completedAt databaseId
-      checkSuite { workflowRun { databaseId } } }
+      checkSuite { workflowRun { databaseId event workflow { name } } } }
     ... on StatusContext { context state description }
   } } } } } }
 }";
@@ -149,6 +177,29 @@ impl Forge for GitHub {
             }
             vars["after"] = json!(text(&page["pageInfo"]["endCursor"])?);
         }
+    }
+
+    fn proposed(&self, branches: &[&str]) -> Result<Vec<String>, ForgeError> {
+        let field = "pullRequests(headRefName: $it, states: [OPEN, CLOSED, MERGED], first: 1) { nodes { number } }";
+        let answers = self.ask_each("Proposed", "String!", field, branches)?;
+        Ok(branches.iter().zip(answers).filter(|(_, a)| !nodes(a).is_empty()).map(|(b, _)| (*b).to_owned()).collect())
+    }
+
+    fn landed_by(&self, commits: &[&str]) -> Result<HashMap<String, u64>, ForgeError> {
+        let field = "object(oid: $it) { ... on Commit {
+      associatedPullRequests(first: 10) { nodes { number state mergeCommit { oid } } } } }";
+        let answers = self.ask_each("LandedBy", "GitObjectID!", field, commits)?;
+        let mut out = HashMap::new();
+        for (commit, a) in commits.iter().zip(answers) {
+            // A commit not on the default branch also lists the open pull requests that hold it.
+            let merged: Vec<Value> =
+                nodes(&a["associatedPullRequests"]).into_iter().filter(|p| p["state"] == "MERGED").collect();
+            let made = merged.iter().find(|p| p["mergeCommit"]["oid"] == *commit).or(merged.first());
+            if let Some(n) = made.and_then(|p| p["number"].as_u64()) {
+                out.insert((*commit).to_owned(), n);
+            }
+        }
+        Ok(out)
     }
 
     fn rerun_check(&self, check: &Check) -> Result<(), ForgeError> {
@@ -383,7 +434,7 @@ fn check(v: &Value) -> Check {
         };
         let name = v["context"].as_str().unwrap_or("status").to_owned();
         let title = v["description"].as_str().unwrap_or_default().to_owned();
-        return Check { name, state, title, seconds: None, job: None, run: None };
+        return Check { name, state, title, seconds: None, job: None, run: None, workflow: None, event: None };
     }
     let state = match (v["status"].as_str(), v["conclusion"].as_str()) {
         (Some("COMPLETED"), Some("SUCCESS" | "NEUTRAL")) => CheckState::Passed,
@@ -395,12 +446,17 @@ fn check(v: &Value) -> Check {
         (Ok(a), Ok(b)) => u32::try_from(b.as_second() - a.as_second()).ok(),
         _ => None,
     };
+    // Only a GitHub Actions job runs again through Actions; another app's check run has no run.
+    let run = &v["checkSuite"]["workflowRun"];
+    let actions = run.is_object();
     Check {
         name: v["name"].as_str().unwrap_or("check").to_owned(),
         state,
         title: v["title"].as_str().unwrap_or_default().to_owned(),
         seconds,
-        job: v["databaseId"].as_u64().map(|id| id.to_string()),
-        run: v["checkSuite"]["workflowRun"]["databaseId"].as_u64().map(|id| id.to_string()),
+        job: v["databaseId"].as_u64().filter(|_| actions).map(|id| id.to_string()),
+        run: run["databaseId"].as_u64().map(|id| id.to_string()),
+        workflow: run["workflow"]["name"].as_str().map(str::to_owned),
+        event: run["event"].as_str().map(str::to_owned),
     }
 }

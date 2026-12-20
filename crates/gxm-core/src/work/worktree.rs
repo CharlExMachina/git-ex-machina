@@ -54,6 +54,13 @@ impl Worktree {
     /// Its state in a few words: `clean · 31 behind main`, `±3 files uncommitted`,
     /// `clean · 2 unpushed`, `2 conflicted files`.
     pub fn state(&self, base: &str) -> String {
+        self.state_against(base, Some(self.behind_base))
+    }
+
+    /// [`Worktree::state`] against another base, which has `behind` commits this checkout
+    /// doesn't: the base of the pull request it's for. Without them (git here doesn't have that
+    /// base), it says nothing about the base.
+    pub fn state_against(&self, base: &str, behind: Option<u32>) -> String {
         if self.conflicted > 0 {
             return plural(self.conflicted, "conflicted file", "conflicted files");
         }
@@ -64,10 +71,12 @@ impl Worktree {
             format!("{} unpushed", self.unpushed)
         } else if self.behind > 0 {
             format!("{} to pull", self.behind)
-        } else if self.behind_base > 0 {
-            format!("{} behind {base}", self.behind_base)
         } else {
-            "up to date".to_owned()
+            match behind {
+                Some(0) => "up to date".to_owned(),
+                Some(n) => format!("{n} behind {base}"),
+                None => return "clean".to_owned(),
+            }
         };
         format!("clean · {sync}")
     }
@@ -227,6 +236,9 @@ mod tests {
         assert_eq!(w.tone(true), Tone::Bad, "its pull request conflicts with the base");
         let w = Worktree { behind_base: 31, ..clean() };
         assert_eq!((w.tone(false), w.state("main").as_str()), (Tone::Good, "clean · 31 behind main"));
+        // Against a stacked pull request's base instead, and one git here doesn't have.
+        assert_eq!(w.state_against("feat/tokens", Some(1)), "clean · 1 behind feat/tokens");
+        assert_eq!(w.state_against("release/2.0", None), "clean");
         let w = Worktree { behind: 2, ..clean() };
         assert_eq!((w.tone(false), w.state("main").as_str()), (Tone::Bad, "clean · 2 to pull"));
         let w = Worktree { unpushed: 2, behind_base: 9, ..clean() };

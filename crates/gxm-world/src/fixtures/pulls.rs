@@ -35,6 +35,8 @@ pub fn atlas_pulls(w: &World, atlas: &Path) {
         seconds,
         queued: false,
         workflow: 0,
+        workflow_name: "CI",
+        event: "pull_request",
     };
     let mut kenjis =
         comment(KENJI, "2026-11-11T12:00:00Z", "Does `pop_min` stay O(log n) once the heap holds 10k avatars?");
@@ -134,6 +136,8 @@ pub fn dotfiles_pull(w: &World, dotfiles: &Path) {
         seconds,
         queued: false,
         workflow: 0,
+        workflow_name: "CI",
+        event: "pull_request",
     };
     w.hub().add_pull(
         "personal",
