@@ -3,7 +3,7 @@
 
 use serde_json::{Value, json};
 
-use super::{CommentData, Person, PullData, ReviewData, SentComment, State, ThreadData, Verdict};
+use super::{CheckData, CommentData, Person, PullData, Reporter, ReviewData, SentComment, State, ThreadData, Verdict};
 
 pub(super) fn find<'a>(s: &'a State, owner: &str, name: &str, number: u64) -> Option<&'a PullData> {
     s.repos.iter().find(|(o, n, _)| o == owner && n == name)?.2.iter().find(|p| p.number == number)
@@ -77,8 +77,9 @@ pub(super) fn answer(s: &mut State, body: &str) -> Value {
         }
         "Pull" => {
             let (owner, name) = (str_var("owner"), str_var("name"));
+            let checks = bound(req["query"].as_str().unwrap_or_default(), "contexts(");
             match find(s, &owner, &name, vars["number"].as_u64().unwrap_or(0)) {
-                Some(p) => json!({ "data": { "repository": { "pullRequest": pull(s, &owner, &name, p) } } }),
+                Some(p) => json!({ "data": { "repository": { "pullRequest": pull(s, &owner, &name, p, checks) } } }),
                 None => json!({ "data": { "repository": { "pullRequest": null } } }),
             }
         }
@@ -98,11 +99,33 @@ pub(super) fn answer(s: &mut State, body: &str) -> Value {
                 Some(Ok(n)) => n,
                 Some(Err(_)) => return error("`after` does not appear to be a valid cursor."),
             };
-            let nodes: Vec<Value> = open.iter().skip(from).take(first).map(|p| pull(s, &owner, &name, p)).collect();
+            let checks = bound(req["query"].as_str().unwrap_or_default(), "contexts(");
+            let nodes: Vec<Value> =
+                open.iter().skip(from).take(first).map(|p| pull(s, &owner, &name, p, checks)).collect();
             let end = from + nodes.len();
             let page =
                 json!({ "hasNextPage": end < open.len(), "endCursor": (!nodes.is_empty()).then(|| end.to_string()) });
             json!({ "data": { "repository": { "pullRequests": { "nodes": nodes, "pageInfo": page } } } })
+        }
+        "CheckPage" => {
+            let id = str_var("id");
+            let found = s.repos.iter().find_map(|(o, n, pulls)| {
+                pulls.iter().find(|p| rollup_id(o, n, p) == id).map(|p| (o.as_str(), n.as_str(), p))
+            });
+            // A rollup GitHub doesn't have: the commit it was for isn't the pull request's any more.
+            let Some((owner, name, p)) = found else { return json!({ "data": { "node": null } }) };
+            let (repo, number) = (format!("{owner}/{name}"), p.number);
+            if let Some((_, _, served)) = s.looping.iter_mut().find(|(r, n, _)| *r == repo && *n == number) {
+                *served += 1;
+                if *served > 100 {
+                    return error("the world's GitHub gave up answering the same page of checks");
+                }
+            }
+            let Ok(from) = str_var("after").parse::<usize>() else {
+                return error("`after` does not appear to be a valid cursor.");
+            };
+            let first = bound(req["query"].as_str().unwrap_or_default(), "contexts(");
+            json!({ "data": { "node": { "contexts": contexts(s, owner, name, p, from, first) } } })
         }
         "AddReview" => add_review(s, vars),
         "ReplyToThread" => reply(s, vars),
@@ -115,7 +138,13 @@ pub(super) fn answer(s: &mut State, body: &str) -> Value {
 /// How many nodes the query asks of the connection aliased `alias`: `alias: pullRequests(…, first: 30, …)`.
 fn first(query: &str, alias: &str) -> usize {
     let pattern = if alias == "pullRequests" { "pullRequests(".to_owned() } else { format!("{alias}: pullRequests(") };
-    let Some(at) = query.find(&pattern) else { return 0 };
+    bound(query, &pattern)
+}
+
+/// How many nodes the query asks of the first connection written `pattern`, `contexts(`, by its
+/// `first:`; 0 when it doesn't say.
+fn bound(query: &str, pattern: &str) -> usize {
+    let Some(at) = query.find(pattern) else { return 0 };
     let rest = &query[at..];
     let args = &rest[..rest.find(')').unwrap_or(rest.len())];
     let Some(n) = args.split("first:").nth(1) else { return 0 };
@@ -238,7 +267,54 @@ fn committed(s: &State, owner: &str, name: &str, p: &PullData) -> Value {
         .map_or(Value::Null, |t| json!(t.to_string()))
 }
 
-fn pull(s: &State, owner: &str, name: &str, p: &PullData) -> Value {
+/// The id of `p`'s check rollup: that of its head commit, so a push makes it another one.
+fn rollup_id(owner: &str, name: &str, p: &PullData) -> String {
+    format!("SCR_{owner}_{name}_{}_{}", p.number, p.head_sha)
+}
+
+/// A page of `p`'s checks as `statusCheckRollup.contexts` answers it: `first` after position
+/// `from`, the position after the last being the cursor.
+fn contexts(s: &State, owner: &str, name: &str, p: &PullData, from: usize, first: usize) -> Value {
+    let nodes: Vec<Value> = p.checks.iter().enumerate().skip(from).take(first).map(|(i, c)| context(p, i, c)).collect();
+    let end = from + nodes.len();
+    let looping = s.looping.iter().any(|(r, n, _)| *r == format!("{owner}/{name}") && *n == p.number);
+    let (more, cursor) = if looping { (true, "1".to_owned()) } else { (end < p.checks.len(), end.to_string()) };
+    let page = json!({ "hasNextPage": more, "endCursor": (!nodes.is_empty()).then_some(cursor) });
+    json!({ "nodes": nodes, "pageInfo": page })
+}
+
+/// Check `i` of `p` as the rollup lists it: a check run, a GitHub Actions job's or another
+/// app's, or a commit status.
+fn context(p: &PullData, i: usize, c: &CheckData) -> Value {
+    if c.reporter == Reporter::Status {
+        let state = match (c.queued, c.passed) {
+            (true, _) => "PENDING",
+            (false, true) => "SUCCESS",
+            (false, false) => "FAILURE",
+        };
+        return json!({ "__typename": "StatusContext", "context": c.name, "state": state, "description": c.title });
+    }
+    let started = p.created;
+    let done = started.checked_add(jiff::SignedDuration::from_secs(c.seconds)).unwrap_or(started);
+    let (status, conclusion, done) = if c.queued {
+        ("QUEUED", Value::Null, Value::Null)
+    } else {
+        ("COMPLETED", json!(if c.passed { "SUCCESS" } else { "FAILURE" }), json!(done.to_string()))
+    };
+    let run = json!({ "databaseId": super::actions::run_id(p.number, c.workflow), "event": c.event,
+                      "workflow": { "name": c.workflow_name } });
+    let (id, run) = match c.reporter {
+        Reporter::Actions => (json!(super::actions::job_id(p.number, i)), run),
+        Reporter::ActionsUnnumbered => (Value::Null, run),
+        Reporter::App | Reporter::Status => (json!(super::actions::app_check_id(p.number, i)), Value::Null),
+    };
+    json!({ "__typename": "CheckRun", "name": c.name, "status": status, "conclusion": conclusion,
+            "title": c.title, "startedAt": started.to_string(), "completedAt": done, "databaseId": id,
+            "checkSuite": { "workflowRun": run } })
+}
+
+/// `p` in full, its checks' first page `checks` long.
+fn pull(s: &State, owner: &str, name: &str, p: &PullData, checks: usize) -> Value {
     let mut v = summary(owner, name, p);
     let submitted: Vec<&ReviewData> = p.reviews.iter().filter(|r| r.verdict.is_some()).collect();
     // Each reviewer's standing is their latest review, except that a comment-only review
@@ -272,25 +348,6 @@ fn pull(s: &State, owner: &str, name: &str, p: &PullData) -> Value {
                     "comments": { "nodes": comments } })
         })
         .collect();
-    let checks: Vec<Value> = p
-        .checks
-        .iter()
-        .enumerate()
-        .map(|(i, c)| {
-            let started = p.created;
-            let done = started.checked_add(jiff::SignedDuration::from_secs(c.seconds)).unwrap_or(started);
-            let (status, conclusion, done) = if c.queued {
-                ("QUEUED", Value::Null, Value::Null)
-            } else {
-                ("COMPLETED", json!(if c.passed { "SUCCESS" } else { "FAILURE" }), json!(done.to_string()))
-            };
-            json!({ "__typename": "CheckRun", "name": c.name, "status": status, "conclusion": conclusion,
-                    "title": c.title, "startedAt": started.to_string(), "completedAt": done,
-                    "databaseId": super::actions::job_id(p.number, i),
-                    "checkSuite": { "workflowRun": { "databaseId": super::actions::run_id(p.number, c.workflow),
-                        "event": c.event, "workflow": { "name": c.workflow_name } } } })
-        })
-        .collect();
     v["id"] = json!(node_id(owner, name, p.number));
     v["body"] = json!(p.body);
     v["createdAt"] = json!(p.created.to_string());
@@ -302,8 +359,11 @@ fn pull(s: &State, owner: &str, name: &str, p: &PullData) -> Value {
     v["reviews"] = json!({ "nodes": submitted.into_iter().map(review_json).collect::<Vec<_>>() });
     v["comments"] = json!({ "nodes": p.comments.iter().map(comment_json).collect::<Vec<_>>() });
     v["reviewThreads"] = json!({ "nodes": threads });
+    // GitHub has no rollup for a commit nothing reported on.
+    let rollup = (!p.checks.is_empty())
+        .then(|| json!({ "id": rollup_id(owner, name, p), "contexts": contexts(s, owner, name, p, 0, checks) }));
     v["lastCommit"] = json!({ "nodes": [{ "commit": { "committedDate": committed(s, owner, name, p),
-        "statusCheckRollup": { "contexts": { "nodes": checks } } } }] });
+        "statusCheckRollup": rollup } }] });
     v
 }
 

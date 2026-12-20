@@ -2,17 +2,17 @@
 //! then the provider writes the list offers (running failed checks again, merging) checked on
 //! GitHub's side, and a review request coming back after new commits. Then stacked pull
 //! requests in a busy repository, each read against its own base, past every first page GitHub
-//! answers with.
+//! answers with, a pull request's checks included.
 
 use std::sync::Arc;
 
-use gxm_core::forge::model::{CheckState, Submission, Verdict};
-use gxm_core::forge::{self, Forge};
+use gxm_core::forge::model::{Check, CheckState, Pull, Submission, Verdict};
+use gxm_core::forge::{self, Forge, ForgeError};
 use gxm_core::remote::Remote;
 use gxm_core::work::rules::{self, Next};
 use gxm_core::work::{Item, Section, Work};
 use gxm_world::fixtures::{ANA, KENJI, LEA};
-use gxm_world::hub::{self, CheckData, Hub, Person, PullData};
+use gxm_world::hub::{self, CheckData, Hub, Person, PullData, Reporter};
 use gxm_world::{World, days, hours};
 
 /// The world's GitHub, for studio's repository `name`.
@@ -167,18 +167,21 @@ fn ana_reads_stacked_pull_requests_against_their_own_bases_past_githubs_first_pa
     worktree("grammar", &["-b", "docs/grammar", &main]);
     worktree("precedence", &["-b", "spike/precedence", &main]);
 
-    // GitHub Actions runs CI, E2E and Docs: two of them have a job called build.
-    let (ci, e2e, docs) = ((0, "CI"), (1, "E2E"), (2, "Docs"));
-    let failed = |name: &str, (workflow, workflow_name): (u32, &'static str)| CheckData {
+    // GitHub Actions runs CI, E2E, Docs, Deploy and Nightly. Two of them have a job called
+    // build, and an app that isn't GitHub Actions reports a check called deploy too.
+    let (ci, e2e, docs, deploy, nightly) = ((0, "CI"), (1, "E2E"), (2, "Docs"), (3, "Deploy"), (4, "Nightly"));
+    let check = |name: &str, passed: bool, (workflow, workflow_name): (u32, &'static str), reporter| CheckData {
         name: name.to_owned(),
-        passed: false,
-        title: "1 test failed".to_owned(),
+        passed,
+        title: if passed { String::new() } else { "1 test failed".to_owned() },
         seconds: 60,
         queued: false,
         workflow,
         workflow_name,
         event: "pull_request",
+        reporter,
     };
+    let failed = |name: &str, workflow| check(name, false, workflow, Reporter::Actions);
     let pull = |number, title: &str, author: Person, head: &str, head_sha: &str, base: &str, created| PullData {
         number,
         title: title.to_owned(),
@@ -215,17 +218,26 @@ fn ana_reads_stacked_pull_requests_against_their_own_bases_past_githubs_first_pa
     }
     add(merged(pull(150, "Document the grammar", hub::ANA, "docs/grammar", &main, "main", at(1500)), &main));
     add(pull(201, "Read number tokens", hub::KENJI, "feat/tokens", &spans, "main", at(150)));
-    // Its failed checks are jobs of three workflow runs, the first run's on either side.
-    add(PullData {
-        checks: vec![
-            failed("lint", ci),
-            failed("e2e", e2e),
-            failed("test", ci),
-            failed("build", ci),
-            failed("build", docs),
-        ],
-        ..pull(202, "Parse sums", hub::ANA, "feat/parse", &parse, "feat/tokens", at(100))
-    });
+    // Its failed checks are jobs of three workflow runs, the first run's on either side. Past
+    // GitHub's first hundred checks, a second CI build fails, and so do a job GitHub's answer
+    // gives no id, the app's deploy and a commit status.
+    let mut checks = vec![
+        failed("lint", ci),
+        failed("e2e", e2e),
+        failed("test", ci),
+        failed("build", ci),
+        failed("build", docs),
+        check("deploy", true, deploy, Reporter::Actions),
+    ];
+    checks.extend((1..=119).map(|n| check(&format!("shard {n}"), true, ci, Reporter::Actions)));
+    checks.extend([
+        failed("build", ci),
+        check("flaky", false, nightly, Reporter::ActionsUnnumbered),
+        check("deploy", false, ci, Reporter::App),
+        check("ci/legacy", false, ci, Reporter::Status),
+    ]);
+    let (first_build, late_build) = (hub::job_id(202, 3), hub::job_id(202, 125));
+    add(PullData { checks, ..pull(202, "Parse sums", hub::ANA, "feat/parse", &parse, "feat/tokens", at(100)) });
     add(merged(pull(203, "Track token spans", hub::KENJI, "kenji/spans", &spans, "feat/tokens", at(60)), &spans));
     add(pull(204, "Escape pipes in the README", hub::ANA, "fix/escape", &escape, "release/2.0", at(30)));
     // A fork has a branch called spike/precedence too. It cannot claim Ana's checkout.
@@ -275,6 +287,18 @@ fn ana_reads_stacked_pull_requests_against_their_own_bases_past_githubs_first_pa
     };
     assert_eq!(tile(&work, 202).as_deref(), Some("parse (clean · up to date)"));
 
+    // Every one of #202's 129 checks is read, past GitHub's first hundred. Each failed one is
+    // called by what tells it apart, the two CI builds by their 12-digit job ids.
+    let p202 = work.pull(202).unwrap_or_else(|| panic!("#202 is open"));
+    let counted = rules::checks(p202).map(|c| (c.passed, c.failed));
+    assert_eq!((p202.checks.len(), counted), (129, Some((120, 9))));
+    let failing: Vec<String> = p202.failing().map(|c| rules::check_label(c, &p202.checks)).collect();
+    let [first_label, late_label] = [first_build, late_build].map(|id| format!("CI / build (pull_request) · job {id}"));
+    let want: [&str; 9] =
+        ["lint", "e2e", "test", &first_label, "Docs / build", &late_label, "flaky", "deploy", "ci/legacy"];
+    assert_eq!(failing, want);
+    assert_eq!(late_build.to_string().len(), 12, "a job id as long as GitHub's are");
+
     // Once Ana fetches, both say where, and #202 since which merge into its base, though more
     // than a page of others merged since.
     r.git(&["fetch", "--quiet", "origin"]);
@@ -287,8 +311,33 @@ fn ana_reads_stacked_pull_requests_against_their_own_bases_past_githubs_first_pa
         (Some((1, 0)), "Conflicts with release/2.0 in README.md".to_owned())
     );
 
-    // Re-running #202's failed checks asks each workflow run once, for its own failed jobs.
+    // The late build runs again by its own id, not by its namesake's on the first page. A job
+    // GitHub gives no id, an app's check and a commit status can't run alone: nothing is asked.
+    let labelled = |p: &'_ Pull, label: &str| -> Check {
+        let found = p.checks.iter().find(|c| rules::check_label(c, &p.checks) == label);
+        found.cloned().unwrap_or_else(|| panic!("#{} has no check {label}", p.summary.number))
+    };
     let p202 = gh.pull(202).unwrap_or_else(|e| panic!("read #202: {e}"));
+    for label in ["flaky", "deploy", "ci/legacy"] {
+        let refused = gh.rerun_check(&labelled(&p202, label));
+        assert!(matches!(refused, Err(ForgeError::Api(_))), "{label} isn't a job it can run alone: {refused:?}");
+    }
+    gh.rerun_check(&labelled(&p202, &late_label)).unwrap_or_else(|e| panic!("rerun the late build: {e}"));
+    assert_eq!(Hub::of(&w).actions_asked("studio", "calc"), [format!("jobs/{late_build}")]);
+    let p202 = gh.pull(202).unwrap_or_else(|e| panic!("read #202: {e}"));
+    let state = |label: &str| labelled(&p202, label).state;
+    assert_eq!((state(&late_label), state(&first_label)), (CheckState::Pending, CheckState::Failed));
+
+    // Re-running #202's failed checks asks each workflow run once, for its own failed jobs, and
+    // never the app's check.
     gh.rerun_failed(&p202).unwrap_or_else(|e| panic!("rerun #202's failed checks: {e}"));
-    assert_eq!(Hub::of(&w).reruns("studio", "calc", 202), ["lint", "test", "build", "e2e", "build"]);
+    let runs = [ci, e2e, docs, nightly].map(|(n, _)| format!("runs/{}", hub::run_id(202, n)));
+    assert_eq!(Hub::of(&w).actions_asked("studio", "calc"), [&[format!("jobs/{late_build}")][..], &runs].concat());
+    assert_eq!(Hub::of(&w).reruns("studio", "calc", 202), ["build", "lint", "test", "build", "e2e", "build", "flaky"]);
+
+    // A GitHub that answers the next page of checks with the cursor it was asked with: reading
+    // stops with an error, rather than going round forever.
+    Hub::of(&w).loop_check_pages("studio", "calc", 202);
+    assert!(matches!(gh.pull(202), Err(ForgeError::Parse(_))), "a looping cursor ends the read");
+    assert!(Work::read(w.env(), r.path(), Some(&*gh)).is_err(), "and the list's");
 }

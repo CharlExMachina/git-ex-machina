@@ -13,7 +13,7 @@ use std::path::{Path, PathBuf};
 use jiff::{SignedDuration, Timestamp};
 
 use super::{ANA, KENJI, LEA, t};
-use crate::hub::{self, CheckData, CommentData, Person, PullData, Request, ReviewData, ThreadData, Verdict};
+use crate::hub::{self, CheckData, CommentData, Person, PullData, Reporter, Request, ReviewData, ThreadData, Verdict};
 use crate::{Author, RepoBuilder, World};
 
 /// Where atlas-web's worktrees live: `~/worktrees/atlas-web/<name>`.
@@ -159,6 +159,7 @@ pub fn atlas_work(w: &World, atlas: &Path) {
         workflow: 0,
         workflow_name: "CI",
         event: "pull_request",
+        reporter: Reporter::Actions,
     };
     let green = || vec![check("build", true, 123), check("test", true, 221), check("lint", true, 38)];
     let say =

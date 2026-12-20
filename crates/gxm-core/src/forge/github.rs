@@ -1,7 +1,7 @@
 //! GitHub, through its GraphQL API: one request per question, and a review sent as one
 //! pending review that collects every comment and reply, then is submitted.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 use jiff::Timestamp;
 use serde_json::{Value, json};
@@ -83,8 +83,9 @@ const SUMMARY: &str = "fragment summary on PullRequest {
   author { login ... on User { name } }
 }";
 
-/// A pull request in full: its review, threads, conversation and the checks on its newest
-/// commit, with the ids that let a failed check run again.
+/// A pull request in full: its review, threads, conversation and the first page of the checks
+/// on its newest commit ([`CHECK_PAGE`] reads the rest), with the ids that let a failed check run
+/// again.
 const FULL: &str = "fragment full on PullRequest {
   ...summary
   id body createdAt mergeable
@@ -97,12 +98,24 @@ const FULL: &str = "fragment full on PullRequest {
   comments(first: 100) { nodes { author { login ... on User { name } } body createdAt } }
   reviewThreads(first: 100) { nodes { id isResolved path line diffSide
     comments(first: 100) { nodes { author { login ... on User { name } } body createdAt } } } }
-  lastCommit: commits(last: 1) { nodes { commit { committedDate statusCheckRollup { contexts(first: 100) { nodes {
+  lastCommit: commits(last: 1) { nodes { commit { committedDate statusCheckRollup { id contexts(first: 100) { nodes {
     __typename
     ... on CheckRun { name status conclusion title startedAt completedAt databaseId
       checkSuite { workflowRun { databaseId event workflow { name } } } }
     ... on StatusContext { context state description }
-  } } } } } }
+  } pageInfo { hasNextPage endCursor } } } } } }
+}";
+
+/// The checks after `$after` in the rollup `$id`, with the same fields as [`FULL`]'s first page.
+/// Asked of the rollup, not of the pull request, they come from the same commit even when its
+/// branch moves on between pages.
+const CHECK_PAGE: &str = "query CheckPage($id: ID!, $after: String!) {
+  node(id: $id) { ... on StatusCheckRollup { contexts(first: 100, after: $after) { nodes {
+    __typename
+    ... on CheckRun { name status conclusion title startedAt completedAt databaseId
+      checkSuite { workflowRun { databaseId event workflow { name } } } }
+    ... on StatusContext { context state description }
+  } pageInfo { hasNextPage endCursor } } } }
 }";
 
 impl Forge for GitHub {
@@ -147,7 +160,7 @@ impl Forge for GitHub {
         if pr.is_null() {
             return Err(ForgeError::Api(format!("there's no pull request #{number}")));
         }
-        pull(pr)
+        self.full(pr)
     }
 
     fn open_pulls(&self) -> Result<Vec<Pull>, ForgeError> {
@@ -167,15 +180,15 @@ impl Forge for GitHub {
         // Thirty in full keeps each page under GitHub's limit of 500,000 nodes a query.
         vars["first"] = json!(30);
         let mut out = Vec::new();
+        let mut pages = Pages::default();
         loop {
             let data = self.run("OpenPulls", &query, &vars)?;
             let page = &data["repository"]["pullRequests"];
             for p in nodes(page) {
-                out.push(pull(&p)?);
+                out.push(self.full(&p)?);
             }
-            if !advance(page, &mut vars)? {
-                return Ok(out);
-            }
+            let Some(after) = pages.after(page)? else { return Ok(out) };
+            vars["after"] = json!(after);
         }
     }
 
@@ -188,14 +201,14 @@ impl Forge for GitHub {
         for (&branch, mut page) in branches.iter().zip(answers) {
             let mut vars = self.repo_vars();
             vars["branch"] = json!(branch);
+            let mut pages = Pages::default();
             loop {
                 if nodes(&page).iter().any(|p| p["isCrossRepository"] == false) {
                     proposed.push(branch.to_owned());
                     break;
                 }
-                if !advance(&page, &mut vars)? {
-                    break;
-                }
+                let Some(after) = pages.after(&page)? else { break };
+                vars["after"] = json!(after);
                 let query = "query ProposedPage($owner: String!, $name: String!, $branch: String!, $after: String!) {
                     repository(owner: $owner, name: $name) {
                         pullRequests(headRefName: $branch, states: [OPEN, CLOSED, MERGED], first: 20, after: $after) {
@@ -292,6 +305,29 @@ impl Forge for GitHub {
 }
 
 impl GitHub {
+    /// A pull request in full from its answer to [`FULL`], with every check on its newest commit.
+    fn full(&self, v: &Value) -> Result<Pull, ForgeError> {
+        pull(v, self.checks(v)?)
+    }
+
+    /// Every check on `pr`'s newest commit. The first page came with it; the rest are asked of
+    /// that commit's rollup by its id, so a push between pages can't mix two commits' checks.
+    fn checks(&self, pr: &Value) -> Result<Vec<Check>, ForgeError> {
+        let rollup = &pr["lastCommit"]["nodes"][0]["commit"]["statusCheckRollup"];
+        let first = &rollup["contexts"];
+        let mut out: Vec<Check> = first["nodes"].as_array().into_iter().flatten().map(check).collect();
+        let mut pages = Pages::default();
+        let mut after = pages.after(first)?;
+        while let Some(cursor) = after {
+            let vars = json!({ "id": text(&rollup["id"])?, "after": cursor });
+            let page = self.run("CheckPage", CHECK_PAGE, &vars)?["node"]["contexts"].take();
+            let Some(more) = page["nodes"].as_array() else { return Err(bad("page of checks")) };
+            out.extend(more.iter().map(check));
+            after = pages.after(&page)?;
+        }
+        Ok(out)
+    }
+
     pub(super) fn merge(&self, pull: &Pull, headline: &str) -> Result<(), ForgeError> {
         self.run(
             "MergePull",
@@ -315,16 +351,24 @@ fn bad(what: &str) -> ForgeError {
     ForgeError::Parse(format!("no {what}"))
 }
 
-fn advance(page: &Value, vars: &mut Value) -> Result<bool, ForgeError> {
-    if page["pageInfo"]["hasNextPage"] != true {
-        return Ok(false);
+/// A walk through one connection's pages that GitHub's answers can't send round in circles:
+/// each page has to bring something and point past every page before it.
+#[derive(Default)]
+struct Pages(HashSet<String>);
+
+impl Pages {
+    /// Where the page after `page` starts, or None when `page` is the last.
+    fn after(&mut self, page: &Value) -> Result<Option<String>, ForgeError> {
+        if page["pageInfo"]["hasNextPage"] != true {
+            return Ok(None);
+        }
+        let cursor = text(&page["pageInfo"]["endCursor"])?;
+        let empty = page["nodes"].as_array().is_none_or(Vec::is_empty);
+        if empty || cursor.is_empty() || !self.0.insert(cursor.clone()) {
+            return Err(bad("next page cursor"));
+        }
+        Ok(Some(cursor))
     }
-    let cursor = text(&page["pageInfo"]["endCursor"])?;
-    if cursor.is_empty() || vars["after"] == cursor {
-        return Err(bad("next page cursor"));
-    }
-    vars["after"] = json!(cursor);
-    Ok(true)
 }
 
 fn nodes(v: &Value) -> Vec<Value> {
@@ -333,6 +377,12 @@ fn nodes(v: &Value) -> Vec<Value> {
 
 fn text(v: &Value) -> Result<String, ForgeError> {
     v.as_str().map(str::to_owned).ok_or_else(|| bad("text"))
+}
+
+/// A database id, exactly as GitHub wrote it, however many digits: None for null, zero, or
+/// anything else that names no row.
+fn id(v: &Value) -> Option<String> {
+    v.as_u64().filter(|&n| n > 0).map(|n| n.to_string())
 }
 
 fn time(v: &Value) -> Result<Timestamp, ForgeError> {
@@ -384,7 +434,7 @@ fn status(state: &str) -> Option<ReviewStatus> {
     })
 }
 
-fn pull(v: &Value) -> Result<Pull, ForgeError> {
+fn pull(v: &Value, checks: Vec<Check>) -> Result<Pull, ForgeError> {
     let author = user(&v["author"])?;
     let mut reviewers = Vec::new();
     for r in nodes(&v["latestReviews"]) {
@@ -440,8 +490,7 @@ fn pull(v: &Value) -> Result<Pull, ForgeError> {
             })
         })
         .collect::<Result<Vec<_>, ForgeError>>()?;
-    let last = nodes(&v["lastCommit"]).first().map(|n| n["commit"].clone()).unwrap_or_default();
-    let contexts = nodes(&last["statusCheckRollup"]["contexts"]);
+    let last = &v["lastCommit"]["nodes"][0]["commit"];
     Ok(Pull {
         summary: summary(v)?,
         id: text(&v["id"])?,
@@ -455,7 +504,7 @@ fn pull(v: &Value) -> Result<Pull, ForgeError> {
             _ => Mergeable::Unknown,
         },
         reviewers,
-        checks: contexts.iter().map(check).collect(),
+        checks,
         threads,
         conversation,
     })
@@ -487,7 +536,8 @@ fn check(v: &Value) -> Check {
         (Ok(a), Ok(b)) => u32::try_from(b.as_second() - a.as_second()).ok(),
         _ => None,
     };
-    // Only a GitHub Actions job runs again through Actions; another app's check run has no run.
+    // Only a GitHub Actions job runs again through Actions. Another app's check run has an id too,
+    // but no workflow run, and its id names no job.
     let run = &v["checkSuite"]["workflowRun"];
     let actions = run.is_object();
     Check {
@@ -495,9 +545,58 @@ fn check(v: &Value) -> Check {
         state,
         title: v["title"].as_str().unwrap_or_default().to_owned(),
         seconds,
-        job: v["databaseId"].as_u64().filter(|_| actions).map(|id| id.to_string()),
-        run: run["databaseId"].as_u64().map(|id| id.to_string()),
+        job: id(&v["databaseId"]).filter(|_| actions),
+        run: id(&run["databaseId"]),
         workflow: run["workflow"]["name"].as_str().map(str::to_owned),
         event: run["event"].as_str().map(str::to_owned),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn page(more: bool, cursor: Option<&str>, nodes: usize) -> Value {
+        json!({ "nodes": vec![json!({}); nodes], "pageInfo": { "hasNextPage": more, "endCursor": cursor } })
+    }
+
+    #[test]
+    fn pages_end_on_the_last_and_refuse_to_go_round_in_circles() {
+        let mut pages = Pages::default();
+        assert_eq!(pages.after(&page(true, Some("a"), 1)), Ok(Some("a".to_owned())));
+        assert_eq!(pages.after(&page(true, Some("b"), 1)), Ok(Some("b".to_owned())));
+        assert!(matches!(pages.after(&page(true, Some("a"), 1)), Err(ForgeError::Parse(_))), "back to a page");
+        assert_eq!(Pages::default().after(&page(false, None, 1)), Ok(None));
+        assert_eq!(Pages::default().after(&Value::Null), Ok(None), "no rollup: a commit with no checks");
+        for broken in [page(true, None, 1), page(true, Some(""), 1), page(true, Some("c"), 0)] {
+            assert!(matches!(Pages::default().after(&broken), Err(ForgeError::Parse(_))), "{broken}");
+        }
+    }
+
+    #[test]
+    fn every_page_of_checks_asks_the_same_fields() {
+        let fields = |q: &str| {
+            let at = q.find("__typename").unwrap_or_else(|| panic!("no checks in {q}"));
+            let end = q[at..].find("pageInfo").unwrap_or_else(|| panic!("no page info in {q}"));
+            q[at..at + end].split_whitespace().collect::<Vec<_>>().join(" ")
+        };
+        assert_eq!(fields(FULL), fields(CHECK_PAGE));
+    }
+
+    #[test]
+    fn a_check_is_a_job_to_run_again_only_with_a_workflow_run_and_an_id() {
+        let run = json!({ "workflowRun": { "databaseId": 30_000_020_200_u64, "event": "push", "workflow": { "name": "CI" } } });
+        let job = |id: Value, suite: &Value| {
+            let c = check(&json!({ "__typename": "CheckRun", "name": "build", "status": "COMPLETED",
+                "conclusion": "FAILURE", "databaseId": id, "checkSuite": suite }));
+            (c.job, c.run)
+        };
+        let ran = Some("30000020200".to_owned());
+        assert_eq!(job(json!(400_002_020_125_u64), &run), (Some("400002020125".to_owned()), ran.clone()));
+        for unnumbered in [Value::Null, json!(0), json!(-4), json!("400002020125"), json!(4.5)] {
+            assert_eq!(job(unnumbered.clone(), &run), (None, ran.clone()), "{unnumbered}");
+        }
+        let app = json!({ "workflowRun": null });
+        assert_eq!(job(json!(500_002_020_127_u64), &app), (None, None), "another app's check run");
     }
 }

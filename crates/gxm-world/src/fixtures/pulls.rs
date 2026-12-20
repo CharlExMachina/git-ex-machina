@@ -7,7 +7,9 @@ use std::path::Path;
 
 use super::{ANA as ANA_AUTHOR, t};
 use crate::World;
-use crate::hub::{ANA, CheckData, CommentData, KENJI, LEA, PullData, Request, ReviewData, ThreadData, Verdict};
+use crate::hub::{
+    ANA, CheckData, CommentData, KENJI, LEA, PullData, Reporter, Request, ReviewData, ThreadData, Verdict,
+};
 
 /// #131's description, as Lea wrote it (GitHub markdown).
 pub const DESCRIPTION: &str = "Avatars were evicted in the order they were loaded, so the ones on screen were often the first to go and flickered back in while scrolling.
@@ -37,6 +39,7 @@ pub fn atlas_pulls(w: &World, atlas: &Path) {
         workflow: 0,
         workflow_name: "CI",
         event: "pull_request",
+        reporter: Reporter::Actions,
     };
     let mut kenjis =
         comment(KENJI, "2026-11-11T12:00:00Z", "Does `pop_min` stay O(log n) once the heap holds 10k avatars?");
@@ -140,6 +143,7 @@ pub fn dotfiles_pull(w: &World, dotfiles: &Path) {
         workflow: 0,
         workflow_name: "CI",
         event: "pull_request",
+        reporter: Reporter::Actions,
     };
     w.hub().add_pull(
         "personal",
