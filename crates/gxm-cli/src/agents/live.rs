@@ -50,7 +50,7 @@ pub fn converse(env: &Env, o: Options, chat: bool, out: &mut impl Write) -> Resu
         effort: o.effort,
         images: o.images,
     };
-    let mut talk = Talk::new(agent.harness, chat, interactive, !start.prompt.is_empty());
+    let mut talk = Talk::new(&agent, &start.dir, chat, interactive, !start.prompt.is_empty());
     let mut session = None;
     if !start.prompt.is_empty() {
         session = Some(signals.open(env, &agent, &start, chat, &tx)?);

@@ -391,7 +391,10 @@ fn someone_talks_with_an_agent_and_stops_it_from_the_terminal() {
     assert!(ok, "{said}\n{stderr}");
     assert_eq!(
         said,
-        "› Resolve the conflicts\n● started session 01a0d5eb-f0c0-7481-a417-5e8871805cbc\n→ command: git status\n✎ edited README.md\nResolved: README.md says so.\n✓ done\n● session ended\n  continue with: gxm agents chat --agent codex --resume 01a0d5eb-f0c0-7481-a417-5e8871805cbc"
+        format!(
+            "› Resolve the conflicts\n● started session 01a0d5eb-f0c0-7481-a417-5e8871805cbc\n→ command: git status\n✎ edited README.md\nResolved: README.md says so.\n✓ done\n● session ended\n  continue with: gxm agents chat --agent codex --profile 'Default' --in '{}' --resume 01a0d5eb-f0c0-7481-a417-5e8871805cbc",
+            site.display()
+        )
     );
 
     // Ctrl-C stops a run: the agent is interrupted, and the run says it didn't finish.
@@ -443,7 +446,7 @@ done
     assert!(ok, "{said}\n{stderr}");
     assert!(
         said.ends_with(
-            "Working on it…\n■ stopped\n  continue with: gxm agents chat --agent claude-code --resume stubborn-1"
+            &format!("Working on it…\n■ stopped\n  continue with: gxm agents chat --agent claude-code --profile 'Default' --in '{}' --resume stubborn-1",site.display())
         ),
         "{said}"
     );
@@ -510,6 +513,33 @@ done
     let ok = [prefix.as_slice(), &["--model", "sonnet", "--effort", "high", "hello"]].concat();
     let msg = gxm(&w, &ok);
     assert!(msg.contains("From work"), "{msg}");
+    let folder = w.code().join("Jo's files ($here)");
+    std::fs::create_dir_all(&folder).unwrap();
+    let chat = gxm(
+        &w,
+        &[
+            "agents",
+            "chat",
+            "--agent",
+            "claude-code",
+            "--profile",
+            "Work account",
+            "--in",
+            "Jo's files ($here)",
+            "hello",
+        ],
+    );
+    let command = chat.split_once("continue with: ").unwrap().1.trim().strip_prefix("gxm ").unwrap();
+    let resumed = Command::new("sh")
+        .args(["-c", &format!(r#"exec "$1" {command} "next""#), "continue", env!("CARGO_BIN_EXE_gxm")])
+        .envs(w.env().child_vars())
+        .current_dir(&w.env().home)
+        .output()
+        .unwrap();
+    assert!(resumed.status.success(), "{command}: {resumed:?}");
+    let reply = String::from_utf8(resumed.stdout).unwrap();
+    assert!(reply.contains("From work") && reply.contains(command), "{reply}");
+    assert!(command.contains("--profile 'Work account'") && command.contains("files ($here)"), "{command}");
     assert_eq!(harness::settings(w.env()).unwrap().active(Harness::ClaudeCode).name, "Default");
     assert!(!gxm_run(&w, &["agents", "--json", "extra"]).status.success());
     assert!(!gxm_run(&w, &["agents", "run", "--profile", "Work account", "test"]).status.success());

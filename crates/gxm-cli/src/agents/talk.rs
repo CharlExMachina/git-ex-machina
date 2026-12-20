@@ -3,8 +3,9 @@
 //! effects it returns, so every path here runs in tests without a terminal or an agent.
 
 use std::collections::VecDeque;
+use std::path::Path;
 
-use gxm_core::harness::{Answer, Ask, AskId, Command, Ending, Event, Harness, Usage};
+use gxm_core::harness::{Answer, Ask, AskId, Command, Ending, Event, Harness, Profile, Usage};
 
 use super::args;
 use super::ask::{self, Asking, Taken};
@@ -61,7 +62,20 @@ const HELP: &str = "\
   /cancel       Dismiss the request being asked
   /quit         End the session (or Ctrl-D, or Ctrl-C twice)";
 
+fn quote(value: &str) -> String {
+    format!("'{}'", value.replace(char::from(39), "'\\''"))
+}
+
+fn argument(id: &str) -> String {
+    if !id.is_empty() && id.bytes().all(|b| b.is_ascii_alphanumeric() || b"._-".contains(&b)) {
+        id.to_owned()
+    } else {
+        quote(id)
+    }
+}
+
 pub struct Talk {
+    location: String,
     agent: Harness,
     /// An ongoing conversation that takes messages, not a one-shot run.
     chat: bool,
@@ -87,9 +101,10 @@ pub struct Talk {
 
 impl Talk {
     /// `opened`: the session starts with the prompt it was given, rather than one typed here.
-    pub fn new(agent: Harness, chat: bool, interactive: bool, opened: bool) -> Talk {
+    pub fn new(profile: &Profile, dir: &Path, chat: bool, interactive: bool, opened: bool) -> Talk {
         Talk {
-            agent,
+            agent: profile.harness,
+            location: format!("--profile {} --in {}", quote(&profile.name), quote(&dir.to_string_lossy())),
             chat,
             interactive,
             phase: if opened { Phase::Sent } else { Phase::Opening },
@@ -287,7 +302,12 @@ impl Talk {
         };
         self.over(&line, fine);
         if let (true, Some(session)) = (self.chat, &self.session) {
-            let resume = format!("  continue with: gxm agents chat --agent {} --resume {session}", self.agent.id());
+            let resume = format!(
+                "  continue with: gxm agents chat --agent {} {} --resume {}",
+                self.agent.id(),
+                self.location,
+                argument(session)
+            );
             self.say(&resume);
         }
     }
@@ -381,7 +401,12 @@ impl Talk {
                     self.say("  No completed turns in this chat yet.");
                 } else if let Some(session) = self.session.clone() {
                     for i in 0..self.checkpoints.len() {
-                        self.say(&format!("  {}. --fork {session} --through {}", i + 1, self.checkpoints[i]));
+                        self.say(&format!(
+                            "  {}. --fork {} --through {}",
+                            i + 1,
+                            argument(&session),
+                            argument(&self.checkpoints[i])
+                        ));
                     }
                     self.say("  A fork copies the conversation. Files stay as they are.");
                 }
@@ -527,6 +552,10 @@ mod tests {
         (text, acts)
     }
 
+    fn talk(agent: Harness, chat: bool, interactive: bool, opened: bool) -> Talk {
+        Talk::new(&Profile::default_for(agent), Path::new("/work"), chat, interactive, opened)
+    }
+
     fn ev(e: Event) -> Input {
         Input::Event(e)
     }
@@ -546,7 +575,7 @@ mod tests {
 
     #[test]
     fn a_retry_warning_does_not_send_the_next_prompt_early() {
-        let mut t = Talk::new(Harness::Codex, true, false, true);
+        let mut t = talk(Harness::Codex, true, false, true);
         let (_, acts) = feed(&mut t, vec![typed("next"), ev(Event::Warning("Retrying…".into()))]);
         assert!(acts.is_empty(), "the agent is still working");
         let (_, acts) = feed(&mut t, vec![ev(Event::TurnEnded(Ending::Completed))]);
@@ -555,7 +584,7 @@ mod tests {
 
     #[test]
     fn a_run_streams_its_messages_once_and_ends() {
-        let mut t = Talk::new(Harness::Codex, false, true, true);
+        let mut t = talk(Harness::Codex, false, true, true);
         let delta = |text: &str| ev(Event::Delta { item: "m1".to_owned(), text: text.to_owned() });
         let (text, acts) = feed(
             &mut t,
@@ -579,7 +608,7 @@ mod tests {
 
     #[test]
     fn with_no_one_at_the_terminal_every_request_is_refused_at_once() {
-        let mut t = Talk::new(Harness::ClaudeCode, false, false, true);
+        let mut t = talk(Harness::ClaudeCode, false, false, true);
         let push = approval("git push --force\n\u{1b}]0;owned\u{7}", true);
         let question = Question {
             id: "q".to_owned(),
@@ -604,7 +633,7 @@ mod tests {
 
     #[test]
     fn a_request_waits_for_an_explicit_choice_and_can_be_settled_elsewhere() {
-        let mut t = Talk::new(Harness::Codex, false, true, true);
+        let mut t = talk(Harness::Codex, false, true, true);
         let (first, second) = (approval("rm -rf target", false), approval("cargo publish", true));
         let (text, acts) = feed(&mut t, vec![started(), ev(Event::Ask(first.clone())), ev(Event::Ask(second.clone()))]);
         assert_eq!(
@@ -638,7 +667,7 @@ mod tests {
 
     #[test]
     fn a_chat_queues_follow_ups_steers_and_changes_mode_between_turns() {
-        let mut t = Talk::new(Harness::ClaudeCode, true, true, true);
+        let mut t = talk(Harness::ClaudeCode, true, true, true);
         let (text, acts) =
             feed(&mut t, vec![started(), typed("also add tests"), typed("/steer use the v2 API"), typed("/mode auto")]);
         assert_eq!(
@@ -683,14 +712,14 @@ mod tests {
             feed(&mut t, vec![ev(Event::TurnEnded(Ending::Completed)), ev(Event::Ended(Ending::Completed))]);
         assert_eq!(
             text,
-            "✓ done\n● session ended\n  continue with: gxm agents chat --agent claude-code --resume s-1\n"
+            "✓ done\n● session ended\n  continue with: gxm agents chat --agent claude-code --profile 'Default' --in '/work' --resume s-1\n"
         );
         assert_eq!(acts, [Out::Stop, Out::Exit(Ok(()))]);
     }
 
     #[test]
     fn ctrl_c_interrupts_the_turn_then_ends_the_session_then_quits() {
-        let mut t = Talk::new(Harness::Codex, true, true, true);
+        let mut t = talk(Harness::Codex, true, true, true);
         let ask = approval("git push", false);
         let (_, acts) = feed(&mut t, vec![started(), ev(Event::Ask(ask.clone())), Input::Interrupt]);
         assert_eq!(acts, [Out::Interrupt]);
@@ -711,7 +740,7 @@ mod tests {
 
     #[test]
     fn a_run_stops_on_ctrl_c_and_says_it_did_not_finish() {
-        let mut t = Talk::new(Harness::ClaudeCode, false, false, true);
+        let mut t = talk(Harness::ClaudeCode, false, false, true);
         let (text, acts) = feed(&mut t, vec![started(), Input::Interrupt, ev(Event::Ended(Ending::Stopped))]);
         assert_eq!(text, "● started session s-1\n■ stopping… Ctrl-C again quits at once\n■ stopped\n");
         assert_eq!(acts, [Out::Stop, Out::Exit(Err("Claude Code didn't finish".to_owned()))]);
@@ -719,7 +748,7 @@ mod tests {
 
     #[test]
     fn a_chat_starts_with_the_first_message_typed() {
-        let mut t = Talk::new(Harness::Codex, true, true, false);
+        let mut t = talk(Harness::Codex, true, true, false);
         let mut text = String::new();
         for out in t.greet("~/code/site") {
             if let Out::Print(p) = out {
@@ -733,28 +762,28 @@ mod tests {
         assert_eq!(acts, [Out::Open("Fix the build".to_owned())]);
 
         // Piped in, the first line is the prompt and the transcript shows it.
-        let mut piped = Talk::new(Harness::Codex, true, false, false);
+        let mut piped = talk(Harness::Codex, true, false, false);
         let (text, acts) = feed(&mut piped, vec![typed("Fix it"), started(), ev(Event::TurnEnded(Ending::Completed))]);
         assert_eq!(text, "› Fix it\n● started session s-1\n✓ done\n");
         assert_eq!(acts, [Out::Open("Fix it".to_owned())]);
-        let mut empty = Talk::new(Harness::Codex, true, false, false);
+        let mut empty = talk(Harness::Codex, true, false, false);
         assert_eq!(feed(&mut empty, vec![Input::Closed]).1, [Out::Exit(Ok(()))]);
     }
 
     #[test]
     fn failures_end_the_command_with_their_reason() {
-        let mut failed = Talk::new(Harness::Codex, true, false, true);
+        let mut failed = talk(Harness::Codex, true, false, true);
         let (text, acts) =
             feed(&mut failed, vec![ev(Event::Ended(Ending::Failed("the agent exited with 1".to_owned())))]);
         assert_eq!(text, "✗ failed: the agent exited with 1\n");
         assert_eq!(acts, [Out::Exit(Err("Codex didn't finish".to_owned()))]);
 
-        let mut gone = Talk::new(Harness::Codex, false, false, true);
+        let mut gone = talk(Harness::Codex, false, false, true);
         let (text, acts) = feed(&mut gone, vec![Input::Gone, Input::Gone]);
         assert_eq!(text, "✗ Codex stopped without saying why\n");
         assert_eq!(acts, [Out::Exit(Err("Codex didn't finish".to_owned()))]);
 
-        let mut quiet = Talk::new(Harness::Codex, true, false, true);
+        let mut quiet = talk(Harness::Codex, true, false, true);
         let (_, acts) = feed(&mut quiet, vec![started(), ev(Event::TurnEnded(Ending::Completed)), Input::Silence]);
         assert!(acts.is_empty(), "an idle chat may be quiet: {acts:?}");
         let (text, acts) = feed(&mut quiet, vec![typed("next"), Input::Silence]);
@@ -767,7 +796,7 @@ mod tests {
 
     #[test]
     fn closing_input_declines_what_is_still_asked() {
-        let mut t = Talk::new(Harness::Codex, true, true, true);
+        let mut t = talk(Harness::Codex, true, true, true);
         let ask = approval("make deploy", false);
         let (_, acts) = feed(&mut t, vec![ev(Event::Ask(ask.clone())), Input::Closed]);
         assert_eq!(acts, [Out::Send(Command::Answer(ask.id, Answer::Deny))]);
