@@ -112,7 +112,7 @@ pub(super) fn answer(s: &mut State, body: &str) -> Value {
             let found = s.repos.iter().find_map(|(o, n, pulls)| {
                 pulls.iter().find(|p| rollup_id(o, n, p) == id).map(|p| (o.as_str(), n.as_str(), p))
             });
-            // A rollup GitHub doesn't have: the commit it was for isn't the pull request's any more.
+            // The world keeps checks only for each pull request's head, so an older head's rollup is gone.
             let Some((owner, name, p)) = found else { return json!({ "data": { "node": null } }) };
             let (repo, number) = (format!("{owner}/{name}"), p.number);
             if let Some((_, _, served)) = s.looping.iter_mut().find(|(r, n, _)| *r == repo && *n == number) {
