@@ -371,3 +371,19 @@ fn a_plan_toggle_cannot_become_a_prompt_or_start_the_queued_work_early() {
     let (_, acts) = feed(&mut t, vec![ev(Event::PlanningChanged(true))]);
     assert_eq!(acts, [Out::Send(Command::Prompt("outline the fix".into()))]);
 }
+
+#[test]
+fn an_idle_interrupt_does_not_count_against_the_next_turn() {
+    let mut t = talk(Harness::Codex, true, true, true);
+    let (_, acts) = feed(
+        &mut t,
+        vec![
+            started(),
+            ev(Event::TurnEnded(Ending::Completed)),
+            Input::Interrupt,
+            typed("start working"),
+            Input::Interrupt,
+        ],
+    );
+    assert_eq!(acts, [Out::Send(Command::Prompt("start working".into())), Out::Interrupt]);
+}

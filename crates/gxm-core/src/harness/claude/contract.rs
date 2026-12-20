@@ -309,3 +309,14 @@ fn an_unexpected_mode_blocks_follow_up_prompts_until_confirmed() {
         }
     }
 }
+
+#[test]
+fn dismissing_a_question_does_not_interrupt_the_turn() {
+    let mut s = Stream::new("ask");
+    let question = json!({"subtype":"can_use_tool","tool_name":"AskUserQuestion","input":{"questions":[{"question":"Why?","options":[{"label":"a"},{"label":"b"}]}]}});
+    let a = ask(&mut s, "q", &question);
+    let answer = response(&s.command(Command::Answer(a.id, Answer::Cancel)));
+    let sent = &answer["response"]["response"];
+    assert_eq!(sent["behavior"], "deny");
+    assert_ne!(sent["interrupt"], true);
+}

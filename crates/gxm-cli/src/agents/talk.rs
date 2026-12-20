@@ -76,7 +76,7 @@ pub struct Talk {
     images: Vec<PathBuf>,
     /// Nothing more will be typed: end once idle.
     closed: bool,
-    /// Ctrl-C presses since the last turn ended.
+    /// Consecutive Ctrl-C presses in this turn or at the idle prompt.
     presses: u8,
     /// The input marker is the last thing on screen.
     marked: bool,
@@ -373,6 +373,7 @@ impl Talk {
     }
 
     fn prompt(&mut self, prompt: Prompt, echo: bool) {
+        self.presses = 0;
         if echo {
             self.say(&format!("› {}", prompt.text));
         }
@@ -434,7 +435,11 @@ impl Talk {
         let (phase, idle) = (self.phase, self.phase == Phase::Idle);
         match typed {
             Typed::Cancel if self.asks.is_empty() => self.say("  Nothing is being asked."),
-            Typed::Cancel => self.answer(Answer::Cancel),
+            Typed::Cancel => {
+                if let Some(ask) = self.asks.front() {
+                    self.answer(ask.dismiss());
+                }
+            }
             _ if !self.chat => self.say("  Commands are for gxm agents chat: here Ctrl-C stops the agent."),
             Typed::Help => self.say(HELP),
             Typed::Quit => self.quit(),
@@ -501,6 +506,7 @@ impl Talk {
                 self.acts.push(Out::Send(Command::SetModel(name)));
             }
             Typed::Compact => {
+                self.presses = 0;
                 self.acts.push(Out::Send(Command::Compact));
                 self.phase = Phase::Sent;
             }
@@ -508,6 +514,7 @@ impl Talk {
     }
 
     fn interrupt(&mut self) {
+        self.presses = 1;
         self.say("■ interrupting… Ctrl-C again ends the session");
         self.acts.push(Out::Interrupt);
     }

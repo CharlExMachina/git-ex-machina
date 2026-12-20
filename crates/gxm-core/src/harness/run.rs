@@ -12,7 +12,8 @@ use super::{Answer, AskId, Command, Ending, Event, Harness, Start};
 use crate::env::Env;
 
 const STARTUP: Duration = Duration::from_secs(60);
-const INTERRUPT: Duration = Duration::from_secs(2);
+const SHUTDOWN: Duration = Duration::from_secs(2);
+const INTERRUPT: Duration = Duration::from_secs(30);
 const TICK: Duration = Duration::from_millis(25);
 const DRAIN: Duration = Duration::from_millis(200);
 
@@ -162,8 +163,10 @@ impl Worker {
             if self.machine.state != before {
                 deadline = match self.machine.state {
                     State::Starting | State::Waiting => Some(Instant::now() + STARTUP),
-                    State::Stopping { .. } if matches!(before, State::Stopping { .. }) => deadline,
-                    State::Stopping { .. } => Some(Instant::now() + INTERRUPT),
+                    // An interrupted chat can continue once the provider finishes closing its tools.
+                    State::Stopping { close: false, sent: true } => Some(Instant::now() + INTERRUPT),
+                    State::Stopping { .. } if matches!(before, State::Stopping { close: true, .. }) => deadline,
+                    State::Stopping { .. } => Some(Instant::now() + SHUTDOWN),
                     _ => None,
                 };
             }

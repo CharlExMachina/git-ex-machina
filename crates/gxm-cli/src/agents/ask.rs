@@ -31,6 +31,13 @@ impl Asking {
         matches!(&self.ask.request, Request::Questions(qs) if qs.get(self.at).is_some_and(|q| q.secret))
     }
 
+    pub fn dismiss(&self) -> Answer {
+        match &self.ask.request {
+            Request::Approval { kind: ApprovalKind::Elicitation, .. } | Request::Questions(_) => Answer::Cancel,
+            Request::Approval { .. } => Answer::Deny,
+        }
+    }
+
     pub fn id(&self) -> AskId {
         self.ask.id
     }

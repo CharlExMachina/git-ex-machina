@@ -85,7 +85,7 @@ pub fn converse(env: &Env, cwd: &Path, o: Options, chat: bool, out: &mut impl Wr
                         resolve(&mut prompt.images);
                     }
                     if let Some(s) = &session {
-                        s.send(command).ok();
+                        s.send(command)?;
                     }
                 }
                 Out::Interrupt => session.iter().for_each(Session::interrupt),

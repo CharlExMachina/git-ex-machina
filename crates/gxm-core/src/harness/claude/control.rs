@@ -101,6 +101,7 @@ impl Controls {
             (Reply::Elicitation(_), Answer::Allow) => json!({"action":"accept","content":{}}),
             (Reply::Elicitation(_), Answer::Cancel) => json!({"action":"cancel"}),
             (Reply::Elicitation(_), _) => json!({"action":"decline"}),
+            (Reply::Questions(_), _) => json!({"behavior":"deny","message":"The user skipped this question."}),
             (_, answer) => {
                 json!({"behavior":"deny","message":"Declined by the user.","interrupt":answer == Answer::Cancel})
             }
