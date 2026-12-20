@@ -156,9 +156,15 @@ fn quit_on_signal(quit: impl FnOnce() + Send + 'static) -> std::io::Result<()> {
     use futures_lite::{StreamExt as _, future};
 
     let mut signals = Signals::new([Signal::Int, Signal::Term, Signal::Hup])?;
+    let stop_agents = gxm_core::harness::emergency_shutdown();
     std::thread::Builder::new().name("desktop shutdown".into()).spawn(move || {
-        if future::block_on(signals.next()).is_some() {
-            quit();
+        if future::block_on(signals.next()).is_none() {
+            return;
+        }
+        quit();
+        if let Some(Ok(signal)) = future::block_on(signals.next()) {
+            stop_agents();
+            std::process::exit(128 + signal as i32);
         }
     })?;
     Ok(())
@@ -206,6 +212,12 @@ fn terminal_signals_request_a_normal_quit() -> std::io::Result<()> {
         let status = Command::new("kill").arg(&signal).arg(std::process::id().to_string()).status()?;
         assert!(status.success());
         assert!(rx.recv_timeout(Duration::from_secs(5)).is_ok(), "{signal:?} didn't request a quit");
+        if std::env::var_os("GXM_TEST_STALLED_QUIT").is_some() {
+            let status = Command::new("kill").arg("-TERM").arg(std::process::id().to_string()).status()?;
+            assert!(status.success());
+            std::thread::sleep(Duration::from_secs(3));
+            panic!("a second signal was swallowed");
+        }
         return Ok(());
     }
     for signal in ["-INT", "-TERM", "-HUP"] {
@@ -216,5 +228,11 @@ fn terminal_signals_request_a_normal_quit() -> std::io::Result<()> {
         assert!(child.status.success(), "{signal}: {child:?}");
         assert!(String::from_utf8_lossy(&child.stdout).contains("1 passed"));
     }
+    let stalled = Command::new(std::env::current_exe()?)
+        .args(["--exact", "terminal_signals_request_a_normal_quit"])
+        .env(CASE, "-INT")
+        .env("GXM_TEST_STALLED_QUIT", "1")
+        .output()?;
+    assert_eq!(stalled.status.code(), Some(143), "{stalled:?}");
     Ok(())
 }

@@ -4,7 +4,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::io::{self, BufRead as _, Read};
 use std::os::unix::process::CommandExt as _;
 use std::process::{Child, Command, ExitStatus, Stdio};
-use std::sync::{Arc, Mutex, mpsc};
+use std::sync::{Arc, Mutex, OnceLock, mpsc};
 use std::time::{Duration, Instant};
 
 use nix::sys::signal::{Signal, killpg};
@@ -117,6 +117,15 @@ impl Group {
 #[derive(Clone, Debug)]
 pub struct Startup(Arc<Mutex<Option<Vec<Group>>>>);
 
+static DESKTOP: OnceLock<Startup> = OnceLock::new();
+
+/// Arm process-wide cleanup before opening any desktop windows. Use the returned
+/// function only when a forced exit will skip all the windows' shutdown handlers.
+pub fn emergency_shutdown() -> impl FnOnce() {
+    let desktop = DESKTOP.get_or_init(Startup::default);
+    move || desktop.cancel()
+}
+
 impl Default for Startup {
     fn default() -> Self {
         Self(Arc::new(Mutex::new(Some(Vec::new()))))
@@ -141,19 +150,20 @@ impl Startup {
 
 impl Process {
     pub fn spawn(env: &crate::env::Env, cmd: &mut Command) -> io::Result<Self> {
-        let mut startup = env.agent_startup.as_ref().map(|s| s.0.lock().unwrap_or_else(|e| e.into_inner()));
-        if matches!(startup.as_deref(), Some(None)) {
+        let mut scopes = [env.agent_startup.as_ref(), DESKTOP.get()]
+            .map(|scope| scope.map(|s| s.0.lock().unwrap_or_else(|e| e.into_inner())));
+        if scopes.iter().flatten().any(|scope| scope.is_none()) {
             return Err(io::Error::new(io::ErrorKind::Interrupted, "Agent startup was cancelled."));
         }
         let mut child =
             cmd.stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped()).process_group(0).spawn()?;
         let owner = Owner { leader: Pid::from_raw(child.id() as i32), tools: BTreeMap::new() };
         let group = Group(Arc::new(Mutex::new(Some(owner))));
-        if let Some(Some(groups)) = startup.as_deref_mut() {
+        for groups in scopes.iter_mut().flatten().filter_map(|scope| scope.as_mut()) {
             groups.retain(|group| group.0.lock().unwrap_or_else(|e| e.into_inner()).is_some());
             groups.push(group.clone());
         }
-        drop(startup);
+        drop(scopes);
         let (tx, stderr) = mpsc::channel();
         if let Some(mut err) = child.stderr.take() {
             std::thread::spawn(move || {

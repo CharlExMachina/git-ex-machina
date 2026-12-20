@@ -35,7 +35,7 @@ pub use interaction::{
 };
 pub use notice::Notice;
 pub use outcome::{Tail, ToolEnd, ToolStatus};
-pub use process::Startup;
+pub use process::{Startup, emergency_shutdown};
 pub use profile::{Profile, Settings, choice, configure, prefer, settings};
 pub use run::{Session, Wake};
 
