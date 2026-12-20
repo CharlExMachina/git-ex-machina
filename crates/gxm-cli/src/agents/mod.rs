@@ -5,6 +5,7 @@ mod args;
 mod ask;
 mod live;
 mod screen;
+mod setup;
 mod talk;
 
 use std::io::Write;
@@ -16,6 +17,12 @@ pub const USAGE: &str = "\
 Usage:
   gxm agents [--json]             The agent harnesses on this computer, and which is preferred
   gxm agents prefer NAME          Use NAME (claude-code, codex) from now on
+  gxm agents profiles [--json]    Show each agent's profiles and the active one
+  gxm agents models NAME [--profile PROFILE] [--json]
+                                  Ask the agent for its models, effort levels and modes
+  gxm agents login NAME [--profile PROFILE]
+                                  Use the agent's sign-in (Codex also takes --device-auth,
+                                  Claude Code --claudeai, --console or --sso)
   gxm agents run [OPTIONS] [--] PROMPT
                                   Run PROMPT once and stream the session
   gxm agents chat [OPTIONS] [--] [PROMPT]
@@ -24,6 +31,7 @@ Usage:
 Options (before the prompt):
   --in DIR          The folder to work in (default: the current one)
   --agent NAME      claude-code or codex (default: the preferred one, never another)
+  --profile NAME    Use a saved profile for --agent for this session
   --mode MODE       supervised (default), auto-accept-edits, auto or full-access
   --full-access     The same as --mode full-access
   --model MODEL     The model, as the agent names it
@@ -37,7 +45,10 @@ Options (before the prompt):
 
 pub fn agents(env: &Env, args: &[String], out: &mut impl Write) -> Result<(), String> {
     match args.first().map(String::as_str) {
-        None | Some("--json") => list(env, !args.is_empty(), out),
+        None => list(env, false, out),
+        Some("--json") if args.len() == 1 => list(env, true, out),
+        Some("models" | "login") => setup::run(env, args, out),
+        Some("profiles") => setup::profiles(env, &args[1..], out),
         Some("--help" | "-h" | "help") => out.write_all(USAGE.as_bytes()).map_err(|e| e.to_string()),
         Some("prefer") => {
             let [_, name] = args else { return Err(format!("prefer takes one name\n\n{USAGE}")) };
@@ -70,12 +81,12 @@ fn work(env: &Env, args: &[String], chat: bool, out: &mut impl Write) -> Result<
 }
 
 /// The harness named, or else the preferred one. Never another in its place.
-fn agent(env: &Env, named: Option<Harness>) -> Result<Profile, String> {
+fn agent(env: &Env, named: Option<Harness>, account: Option<&str>) -> Result<Profile, String> {
     let settings = harness::settings(env)?;
     let not_ready =
         |s: &harness::HarnessStatus| s.problem.clone().unwrap_or_else(|| format!("{} isn't ready", s.harness.name()));
     if let Some(h) = named {
-        let profile = settings.active(h);
+        let profile = setup::selected(&settings, h, account)?;
         let status = profile.status(env);
         return if status.usable() { Ok(profile) } else { Err(not_ready(&status)) };
     }
@@ -96,13 +107,14 @@ fn list(env: &Env, json: bool, out: &mut impl Write) -> Result<(), String> {
     let settings = harness::settings(env)?;
     let statuses = settings.statuses(env);
     let preferred = harness::pick(settings.preferred, &statuses);
-    let w = |out: &mut dyn Write, s: String| writeln!(out, "{s}").map_err(|e| e.to_string());
+    let w = |out: &mut dyn Write, s: String| writeln!(out, "{}", screen::clean(&s)).map_err(|e| e.to_string());
     if json {
         let list: Vec<_> = statuses
             .iter()
             .map(|s| {
                 serde_json::json!({
                     "id": s.harness.id(),
+                    "profile": settings.active(s.harness).name,
                     "name": s.harness.name(),
                     "path": s.path,
                     "version": s.version,

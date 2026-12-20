@@ -163,6 +163,12 @@ while IFS= read -r line; do
     *'"method":"account/read"'*)
 {account_reply}
       ;;
+    *'"method":"configRequirements/read"'*)
+{requirements}
+      ;;
+    *'"method":"model/list"'*)
+{models}
+      ;;
     *'"method":"thread/start"'*)
 {thread_reply}
       ;;
@@ -176,6 +182,10 @@ done
         init = reply(&format!(
             r#"{{"userAgent":"codex_cli_rs/{CODEX_VERSION} (Ubuntu 24.4.0; x86_64)","codexHome":"'"$HOME"'/.codex","platformFamily":"unix","platformOs":"linux"}}"#
         )),
+        requirements = reply(r#"{"requirements":null}"#),
+        models = reply(
+            r#"{"data":[{"model":"gpt-6","isDefault":true,"displayName":"GPT-6","supportedReasoningEfforts":[{"reasoningEffort":"high"}]}],"nextCursor":null}"#
+        ),
         account_reply = reply(&format!("{{{account}}}")),
         thread_reply = reply(&format!(
             r#"{{"thread":{{"id":"{thread}","cwd":"'"$PWD"'","cliVersion":"{CODEX_VERSION}","turns":[]}},"approvalPolicy":"untrusted"}}"#

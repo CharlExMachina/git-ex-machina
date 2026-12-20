@@ -128,11 +128,18 @@ pub trait Driver: Send + Sync {
         )
     }
     fn login_args(&self) -> &'static [&'static str];
+    fn login_flags(&self) -> &'static [&'static str] {
+        &[]
+    }
     fn config_binding(&self) -> ConfigBinding;
     /// Asks the harness at `program` for its version and whether it's signed in.
     fn probe(&self, env: &Env, program: &Path) -> HarnessStatus;
     fn catalog(&self, _env: &Env, _program: &Path) -> Result<Catalog, String> {
         Ok(Catalog { models: Vec::new(), modes: RuntimeMode::ALL.into() })
+    }
+    /// Some agents report choices only in their handshake. Those drivers check before sending the prompt.
+    fn preflight(&self, _env: &Env, _program: &Path, _start: &Start) -> Result<(), String> {
+        Ok(())
     }
     /// The arguments that start a session for `start`, and the protocol that reads it.
     fn launch(&self, start: &Start) -> (Vec<String>, Box<dyn session::Protocol>);
@@ -197,7 +204,9 @@ impl Profile {
     pub fn open(&self, env: &Env, start: &Start, wake: Wake, ongoing: bool) -> Result<Session, String> {
         let (context, program) = self.resolve(env)?;
         let request = self.apply(start)?;
-        let (args, protocol) = self.harness.driver().launch(&request);
+        let driver = self.harness.driver();
+        driver.preflight(&context, &program, &request)?;
+        let (args, protocol) = driver.launch(&request);
         run::spawn(&context, self.harness, &request, run::Launch { program, args, protocol }, wake, ongoing)
     }
 }

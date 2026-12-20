@@ -459,3 +459,58 @@ done
     assert!(!ok && said.ends_with("■ quit without waiting for the agent to stop"), "{said}");
     assert!(gone(&agent) && gone(&tool), "the agent and its tool were left running");
 }
+
+#[test]
+fn a_named_agent_profile_is_the_same_for_login_models_and_a_run() {
+    use gxm_core::harness::{self, Harness, Profile};
+    let w = World::new();
+    let mut work = Profile::default_for(Harness::ClaudeCode);
+    work.name = "Work account".into();
+    work.config_dir = Some("~/Office".into());
+    work.binary = Some(w.install_tool("work-agent", r#"#!/bin/sh
+[ "$CLAUDE_CONFIG_DIR" = "$HOME/Office" ] || exit 44
+case "$1 $2" in
+  "auth login") echo "$@" > "$HOME/login-args"; exit ;;
+  "auth status") echo '{"loggedIn":true,"email":"work@example.test"}'; exit ;;
+  "--version ") echo '2.1.353'; exit ;;
+esac
+while IFS= read -r line; do
+ case "$line" in
+  *'"subtype":"initialize"'*) echo '{"type":"control_response","response":{"subtype":"success","request_id":"gxm-initialize","response":{"models":[{"value":"sonnet","displayName":"Sonnet","supportedEffortLevels":["medium","high"],"supportsAutoMode":true}]}}}' ;;
+  *'"type":"user"'*)
+    echo prompt > "$HOME/sent"
+    echo '{"type":"system","subtype":"init","session_id":"work-session"}'
+    echo '{"type":"result","subtype":"success","session_id":"work-session","result":"From work"}' ;;
+ esac
+done
+"#));
+    harness::configure(w.env(), work).unwrap();
+    harness::configure(w.env(), Profile::default_for(Harness::ClaudeCode)).unwrap();
+    let login = &["agents", "login", "claude-code", "--profile", "Work account", "--console"];
+    gxm(&w, login);
+    assert_eq!(std::fs::read_to_string(w.env().home.join("login-args")).unwrap(), "auth login --console\n");
+    assert!(!gxm_run(&w, &["agents", "login", "claude-code", "--device-auth"]).status.success());
+    let profiles = gxm(&w, &["agents", "profiles"]);
+    assert!(profiles.contains("Work account") && profiles.contains("Default"), "{profiles}");
+    let json: serde_json::Value =
+        serde_json::from_str(&gxm(&w, &["agents", "models", "claude-code", "--profile", "Work account", "--json"]))
+            .unwrap();
+    assert_eq!(json["models"][0]["id"], "sonnet");
+    assert_eq!(json["models"][0]["efforts"], serde_json::json!(["medium", "high"]));
+    assert_eq!(json["modes"][0], "supervised");
+    let prefix = ["agents", "run", "--agent", "claude-code", "--profile", "Work account"];
+    for bad in [["--model", "typo"], ["--effort", "impossible"]] {
+        let args = [prefix.as_slice(), &bad, &["hello"]].concat();
+        let run = gxm_run(&w, &args);
+        assert!(!run.status.success(), "{args:?}");
+        let why = format!("{}{}", String::from_utf8_lossy(&run.stdout), String::from_utf8_lossy(&run.stderr));
+        assert!(why.contains(bad[1]), "{why}");
+    }
+    assert!(!w.env().home.join("sent").exists(), "invalid choices never reach a model");
+    let ok = [prefix.as_slice(), &["--model", "sonnet", "--effort", "high", "hello"]].concat();
+    let msg = gxm(&w, &ok);
+    assert!(msg.contains("From work"), "{msg}");
+    assert_eq!(harness::settings(w.env()).unwrap().active(Harness::ClaudeCode).name, "Default");
+    assert!(!gxm_run(&w, &["agents", "--json", "extra"]).status.success());
+    assert!(!gxm_run(&w, &["agents", "run", "--profile", "Work account", "test"]).status.success());
+}

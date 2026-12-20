@@ -13,6 +13,7 @@ pub struct Options {
     /// None: the preferred one.
     pub agent: Option<Harness>,
     pub mode: RuntimeMode,
+    pub profile: Option<String>,
     pub model: Option<String>,
     pub effort: Option<String>,
     pub history: History,
@@ -26,6 +27,7 @@ pub struct Options {
 pub fn parse(args: &[String], home: &Path, cwd: &Path) -> Result<Option<Options>, String> {
     let (mut dir, mut agent, mut mode, mut full) = (None, None, None, None);
     let (mut model, mut effort, mut resume, mut images) = (None, None, None, Vec::new());
+    let mut profile = None;
     let (mut fork, mut through) = (None, None);
     let mut words: Vec<String> = Vec::new();
     let mut rest = args.iter();
@@ -65,6 +67,7 @@ pub fn parse(args: &[String], home: &Path, cwd: &Path) -> Result<Option<Options>
         match (name, inline) {
             ("--in", _) => once(&mut dir, name, value("a folder")?)?,
             ("--agent", _) => once(&mut agent, name, named(&value("claude-code or codex")?)?)?,
+            ("--profile", _) => once(&mut profile, name, value("a profile name")?)?,
             ("--mode", _) => once(&mut mode, name, runtime_mode(&value("a mode")?)?)?,
             ("--model", _) => once(&mut model, name, word(name, value("a model")?)?)?,
             ("--effort", _) => once(&mut effort, name, word(name, value("an effort level")?)?)?,
@@ -76,6 +79,9 @@ pub fn parse(args: &[String], home: &Path, cwd: &Path) -> Result<Option<Options>
             ("--help" | "-h", None) => return Ok(None),
             _ => return Err(format!("unknown option {arg:?}: put -- before a prompt that starts with -\n\n{USAGE}")),
         }
+    }
+    if profile.is_some() && agent.is_none() {
+        return Err("Use --agent NAME with --profile.".into());
     }
     let mode = match (mode, full) {
         (Some(_), Some(())) => return Err("--full-access is --mode full-access: give only one".to_owned()),
@@ -93,6 +99,7 @@ pub fn parse(args: &[String], home: &Path, cwd: &Path) -> Result<Option<Options>
     Ok(Some(Options {
         dir: dir.map_or_else(|| cwd.to_owned(), |d| resolve(home, cwd, &d)),
         agent,
+        profile,
         mode,
         model,
         effort,

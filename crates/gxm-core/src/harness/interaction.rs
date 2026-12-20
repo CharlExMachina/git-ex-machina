@@ -201,3 +201,31 @@ pub struct Catalog {
     pub models: Vec<Model>,
     pub modes: Vec<RuntimeMode>,
 }
+
+impl Catalog {
+    pub fn validate(&self, model: Option<&str>, effort: Option<&str>, mode: RuntimeMode) -> Result<(), String> {
+        if !self.modes.contains(&mode) {
+            return Err(format!(
+                "{} isn't available for this profile. Check the provider's permission settings.",
+                mode.name()
+            ));
+        }
+        let selected =
+            match model {
+                Some(id) => Some(self.models.iter().find(|m| m.id == id).ok_or_else(|| {
+                    format!("The agent didn't list model {id:?}. Choose a listed model or use default.")
+                })?),
+                None => self.models.iter().find(|m| m.id.is_empty()).or(self.models.first()),
+            };
+        if let Some(level) = effort {
+            let m = selected.ok_or("The agent didn't report a model for this effort level.")?;
+            if !m.efforts.iter().any(|v| v == level) {
+                return Err(format!(
+                    "{} doesn't offer effort {level:?}. Choose a listed level or use default.",
+                    m.name
+                ));
+            }
+        }
+        Ok(())
+    }
+}

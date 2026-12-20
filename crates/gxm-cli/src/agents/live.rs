@@ -33,7 +33,7 @@ enum Msg {
 
 pub fn converse(env: &Env, o: Options, chat: bool, out: &mut impl Write) -> Result<(), String> {
     let signals = Signals::catch()?;
-    let agent = super::agent(env, o.agent)?;
+    let agent = super::agent(env, o.agent, o.profile.as_deref())?;
     let interactive = io::stdin().is_terminal() && io::stdout().is_terminal();
     let (tx, rx) = mpsc::channel();
     let mut echo = Echo::default();

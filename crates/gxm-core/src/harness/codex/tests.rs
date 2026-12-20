@@ -568,3 +568,10 @@ fn a_fork_uses_the_native_turn_as_its_boundary_and_must_get_a_new_id() {
     let opened = other.feed(&OPENED.replace(THREAD, CHILD));
     assert_eq!(sent(&opened)[0]["params"]["threadId"], CHILD);
 }
+
+#[test]
+fn an_account_restricting_approvals_is_not_offered_every_mode() {
+    let rules = json!({"requirements":{"allowedApprovalPolicies":["on-request"],"allowedSandboxModes":["workspace-write","danger-full-access"]}});
+    assert_eq!(super::allowed_modes(&rules), Some(vec![RuntimeMode::AutoAcceptEdits, RuntimeMode::Auto]));
+    assert_eq!(super::allowed_modes(&json!({"requirements":{"allowedSandboxModes":[]}})), Some(Vec::new()));
+}

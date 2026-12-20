@@ -63,10 +63,19 @@ impl Profile {
 
     /// The provider owns the terminal and the entire login exchange.
     pub fn login(&self, env: &Env) -> Result<(), String> {
+        self.login_with(env, None)
+    }
+
+    pub fn login_with(&self, env: &Env, option: Option<&str>) -> Result<(), String> {
+        let d = self.harness.driver();
+        if let Some(flag) = option
+            && !d.login_flags().contains(&flag)
+        {
+            return Err(format!("{} does not offer {flag:?} for sign-in.", d.name()));
+        }
         let (context, program) = self.resolve(env)?;
         let mut cmd = probe::command(&context, &program);
-        let exit =
-            cmd.current_dir(&env.home).args(self.harness.driver().login_args()).status().map_err(|e| e.to_string())?;
+        let exit = cmd.current_dir(&env.home).args(d.login_args()).args(option).status().map_err(|e| e.to_string())?;
         if exit.success() { Ok(()) } else { Err(format!("{} sign-in ended with {exit}.", self.harness.name())) }
     }
 

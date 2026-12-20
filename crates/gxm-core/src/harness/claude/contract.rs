@@ -189,3 +189,12 @@ fn a_native_fork_uses_the_last_assistant_uuid_and_never_the_parent_id() {
         [Said::TurnEnded(Ending::Failed(_))]
     ));
 }
+
+#[test]
+fn a_managed_permission_downgrade_is_reported_before_any_prompt() {
+    let start = Start { mode: RuntimeMode::FullAccess, prompt: "edit".into(), ..Start::default() };
+    let (_, mut s) = ClaudeCode.launch(&start);
+    s.open();
+    let events=s.line(r#"{"type":"control_response","response":{"subtype":"success","request_id":"gxm-initialize","response":{"current_permission_mode":"default","bypass_permissions_disabled":true}}}"#);
+    assert!(matches!(&events[..], [Said::TurnEnded(Ending::Failed(why))] if why.contains("Full access")));
+}

@@ -13,6 +13,9 @@ pub(super) struct Stream {
     prompt: Option<String>,
     delivery: super::delivery::Delivery,
     pub images: Vec<PathBuf>,
+    pub model: Option<String>,
+    pub effort: Option<String>,
+    pub requested: RuntimeMode,
     pub edits: HashMap<String, (String, FileEdit)>,
     pending: Controls,
     session: Option<String>,
@@ -30,6 +33,9 @@ impl Stream {
             prompt: Some(prompt.to_owned()),
             delivery: Default::default(),
             images: Vec::new(),
+            model: None,
+            effort: None,
+            requested: RuntimeMode::ApprovalRequired,
             edits: HashMap::new(),
             pending: Controls::default(),
             session: None,
@@ -65,6 +71,30 @@ impl Stream {
         vec![Said::Reply(message.to_string())]
     }
 
+    fn validate(&self, response: &Value) -> Result<(), String> {
+        if let Some(actual) = runtime(&response["current_permission_mode"])
+            && actual != self.requested
+        {
+            return Err(format!(
+                "Requested {} but Claude Code reported {}. Check the provider's permission settings.",
+                self.requested.name(),
+                actual.name()
+            ));
+        }
+        if let Some(rows) = response["models"].as_array() {
+            let catalog = super::catalog(response)?;
+            let model = self.model.as_deref().map(|name| {
+                rows.iter()
+                    .find(|m| m["resolvedModel"] == name)
+                    .and_then(|m| m["value"].as_str())
+                    .map(|v| if v == "default" { "" } else { v })
+                    .unwrap_or(name)
+            });
+            catalog.validate(model, self.effort.as_deref(), self.requested)?;
+        }
+        Ok(())
+    }
+
     fn response(&mut self, reply: &Value) -> Vec<Said> {
         let reason = || reply["error"].as_str().unwrap_or("Claude Code refused the request.").to_owned();
         match reply["request_id"].as_str() {
@@ -72,6 +102,9 @@ impl Stream {
                 let Some(prompt) = self.prompt.take() else { return Vec::new() };
                 if reply["subtype"] != "success" {
                     return vec![Said::TurnEnded(Ending::Failed(reason()))];
+                }
+                if let Err(why) = self.validate(&reply["response"]) {
+                    return vec![Said::TurnEnded(Ending::Failed(why))];
                 }
                 self.message(prompt, false)
             }

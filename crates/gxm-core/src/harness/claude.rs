@@ -47,6 +47,10 @@ impl Driver for ClaudeCode {
         &["auth", "login"]
     }
 
+    fn login_flags(&self) -> &'static [&'static str] {
+        &["--claudeai", "--console", "--sso"]
+    }
+
     fn config_binding(&self) -> super::ConfigBinding {
         super::ConfigBinding::Environment("CLAUDE_CONFIG_DIR")
     }
@@ -139,6 +143,9 @@ impl Driver for ClaudeCode {
             }
         }
         let mut stream = Stream::new(&start.prompt);
+        stream.model.clone_from(&start.model);
+        stream.effort.clone_from(&start.effort);
+        stream.requested = start.mode;
         if let super::History::Fork { session, through } = &start.history {
             args.push("--fork-session".to_owned());
             if let Some(cursor) = through {

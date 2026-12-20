@@ -49,6 +49,10 @@ impl Driver for Codex {
         &["login"]
     }
 
+    fn login_flags(&self) -> &'static [&'static str] {
+        &["--device-auth"]
+    }
+
     fn config_binding(&self) -> super::ConfigBinding {
         super::ConfigBinding::Environment("CODEX_HOME")
     }
@@ -170,6 +174,13 @@ impl Driver for Codex {
         }
     }
 
+    fn preflight(&self, env: &Env, program: &Path, start: &Start) -> Result<(), String> {
+        if start.model.is_some() || start.effort.is_some() || start.mode != RuntimeMode::ApprovalRequired {
+            self.catalog(env, program)?.validate(start.model.as_deref(), start.effort.as_deref(), start.mode)?;
+        }
+        Ok(())
+    }
+
     fn launch(&self, start: &Start) -> (Vec<String>, Box<dyn Protocol>) {
         // The thread is scoped to the folder as the filesystem names it, which is how Codex
         // reports it back.
@@ -238,11 +249,21 @@ fn listed_models(result: &Value) -> Vec<(bool, Model)> {
 /// The modes whose sandbox Codex's managed requirements allow, as T3 Code's
 /// `codexSupportedRuntimeModes` reads them: None when nothing is required.
 fn allowed_modes(result: &Value) -> Option<Vec<RuntimeMode>> {
-    let allowed: Vec<&str> =
-        result["requirements"]["allowedSandboxModes"].as_array()?.iter().filter_map(Value::as_str).collect();
-    let modes: Vec<RuntimeMode> =
-        RuntimeMode::ALL.into_iter().filter(|m| allowed.contains(&policy(*m).sandbox_mode)).collect();
-    (!modes.is_empty()).then_some(modes)
+    let sandbox = result["requirements"]["allowedSandboxModes"].as_array();
+    let approvals = result["requirements"]["allowedApprovalPolicies"].as_array();
+    if sandbox.is_none() && approvals.is_none() {
+        return None;
+    }
+    Some(
+        RuntimeMode::ALL
+            .into_iter()
+            .filter(|mode| {
+                let policy = policy(*mode);
+                sandbox.is_none_or(|items| items.iter().any(|v| v == policy.sandbox_mode))
+                    && approvals.is_none_or(|items| items.contains(&policy.approval))
+            })
+            .collect(),
+    )
 }
 
 /// What Codex is told for a runtime mode, as T3 Code's `codexRuntimeModeTurnDefaults` sets it.
