@@ -28,7 +28,7 @@ const INITIALIZED: &str = r#"{"id":1,"result":{"userAgent":"codex_cli_rs/0.178.0
 const OPENED: &str = r#"{"id":2,"result":{"thread":{"id":"01a0d5ed-65ea-7d42-b8e9-d06f045cfa86","sessionId":"01a0d5ed-65ea-7d42-b8e9-d06f045cfa86","parentThreadId":null,"preview":"","ephemeral":false,"modelProvider":"openai","model":"gpt-6-luna","status":{"type":"idle"},"cwd":"<cwd>","cliVersion":"0.178.0","turns":[]},"model":"gpt-6-luna","modelProvider":"openai","cwd":"<cwd>","approvalPolicy":"untrusted","approvalsReviewer":"user","sandbox":{"type":"readOnly"}}}"#;
 const TURN_ANSWER: &str = r#"{"id":4,"result":{"turn":{"id":"01a0d5ed-670e-7032-9a87-707c736491a6","items":[],"itemsView":"notLoaded","status":"inProgress","error":null}}}"#;
 const TURN_STARTED: &str = r#"{"method":"turn/started","params":{"threadId":"01a0d5ed-65ea-7d42-b8e9-d06f045cfa86","turn":{"id":"01a0d5ed-670e-7032-9a87-707c736491a6","items":[],"status":"inProgress","error":null}}}"#;
-const COMPLETED: &str = r#"{"method":"turn/completed","params":{"threadId":"01a0d5ed-65ea-7d42-b8e9-d06f045cfa86","turn":{"id":"01a0d5ed-670e-7032-9a87-707c736491a6","items":[],"status":"completed","error":null,"durationMs":9924}}}"#;
+pub(super) const COMPLETED: &str = r#"{"method":"turn/completed","params":{"threadId":"01a0d5ed-65ea-7d42-b8e9-d06f045cfa86","turn":{"id":"01a0d5ed-670e-7032-9a87-707c736491a6","items":[],"status":"completed","error":null,"durationMs":9924}}}"#;
 const INTERRUPTED: &str = r#"{"method":"turn/completed","params":{"threadId":"01a0d5ed-65ea-7d42-b8e9-d06f045cfa86","turn":{"id":"01a0d5ed-670e-7032-9a87-707c736491a6","items":[],"status":"interrupted","error":null,"durationMs":1544}}}"#;
 const CONFIG_WARNING: &str =
     r#"{"method":"configWarning","params":{"summary":"Codex could not find bubblewrap on PATH.","details":null}}"#;
@@ -53,7 +53,7 @@ impl Session {
         self.with_defaults(replies)
     }
 
-    fn prompt(&mut self, text: &str) -> Vec<Said> {
+    pub(super) fn prompt(&mut self, text: &str) -> Vec<Said> {
         let replies = self.p.command(Command::Prompt(text.into()));
         self.with_defaults(replies)
     }

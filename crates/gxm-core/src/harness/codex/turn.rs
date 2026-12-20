@@ -18,7 +18,9 @@ use crate::harness::session::Said;
 pub(super) struct Turn {
     pub children: Children,
     /// The last error Codex didn't retry, for a turn that then fails without saying why.
-    pub error: Option<String>,
+    pub error: Option<super::failure::Reported>,
+    /// When the allowance this turn used up lifts, as Codex last said.
+    pub reset: Option<jiff::Timestamp>,
     /// Messages that streamed, so each ends with its final text even when that's empty.
     pub streamed: HashSet<String>,
     /// The files each change item touches, which its approval doesn't repeat.

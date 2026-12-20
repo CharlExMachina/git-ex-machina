@@ -11,11 +11,13 @@ use std::time::Duration;
 use serde_json::{Value, json};
 
 use super::asks::{self, Asks, Kind};
+use super::failure;
 use super::inspect;
 use super::notices::{self, Notices};
 use super::turn::Turn;
 use super::{already_initialized, client, initialized, policy, refusal};
 use crate::harness::event::{Ending, Event, Usage};
+use crate::harness::redact::redact;
 use crate::harness::session::{Protocol, Said};
 use crate::harness::{Catalog, Command, History, Inspection, RuntimeMode, Start};
 
@@ -320,14 +322,11 @@ impl Conversation {
         let ending = match turn["status"].as_str() {
             Some("completed") => Ending::Completed,
             Some("interrupted") => Ending::Stopped,
-            _ => Ending::Failed(
-                turn["error"]["message"]
-                    .as_str()
-                    .map(str::to_owned)
-                    .or_else(|| self.turn.error.take())
-                    .unwrap_or_else(|| "Codex's turn failed".to_owned())
-                    .into(),
-            ),
+            _ => Ending::Failed(failure::ending(
+                failure::reported(&turn["error"]),
+                self.turn.error.take(),
+                self.turn.reset,
+            )),
         };
         let Phase::Live(id) = std::mem::replace(&mut self.phase, Phase::Idle) else { return Vec::new() };
         let mut out = self.asks.end(&id);
@@ -370,6 +369,8 @@ impl Conversation {
 
     fn notification(&mut self, method: &str, p: &Value) -> Vec<Said> {
         if method == "account/rateLimits/updated" {
+            // Each turn starts with no allowance of its own, so one told between turns is dropped.
+            self.turn.reset = failure::reset(&p["rateLimits"]).or(self.turn.reset);
             return inspect::warning(&p["rateLimits"]).into_iter().map(warn).collect();
         }
         if method == "mcpServer/startupStatus/updated" {
@@ -419,14 +420,12 @@ impl Conversation {
                 let (input, output, cached) = (count("inputTokens"), count("outputTokens"), count("cachedInputTokens"));
                 vec![event(Event::Usage(Usage { input, output, cached, window }))]
             }
+            "error" if in_turn && p["willRetry"].as_bool() == Some(true) => {
+                vec![warn(redact(p["error"]["message"].as_str().unwrap_or("Codex is retrying a request")))]
+            }
             "error" if in_turn => {
-                let why = p["error"]["message"].as_str().unwrap_or("Codex reported an error").to_owned();
-                if p["willRetry"].as_bool() == Some(true) {
-                    vec![warn(why)]
-                } else {
-                    self.turn.error = Some(why);
-                    Vec::new()
-                }
+                self.turn.error = Some(failure::reported(&p["error"]));
+                Vec::new()
             }
             _ => Vec::new(),
         }

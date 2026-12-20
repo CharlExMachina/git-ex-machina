@@ -11,6 +11,7 @@
 mod asks;
 mod children;
 mod conversation;
+mod failure;
 mod files;
 mod history;
 mod inspect;
@@ -388,5 +389,7 @@ fn unstartable(program: &Path) -> String {
 
 #[cfg(test)]
 mod ask_tests;
+#[cfg(test)]
+mod failure_tests;
 #[cfg(test)]
 mod tests;
