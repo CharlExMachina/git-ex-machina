@@ -17,9 +17,21 @@ use super::control;
 pub(super) struct Tasks {
     running: BTreeMap<String, String>,
     between_turns: bool,
-    finishing: BTreeMap<String, TaskUpdate>,
+    finishing: BTreeMap<String, FollowUp>,
     /// `stop_task` requests in flight, by request id: the task each one stops.
     stopping: HashMap<String, String>,
+}
+
+struct FollowUp {
+    timer: String,
+    status: String,
+    summary: Option<String>,
+}
+
+impl FollowUp {
+    fn finish(self, id: String) -> Said {
+        Said::Event(Event::Task(TaskUpdate::Finished { id, status: self.status, summary: self.summary }))
+    }
 }
 
 impl Tasks {
@@ -31,16 +43,38 @@ impl Tasks {
     /// the session owned across those frames, including when stdin is closed.
     pub fn started(&mut self) -> Vec<Said> {
         self.between_turns = false;
-        std::mem::take(&mut self.finishing).into_values().map(|t| Said::Event(Event::Task(t))).collect()
+        std::mem::take(&mut self.finishing).into_iter().map(|(id, wait)| wait.finish(id)).collect()
     }
 
     pub fn alarm(&mut self, key: &str) -> Option<Said> {
-        self.finishing.remove(key).map(|t| Said::Event(Event::Task(t)))
+        let notify = key.strip_prefix("waiting-");
+        let timer = notify.unwrap_or(key);
+        let (id, wait) = self.finishing.iter().find(|(_, wait)| wait.timer == timer)?;
+        if notify.is_some() {
+            return Some(Said::Event(Event::Task(TaskUpdate::Progress {
+                id: id.clone(),
+                summary: format!("{} · waiting up to two minutes for Claude Code to follow up", wait.status),
+            })));
+        }
+        let id = id.clone();
+        let mut wait = self.finishing.remove(&id)?;
+        let note = "No follow-up arrived in two minutes.";
+        wait.summary = Some(wait.summary.map_or_else(|| note.into(), |s| format!("{s} · {note}")));
+        Some(wait.finish(id))
     }
 
     pub fn frame(&mut self, frame: &Value, agent: Option<&str>) -> Vec<Said> {
         let Some(id) = frame["task_id"].as_str().filter(|id| !id.is_empty()) else { return Vec::new() };
         let text = |key: &str| frame[key].as_str().map(str::trim).filter(|s| !s.is_empty());
+        // task_updated can settle a task just before task_notification supplies its summary.
+        if frame["subtype"] == "task_notification"
+            && let Some(wait) = self.finishing.get_mut(id)
+        {
+            if let Some(summary) = text("summary") {
+                wait.summary = Some(redact(summary));
+            }
+            return Vec::new();
+        }
         let update = match frame["subtype"].as_str() {
             Some("task_started") if !self.running.contains_key(id) => TaskUpdate::Started {
                 id: id.to_owned(),
@@ -74,18 +108,24 @@ impl Tasks {
         update.apply(&mut self.running);
         if self.between_turns
             && agent.is_none()
-            && let TaskUpdate::Finished { status, .. } = &update
-            && matches!(status.as_str(), "completed" | "failed")
+            && let TaskUpdate::Finished { id, status, summary } = update
         {
-            // Some tasks send no follow-up. Release those without inventing a turn.
+            // A follow-up can arrive even after a stopped task. Give it the same
+            // deadline as T3, and explain the wait only if it lasts long enough.
             let key = format!("task-finished-{}", Uuid::new_v4());
-            self.finishing.insert(key.clone(), update);
-            return vec![Said::Alarm(Duration::from_secs(2), key)];
+            self.finishing.insert(id, FollowUp { timer: key.clone(), status, summary });
+            return vec![
+                Said::Alarm(Duration::from_secs(2), format!("waiting-{key}")),
+                Said::Alarm(Duration::from_secs(120), key),
+            ];
         }
         vec![Said::Event(Event::Task(update))]
     }
 
     pub fn stop(&mut self, id: &str) -> Vec<Said> {
+        if let Some(wait) = self.finishing.remove(id) {
+            return vec![wait.finish(id.to_owned())];
+        }
         if !self.running.contains_key(id) {
             return vec![Said::Event(Event::Warning(format!("No background task {id} is running.")))];
         }
@@ -166,19 +206,42 @@ mod tests {
         assert_eq!(progress(&s.command(Command::StopTask("w2".into()))), ["No background task w2 is running."]);
     }
 
+    fn finishing(tasks: &mut Tasks, status: &str) -> (String, String) {
+        tasks.frame(&json!({"subtype":"task_started","task_id":"one"}), None);
+        tasks.settled();
+        let timers = tasks.frame(&json!({"subtype":"task_notification","task_id":"one","status":status}), None);
+        let [Said::Alarm(short, notify), Said::Alarm(long, deadline)] = &timers[..] else {
+            panic!("hold the task for the follow-up: {timers:?}")
+        };
+        assert!(*short < *long);
+        assert_eq!(long.as_secs(), 120);
+        (notify.clone(), deadline.clone())
+    }
+
     #[test]
-    fn a_task_finishes_once_even_if_there_is_no_follow_up_turn() {
-        for followed in [false, true] {
+    fn a_task_stays_owned_through_a_late_follow_up_even_after_a_stop() {
+        for status in ["completed", "failed", "stopped", "killed"] {
             let mut tasks = Tasks::default();
-            tasks.frame(&json!({"subtype":"task_started","task_id":"one"}), None);
-            tasks.settled();
-            let start = tasks.frame(&json!({"subtype":"task_notification","task_id":"one","status":"completed"}), None);
-            let [Said::Alarm(_, key)] = &start[..] else {
-                panic!("hold the final task while Claude follows up: {start:?}")
-            };
-            let released = if followed { tasks.started() } else { tasks.alarm(key).into_iter().collect() };
-            assert!(matches!(&released[..],[Said::Event(Event::Task(TaskUpdate::Finished{id, ..}))] if id=="one"));
-            assert!(tasks.alarm(key).is_none());
+            let (notify, deadline) = finishing(&mut tasks, status);
+            let waiting = tasks.alarm(&notify).unwrap();
+            assert!(progress(&[waiting])[0].contains("waiting"));
+            assert_eq!(progress(&tasks.started()), [format!("Task one {status}")]);
+            assert!(tasks.alarm(&deadline).is_none());
+            assert!(tasks.started().is_empty());
+        }
+    }
+
+    #[test]
+    fn the_wait_can_end_early_and_a_missing_follow_up_has_a_deadline() {
+        for stop in [true, false] {
+            let mut tasks = Tasks::default();
+            let (notify, deadline) = finishing(&mut tasks, "completed");
+            let released = if stop { tasks.stop("one") } else { tasks.alarm(&deadline).into_iter().collect() };
+            let expected =
+                if stop { "Task one completed" } else { "Task one completed: No follow-up arrived in two minutes." };
+            assert_eq!(progress(&released), [expected]);
+            assert!(tasks.alarm(&notify).is_none());
+            assert!(tasks.alarm(&deadline).is_none());
             assert!(tasks.started().is_empty());
         }
     }

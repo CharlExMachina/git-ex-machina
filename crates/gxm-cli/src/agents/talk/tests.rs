@@ -533,3 +533,13 @@ fn a_provider_continuation_owns_the_turn_until_its_own_result() {
     let (_, acts) = feed(&mut t, vec![ended(), ended()]);
     assert_eq!(acts, [Out::Send(Command::Prompt("next".into())), Out::Stop]);
 }
+
+#[test]
+fn a_timeout_names_the_background_work_that_will_stop() {
+    let mut run = talk(Harness::ClaudeCode, false, false, true);
+    let task = ev(Event::Task(TaskUpdate::Started { id: "b7".into(), description: "test".into() }));
+    feed(&mut run, vec![started(), task, ev(Event::TurnEnded(Ending::Completed))]);
+    let (text, acts) = feed(&mut run, vec![Input::Silence]);
+    assert!(text.contains("stopping background tasks: b7"), "{text}");
+    assert!(matches!(acts.as_slice(), [Out::Exit(Err(_))]));
+}

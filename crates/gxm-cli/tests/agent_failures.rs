@@ -255,7 +255,7 @@ fn a_run_and_a_piped_chat_wait_for_the_reply_after_a_background_task() {
         assert!(out.status.success(), "{mode}: {text} {err}");
         assert!(text.contains("Started in background"), "{text}");
         assert!(text.contains("Everything passed"), "{mode}: {text}");
-        assert_eq!(text.matches("Task b1 completed").count(), 1, "{text}");
+        assert_eq!(text.matches("Task b1 completed: Suite finished").count(), 1, "{text}");
         assert!(!text.split_once("Everything passed").unwrap().0.contains("✓ done"), "{text}");
     }
 }

@@ -150,6 +150,10 @@ impl Talk {
             Input::Terminate => self.terminate(),
             Input::Gone => self.over(&format!("✗ {} stopped without saying why", self.agent.name()), false),
             Input::Silence if self.awaits_agent() => {
+                if !self.tasks.is_empty() {
+                    let ids = self.tasks.keys().cloned().collect::<Vec<_>>().join(", ");
+                    self.say(&format!("  stopping background tasks: {ids}"));
+                }
                 self.over(&format!("✗ no word from {} in an hour", self.agent.name()), false);
             }
             Input::Silence => {}
