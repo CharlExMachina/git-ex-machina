@@ -3,6 +3,7 @@
 //! a stop is the SDK's `stop_task` request. Claude Code confirms it with a `stopped` notification.
 
 use std::collections::{BTreeMap, HashMap};
+use std::time::Duration;
 
 use serde_json::{Value, json};
 use uuid::Uuid;
@@ -15,11 +16,28 @@ use super::control;
 #[derive(Default)]
 pub(super) struct Tasks {
     running: BTreeMap<String, String>,
+    between_turns: bool,
+    finishing: BTreeMap<String, TaskUpdate>,
     /// `stop_task` requests in flight, by request id: the task each one stops.
     stopping: HashMap<String, String>,
 }
 
 impl Tasks {
+    pub fn settled(&mut self) {
+        self.between_turns = true;
+    }
+
+    /// The CLI reports task completion just before the next system/init. Keep
+    /// the session owned across those frames, including when stdin is closed.
+    pub fn started(&mut self) -> Vec<Said> {
+        self.between_turns = false;
+        std::mem::take(&mut self.finishing).into_values().map(|t| Said::Event(Event::Task(t))).collect()
+    }
+
+    pub fn alarm(&mut self, key: &str) -> Option<Said> {
+        self.finishing.remove(key).map(|t| Said::Event(Event::Task(t)))
+    }
+
     pub fn frame(&mut self, frame: &Value, agent: Option<&str>) -> Vec<Said> {
         let Some(id) = frame["task_id"].as_str().filter(|id| !id.is_empty()) else { return Vec::new() };
         let text = |key: &str| frame[key].as_str().map(str::trim).filter(|s| !s.is_empty());
@@ -54,6 +72,16 @@ impl Tasks {
             _ => return Vec::new(),
         };
         update.apply(&mut self.running);
+        if self.between_turns
+            && agent.is_none()
+            && let TaskUpdate::Finished { status, .. } = &update
+            && matches!(status.as_str(), "completed" | "failed")
+        {
+            // Some tasks send no follow-up. Release those without inventing a turn.
+            let key = format!("task-finished-{}", Uuid::new_v4());
+            self.finishing.insert(key.clone(), update);
+            return vec![Said::Alarm(Duration::from_secs(2), key)];
+        }
         vec![Said::Event(Event::Task(update))]
     }
 
@@ -136,5 +164,22 @@ mod tests {
         assert_eq!(sent(&s.command(Command::StopTask("w2".into())))["request"]["task_id"], "w2");
         s.line(r#"{"type":"system","subtype":"task_updated","task_id":"w2","patch":{"status":"killed"}}"#);
         assert_eq!(progress(&s.command(Command::StopTask("w2".into()))), ["No background task w2 is running."]);
+    }
+
+    #[test]
+    fn a_task_finishes_once_even_if_there_is_no_follow_up_turn() {
+        for followed in [false, true] {
+            let mut tasks = Tasks::default();
+            tasks.frame(&json!({"subtype":"task_started","task_id":"one"}), None);
+            tasks.settled();
+            let start = tasks.frame(&json!({"subtype":"task_notification","task_id":"one","status":"completed"}), None);
+            let [Said::Alarm(_, key)] = &start[..] else {
+                panic!("hold the final task while Claude follows up: {start:?}")
+            };
+            let released = if followed { tasks.started() } else { tasks.alarm(key).into_iter().collect() };
+            assert!(matches!(&released[..],[Said::Event(Event::Task(TaskUpdate::Finished{id, ..}))] if id=="one"));
+            assert!(tasks.alarm(key).is_none());
+            assert!(tasks.started().is_empty());
+        }
     }
 }

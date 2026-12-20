@@ -230,3 +230,44 @@ fn resume_and_fork_verify_scope_before_a_provider_receives_the_prompt() {
     );
     assert!(valid.status.success() && said(&valid).0.contains("selected checkpoint"), "{valid:?}");
 }
+
+const START_TASK: &str =
+    r#"{"type":"system","subtype":"task_started","task_id":"b1","task_type":"local_bash","description":"Run tests"}"#;
+const FIRST_RESULT: &str = r#"{"type":"result","subtype":"success","result":"Started in background"}"#;
+
+#[test]
+fn a_run_and_a_piped_chat_wait_for_the_reply_after_a_background_task() {
+    let w = World::new();
+    claude(
+        &w,
+        &[
+            START_TASK,
+            FIRST_RESULT,
+            r#"{"type":"system","subtype":"task_updated","task_id":"b1","patch":{"status":"completed"}}"#,
+            r#"{"type":"system","subtype":"task_notification","task_id":"b1","status":"completed","summary":"Suite finished"}"#,
+            r#"{"type":"system","subtype":"init","session_id":"limited-1"}"#,
+            r#"{"type":"result","subtype":"success","result":"Everything passed"}"#,
+        ],
+    );
+    for mode in ["run", "chat"] {
+        let out = gxm(&w, &["agents", mode, "--agent", "claude-code", "Test it"]);
+        let (text, err) = said(&out);
+        assert!(out.status.success(), "{mode}: {text} {err}");
+        assert!(text.contains("Started in background"), "{text}");
+        assert!(text.contains("Everything passed"), "{mode}: {text}");
+        assert_eq!(text.matches("Task b1 completed").count(), 1, "{text}");
+        assert!(!text.split_once("Everything passed").unwrap().0.contains("✓ done"), "{text}");
+    }
+}
+
+#[test]
+fn an_agent_that_exits_early_does_not_report_success_with_a_running_task() {
+    let w = World::new();
+    claude(&w, &[START_TASK, FIRST_RESULT]);
+    for mode in ["run", "chat"] {
+        let out = gxm(&w, &["agents", mode, "--agent", "claude-code", "Test it"]);
+        let (text, err) = said(&out);
+        assert_eq!(out.status.code(), Some(1), "{mode}: {text} {err}");
+        assert!(format!("{text}{err}").contains("background"), "{text} {err}");
+    }
+}

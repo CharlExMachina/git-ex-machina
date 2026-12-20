@@ -221,7 +221,9 @@ impl Stream {
             said.push(Said::Event(Event::Started { session: id.to_owned() }));
         }
         self.seen = Default::default();
+        self.checkpoint = None;
         said.push(Said::TurnStarted);
+        said.extend(self.tasks.started());
         said
     }
 
@@ -280,6 +282,9 @@ impl Stream {
         said.push(Said::TurnEnded(ending));
         self.calls = Calls::default();
         self.delivery.hold_if_queued(&mut said);
+        if matches!(said.last(), Some(Said::TurnEnded(_))) {
+            self.tasks.settled();
+        }
         said
     }
 }
@@ -350,6 +355,9 @@ impl Protocol for Stream {
     }
 
     fn alarm(&mut self, key: &str) -> Vec<Said> {
+        if let Some(update) = self.tasks.alarm(key) {
+            return vec![update];
+        }
         self.delivery.alarm(key)
     }
 

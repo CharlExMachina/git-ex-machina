@@ -237,6 +237,10 @@ impl Flow {
         }
         self.feed.record(&event);
         match event {
+            Event::Continuation if self.phase == Phase::Idle => {
+                self.last = None;
+                self.phase = Phase::Working;
+            }
             Event::Started { session } => {
                 if self.history.source().is_some_and(|before| before != session) {
                     self.feed.reset_checkpoints();

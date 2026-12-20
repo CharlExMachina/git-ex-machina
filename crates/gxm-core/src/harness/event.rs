@@ -21,6 +21,8 @@ pub enum Event {
     Started {
         session: String,
     },
+    /// The provider started another turn while the session was idle.
+    Continuation,
     /// Live preview. The final Message event replaces the preview for this message.
     Delta {
         item: String,
@@ -213,6 +215,7 @@ impl Event {
     pub fn line(&self) -> String {
         match self {
             Event::Started { session } => format!("● started session {session}"),
+            Event::Continuation => "· The agent is following up".to_owned(),
             Event::Delta { text, .. } => text.clone(),
             Event::Text(t) | Event::Message { text: t, .. } => t.trim_end().to_owned(),
             Event::Report(report) => report.describe(),

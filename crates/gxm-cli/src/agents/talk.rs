@@ -122,7 +122,9 @@ impl Talk {
 
     /// Whether the agent owes the next word: a turn is running and no one is being asked.
     pub fn awaits_agent(&self) -> bool {
-        matches!(self.phase, Phase::Sent | Phase::Working | Phase::Waiting) && self.asks.is_empty()
+        (matches!(self.phase, Phase::Sent | Phase::Working | Phase::Waiting)
+            || (self.phase == Phase::Idle && !self.tasks.is_empty() && (self.closed || !self.chat)))
+            && self.asks.is_empty()
     }
 
     pub fn hidden(&self) -> Option<AskId> {
@@ -187,6 +189,13 @@ impl Talk {
 
     fn event(&mut self, e: Event) {
         match e {
+            Event::Continuation => {
+                if self.phase == Phase::Idle {
+                    self.phase = Phase::Working;
+                    self.presses = 0;
+                }
+                self.say(&e.line());
+            }
             Event::Started { ref session } => {
                 if self.session.as_ref() != Some(session) {
                     self.say(&e.line());
@@ -254,6 +263,9 @@ impl Talk {
             Event::Task(ref update) => {
                 update.apply(&mut self.tasks);
                 self.say(&e.line());
+                if self.tasks.is_empty() {
+                    self.next();
+                }
             }
             Event::ToolOutput { .. } => {}
             Event::ToolEnded(ref end) if end.quiet() => {}
@@ -323,7 +335,11 @@ impl Talk {
     fn turn_ended(&mut self, ending: &Ending) {
         self.asks.clear();
         self.presses = 0;
-        let line = self.ending(Event::TurnEnded(ending.clone()).line());
+        let line = if *ending == Ending::Completed && !self.tasks.is_empty() {
+            self.ending("· Background work is still running".into())
+        } else {
+            self.ending(Event::TurnEnded(ending.clone()).line())
+        };
         if let Ending::Failed(failure) = ending {
             if !self.interactive {
                 return self.failed(&line, failure);
@@ -418,7 +434,7 @@ impl Talk {
                 self.phase = Phase::Waiting;
                 self.acts.push(Out::Send(Command::Inspect(topic)));
             }
-            None if self.closed => self.quit(),
+            None if self.closed && self.tasks.is_empty() => self.quit(),
             None => {}
         }
     }

@@ -519,3 +519,17 @@ fn a_person_at_the_terminal_reads_the_limit_and_follows_up_once_it_lifts() {
     let (_, acts) = feed(&mut t, vec![typed("/quit"), ev(Event::Ended(Ending::Completed))]);
     assert_eq!(acts, [Out::Stop, Out::Exit(Ok(()))]);
 }
+
+#[test]
+fn a_provider_continuation_owns_the_turn_until_its_own_result() {
+    let mut t = talk(Harness::ClaudeCode, true, false, true);
+    let task = ev(Event::Task(TaskUpdate::Started { id: "b".into(), description: "check".into() }));
+    let finished = ev(Event::Task(TaskUpdate::Finished { id: "b".into(), status: "completed".into(), summary: None }));
+    let ended = || ev(Event::TurnEnded(Ending::Completed));
+    let (_, acts) =
+        feed(&mut t, vec![started(), task, ended(), ev(Event::Continuation), finished, typed("next"), Input::Closed]);
+    assert!(acts.is_empty(), "{acts:?}");
+    assert!(t.awaits_agent());
+    let (_, acts) = feed(&mut t, vec![ended(), ended()]);
+    assert_eq!(acts, [Out::Send(Command::Prompt("next".into())), Out::Stop]);
+}

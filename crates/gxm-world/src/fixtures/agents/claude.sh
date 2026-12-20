@@ -38,7 +38,12 @@ while IFS= read -r line; do
           printf '{"type":"system","subtype":"task_started","task_id":"job42","description":"Run selection tests","session_id":"%s"}\n' "$session"
           say 'The selection tests are running in the background.'
           printf '{"type":"result","subtype":"success","is_error":false,"session_id":"%s"}\n' "$session" ;;
-        *) say 'Checking the selection tests now.' ;;
+        *'Check the tests.'*)
+          printf '{"type":"system","subtype":"task_started","task_id":"job43","task_type":"local_bash","description":"Run selection tests","session_id":"%s"}\n' "$session"
+          printf '{"type":"result","subtype":"success","result":"The suite is running.","session_id":"%s"}\n' "$session"
+          printf '{"type":"system","subtype":"task_notification","task_id":"job43","status":"completed","session_id":"%s"}\n' "$session"
+          printf '{"type":"system","subtype":"init","permissionMode":"default","session_id":"%s"}\n' "$session"
+          say 'Checking the selection tests now.' ;;
       esac ;;
     *'"type":"control_response"'*) echo 'Unexpected answer.' >&2; exit 2 ;;
   esac

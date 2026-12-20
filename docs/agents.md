@@ -76,6 +76,8 @@ When you resume or fork in chat, the terminal shows the earlier prompts and repl
 
 `run` sends one prompt. In `chat`, a message typed while the agent is working waits for its next turn. Use `/steer TEXT` for the current turn. If a long shell command or subagent blocks a new instruction, Git Ex Machina asks Claude Code to move it to the background. Some tools must finish first.
 
+A provider can start a follow-up turn when a background command finishes. You can queue another message or stop that turn. Both `run` and a chat with closed input wait for reported background tasks. A provider that exits with a task still running causes an error. To end an interactive chat and its tasks immediately, use `/quit`.
+
 | In chat | What happens |
 | --- | --- |
 | `/attach PATH`, `/detach` | Add an image to the next message or clear pending images. |

@@ -77,6 +77,7 @@ pub struct Machine {
     protocol: Box<dyn Protocol>,
     ongoing: bool,
     started: bool,
+    background: BTreeMap<String, String>,
     pending: BTreeMap<AskId, Ask>,
     steers: Vec<String>,
 }
@@ -88,6 +89,7 @@ impl Machine {
             protocol,
             ongoing,
             started: false,
+            background: BTreeMap::new(),
             pending: BTreeMap::new(),
             steers: Vec::new(),
         }
@@ -124,6 +126,7 @@ impl Machine {
         match &mut self.state {
             State::Stopping { close: closing, .. } => *closing |= close,
             State::Waiting => self.end(Ending::Stopped, out),
+            State::Idle if close && !self.background.is_empty() => self.end(Ending::Stopped, out),
             State::Idle if close => self.end(Ending::Completed, out),
             State::Idle | State::Ended(_) => {}
             State::Starting | State::Working => {
@@ -243,6 +246,9 @@ impl Machine {
                         break;
                     }
                     State::Starting | State::Idle => {
+                        if self.state == State::Idle {
+                            out.push(Effect::Emit(Event::Continuation));
+                        }
                         self.state = State::Working;
                         for text in std::mem::take(&mut self.steers) {
                             self.command(Command::Steer(text), out);
@@ -261,7 +267,11 @@ impl Machine {
                     {
                         out.push(Effect::Emit(Event::Checkpoint(cursor.to_owned())));
                     }
-                    if !self.ongoing || !self.started || matches!(self.state, State::Stopping { close: true, .. }) {
+                    let awaiting_tasks = ending == Ending::Completed && !interrupted && !self.background.is_empty();
+                    if (!self.ongoing && !awaiting_tasks)
+                        || !self.started
+                        || matches!(self.state, State::Stopping { close: true, .. })
+                    {
                         self.end(ending, out);
                     } else if self.state != State::Idle {
                         self.state = State::Idle;
@@ -278,6 +288,14 @@ impl Machine {
                 Said::Reply(line) => out.push(Effect::Write(line)),
                 Said::Alarm(after, key) => out.push(Effect::Alarm(after, key)),
                 Said::Event(Event::Resolved(id)) => self.resolve(id, out),
+                Said::Event(Event::Task(update)) => {
+                    update.apply(&mut self.background);
+                    out.push(Effect::Emit(Event::Task(update)));
+                    if !self.ongoing && self.state == State::Idle && self.background.is_empty() {
+                        self.end(Ending::Completed, out);
+                        break;
+                    }
+                }
                 Said::Event(e) => {
                     match &e {
                         Event::Started { .. } => self.started = true,
@@ -331,7 +349,10 @@ pub fn step(m: &mut Machine, input: Input) -> Vec<Effect> {
         Input::Deadline => m.end(Ending::Failed("Timed out waiting for the agent to start.".into()), &mut out),
         Input::Failed(why) => m.end(Ending::Failed(why.into()), &mut out),
         Input::Exited { code, stderr } => {
-            let ending = if m.state == State::Idle && code == Some(0) {
+            let ending = if !m.background.is_empty() {
+                let tasks = m.background.keys().cloned().collect::<Vec<_>>().join(", ");
+                Ending::Failed(format!("The agent exited before its background work finished ({tasks}).").into())
+            } else if m.state == State::Idle && code == Some(0) {
                 Ending::Completed
             } else {
                 let why = super::probe::last_words(&stderr).unwrap_or_else(|| match code {
