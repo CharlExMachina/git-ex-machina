@@ -160,7 +160,7 @@ impl Worker {
             }
             if self.machine.state != before {
                 deadline = match self.machine.state {
-                    State::Starting | State::Changing => Some(Instant::now() + STARTUP),
+                    State::Starting | State::Waiting => Some(Instant::now() + STARTUP),
                     State::Stopping { .. } if matches!(before, State::Stopping { .. }) => deadline,
                     State::Stopping { .. } => Some(Instant::now() + INTERRUPT),
                     _ => None,

@@ -220,3 +220,39 @@ fn model_and_mode_changes_wait_for_their_own_acknowledgement() {
         matches!(&s.line(&answer.to_string())[..], [Said::Event(Event::SettingRejected(why))] if why.contains("Auto-accept edits"))
     );
 }
+
+#[test]
+fn a_usage_warning_says_which_window_and_when_it_resets() {
+    let mut s = Stream::new("first");
+    let frame = json!({"type":"rate_limit_event","rate_limit_info":{"status":"allowed_warning","rateLimitType":"seven_day_sonnet","resetsAt":1893456000_i64}});
+    let events = s.line(&frame.to_string());
+    assert!(
+        matches!(&events[..],[Said::Event(Event::Warning(w))] if w.contains("Sonnet") && w.contains("7 days") && w.contains("2030-01-01")),
+        "{events:?}"
+    );
+}
+
+#[test]
+fn native_reports_ignore_headers_and_foreign_replies_and_work_without_a_subscription() {
+    use crate::harness::{Inspection, Report, Server};
+    let mut s = Stream::new("first");
+    let check = response(&s.command(Command::Inspect(Inspection::Servers)));
+    assert_eq!(check["request"]["subtype"], "mcp_status");
+    let reply = |id: &Value| {
+        json!({"type":"control_response","response":{"request_id":id,"subtype":"success","response":{"mcpServers":[{"name":"search","status":"connected","config":{"headers":{"private":"do not print"}}}]}}}).to_string()
+    };
+    assert!(s.line(&reply(&json!("old"))).is_empty());
+    let events = s.line(&reply(&check["request_id"]));
+    assert_eq!(
+        events,
+        [Said::Event(Event::Report(Report::Servers(vec![Server {
+            name: "search".into(),
+            status: "connected".into()
+        }])))]
+    );
+    assert!(s.line(&reply(&check["request_id"])).is_empty());
+    let usage = response(&s.command(Command::Inspect(Inspection::Usage)));
+    assert_eq!(usage["request"], json!({"subtype":"get_usage","skip_behaviors":true}));
+    let empty = json!({"type":"control_response","response":{"request_id":usage["request_id"],"subtype":"success","response":{"rate_limits":null}}});
+    assert_eq!(s.line(&empty.to_string()), [Said::Event(Event::Report(Report::Usage(Vec::new())))]);
+}

@@ -123,6 +123,7 @@ pub enum Command {
     Answer(AskId, Answer),
     SetMode(RuntimeMode),
     SetModel(String),
+    Inspect(super::Inspection),
     Compact,
 }
 

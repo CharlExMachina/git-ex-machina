@@ -18,6 +18,7 @@ use crate::env::Env;
 mod contract;
 mod control;
 mod delivery;
+mod inspect;
 mod stream;
 
 use stream::Stream;

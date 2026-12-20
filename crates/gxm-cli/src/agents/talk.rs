@@ -5,10 +5,10 @@
 use std::collections::VecDeque;
 use std::path::{Path, PathBuf};
 
-use gxm_core::harness::{Answer, Ask, AskId, Command, Ending, Event, Harness, Profile, Prompt, Usage};
+use gxm_core::harness::{Answer, Ask, AskId, Command, Ending, Event, Harness, Inspection, Profile, Prompt, Usage};
 
 mod command;
-use command::Typed;
+use command::{HELP, Typed, argument, quote};
 
 use super::args;
 use super::ask::{self, Asking, Taken};
@@ -48,7 +48,7 @@ enum Phase {
     /// A prompt is on its way and the agent hasn't started on it.
     Sent,
     Working,
-    Changing,
+    Waiting,
     /// Between turns.
     Idle,
     /// The session was asked to end.
@@ -56,29 +56,9 @@ enum Phase {
     Over,
 }
 
-const HELP: &str = "\
-  Type a message and press Enter. While the agent works, messages wait for its turn to end.
-  /steer TEXT   Add TEXT to the running turn
-  /attach FILE  Attach an image to your next message (repeat for more)
-  /detach       Remove pending images
-  /interrupt    Stop the running turn (or Ctrl-C)
-  /mode MODE    Change permissions between turns: supervised, auto-accept-edits, auto, full-access
-  /model NAME   Switch to a listed model between turns, or use default
-  /checkpoints  Show the completed turns you can fork
-  /compact      Summarise the conversation so far, to free up context
-  /cancel       Dismiss the request being asked
-  /quit         End the session (or Ctrl-D, or Ctrl-C twice)";
-
-fn quote(value: &str) -> String {
-    format!("'{}'", value.replace(char::from(39), "'\\''"))
-}
-
-fn argument(id: &str) -> String {
-    if !id.is_empty() && id.bytes().all(|b| b.is_ascii_alphanumeric() || b"._-".contains(&b)) {
-        id.to_owned()
-    } else {
-        quote(id)
-    }
+enum Queued {
+    Prompt(Prompt),
+    Inspect(Inspection),
 }
 
 pub struct Talk {
@@ -92,7 +72,7 @@ pub struct Talk {
     /// Requests for the person, the one being answered first.
     asks: VecDeque<Asking>,
     /// Messages typed while the agent worked, each sent when it's next idle.
-    queue: VecDeque<Prompt>,
+    queue: VecDeque<Queued>,
     images: Vec<PathBuf>,
     /// Nothing more will be typed: end once idle.
     closed: bool,
@@ -132,7 +112,7 @@ impl Talk {
 
     /// Whether the agent owes the next word: a turn is running and no one is being asked.
     pub fn awaits_agent(&self) -> bool {
-        matches!(self.phase, Phase::Sent | Phase::Working | Phase::Changing) && self.asks.is_empty()
+        matches!(self.phase, Phase::Sent | Phase::Working | Phase::Waiting) && self.asks.is_empty()
     }
 
     pub fn hidden(&self) -> Option<AskId> {
@@ -227,6 +207,7 @@ impl Talk {
             Event::TurnEnded(ending) => self.turn_ended(&ending),
             Event::Ended(ending) => self.ended(&ending),
             Event::Warning(_) => self.say(&e.line()),
+            Event::ReportFailed(_) if !self.interactive => self.over(&e.line(), false),
             Event::PromptRejected(_) => {
                 if !self.interactive {
                     return self.over(&e.line(), false);
@@ -237,9 +218,9 @@ impl Talk {
                     self.next();
                 }
             }
-            Event::ModeChanged(_) | Event::ModelChanged(_) => {
+            Event::ModeChanged(_) | Event::ModelChanged(_) | Event::Report(_) | Event::ReportFailed(_) => {
                 self.say(&e.line());
-                if self.phase == Phase::Changing {
+                if self.phase == Phase::Waiting {
                     self.phase = Phase::Idle;
                     self.next();
                 }
@@ -252,7 +233,7 @@ impl Talk {
                 }
                 if !self.interactive {
                     self.over("Session closed after a rejected change.", false);
-                } else if self.phase == Phase::Changing {
+                } else if self.phase == Phase::Waiting {
                     self.phase = Phase::Idle;
                 }
             }
@@ -371,10 +352,14 @@ impl Talk {
         if self.phase != Phase::Idle || !self.chat {
             return;
         }
-        if let Some(text) = self.queue.pop_front() {
-            self.prompt(text, true);
-        } else if self.closed {
-            self.quit();
+        match self.queue.pop_front() {
+            Some(Queued::Prompt(prompt)) => self.prompt(prompt, true),
+            Some(Queued::Inspect(topic)) => {
+                self.phase = Phase::Waiting;
+                self.acts.push(Out::Send(Command::Inspect(topic)));
+            }
+            None if self.closed => self.quit(),
+            None => {}
         }
     }
 
@@ -419,9 +404,9 @@ impl Talk {
         if matches!(self.phase, Phase::Opening | Phase::Idle) {
             self.prompt(prompt, !self.interactive);
         } else {
-            self.queue.push_back(prompt);
-            if self.phase == Phase::Changing && self.interactive {
-                self.say("  queued until the agent confirms the change");
+            self.queue.push_back(Queued::Prompt(prompt));
+            if self.phase == Phase::Waiting && self.interactive {
+                self.say("  queued until the agent responds");
             } else if self.interactive {
                 self.say("  queued until this turn ends (/steer adds it to the turn now)");
             }
@@ -457,6 +442,13 @@ impl Talk {
             Typed::Interrupt if matches!(phase, Phase::Sent | Phase::Working) => self.interrupt(),
             Typed::Interrupt => self.say("  Nothing is running."),
             Typed::Steer(text) if text.is_empty() => self.say("  /steer takes a message, like /steer use the v2 API"),
+            Typed::Inspect(topic) => {
+                self.queue.push_back(Queued::Inspect(topic));
+                if !idle && self.interactive {
+                    self.say("  queued until the agent is ready");
+                }
+                self.next();
+            }
             Typed::Checkpoints => {
                 if self.checkpoints.is_empty() {
                     self.say("  No completed turns in this chat yet.");
@@ -478,7 +470,7 @@ impl Talk {
             }
             Typed::Mode(id) => match args::runtime_mode(&id) {
                 Ok(mode) => {
-                    self.phase = Phase::Changing;
+                    self.phase = Phase::Waiting;
                     self.acts.push(Out::Send(Command::SetMode(mode)));
                 }
                 Err(why) => self.invalid_command(&why),
@@ -487,7 +479,7 @@ impl Talk {
                 self.invalid_command("/model takes a name. See gxm agents models.");
             }
             Typed::Model(name) => {
-                self.phase = Phase::Changing;
+                self.phase = Phase::Waiting;
                 self.acts.push(Out::Send(Command::SetModel(name)));
             }
             Typed::Compact => {
@@ -511,7 +503,7 @@ impl Talk {
                 self.acts.push(Out::Exit(Ok(())));
                 return;
             }
-            Phase::Sent | Phase::Working | Phase::Changing | Phase::Idle => {}
+            Phase::Sent | Phase::Working | Phase::Waiting | Phase::Idle => {}
         }
         match self.queue.len() {
             0 => {}

@@ -5,11 +5,13 @@ use base64::Engine as _;
 use serde_json::{Value, json};
 
 use super::super::session::{Protocol, Said};
-use super::super::{Catalog, Command, Ending, Event, FileEdit, RuntimeMode, Usage};
+use super::super::{Catalog, Command, Ending, Event, FileEdit, Inspection, RuntimeMode, Usage};
 use super::control::Controls;
+use super::inspect;
 use super::{INIT_ID, initialize, mode, result};
 
-enum Setting {
+enum Control {
+    Inspect(Inspection),
     Mode(RuntimeMode),
     Model(String),
 }
@@ -29,7 +31,7 @@ pub(super) struct Stream {
     current: Option<String>,
     preview: Option<String>,
     catalog: Option<Catalog>,
-    changing: Option<(String, Setting)>,
+    waiting: Option<(String, Control)>,
     change_id: u64,
     wrote_text: bool,
 }
@@ -51,7 +53,7 @@ impl Stream {
             current: None,
             preview: None,
             catalog: None,
-            changing: None,
+            waiting: None,
             change_id: 0,
             wrote_text: false,
         }
@@ -118,10 +120,12 @@ impl Stream {
                 }
                 self.message(prompt, false)
             }
-            Some(id) if self.changing.as_ref().is_some_and(|(key, _)| key == id) => {
-                let Some((_, setting)) = self.changing.take() else { return Vec::new() };
+            Some(id) if self.waiting.as_ref().is_some_and(|(key, _)| key == id) => {
+                let Some((_, setting)) = self.waiting.take() else { return Vec::new() };
                 let event = if reply["subtype"] == "success" {
                     self.changed(setting, &reply["response"])
+                } else if let Control::Inspect(topic) = setting {
+                    Event::ReportFailed(format!("{} unavailable. {}", topic.label(), reason()))
                 } else {
                     Event::SettingRejected(reason())
                 };
@@ -131,13 +135,14 @@ impl Stream {
         }
     }
 
-    fn changed(&mut self, setting: Setting, reply: &Value) -> Event {
+    fn changed(&mut self, setting: Control, reply: &Value) -> Event {
         match setting {
-            Setting::Model(model) => {
+            Control::Inspect(topic) => Event::Report(inspect::report(topic, reply)),
+            Control::Model(model) => {
                 self.model = (model != "default").then(|| model.clone());
                 Event::ModelChanged(model)
             }
-            Setting::Mode(requested) => {
+            Control::Mode(requested) => {
                 let actual = runtime(&reply["mode"]).unwrap_or(requested);
                 self.requested = actual;
                 if actual == requested {
@@ -153,11 +158,11 @@ impl Stream {
         }
     }
 
-    fn change(&mut self, setting: Setting, request: &Value) -> Vec<Said> {
+    fn change(&mut self, setting: Control, request: &Value) -> Vec<Said> {
         self.change_id += 1;
         let key = format!("gxm-change-{}", self.change_id);
         let reply = control(&key, request);
-        self.changing = Some((key, setting));
+        self.waiting = Some((key, setting));
         vec![reply]
     }
 
@@ -269,11 +274,8 @@ impl Protocol for Stream {
                     v["description"].as_str().or_else(|| v["summary"].as_str()).unwrap_or("Background task");
                 vec![Said::Event(Event::Progress(description.to_owned()))]
             }
-            (Some("rate_limit_event"), _) if v["rate_limit_info"]["status"] == "rejected" => {
-                let reset =
-                    v["rate_limit_info"]["resetsAt"].as_i64().and_then(|ts| jiff::Timestamp::from_second(ts).ok());
-                let when = reset.map_or_else(String::new, |ts| format!(" Resets at {ts}."));
-                vec![Said::Event(Event::Warning(format!("Claude usage limit reached.{when}")))]
+            (Some("rate_limit_event"), _) => {
+                inspect::warning(&v["rate_limit_info"]).into_iter().map(|w| Said::Event(Event::Warning(w))).collect()
             }
             (Some("stream_event"), _) if root => self.partial(&v["event"]),
             (Some("assistant"), _) if root => {
@@ -293,8 +295,8 @@ impl Protocol for Stream {
     }
 
     fn command(&mut self, command: Command) -> Vec<Said> {
-        if self.changing.is_some() && !matches!(command, Command::Answer(..)) {
-            return vec![Said::Event(Event::Warning("Wait for Claude Code to confirm the change.".into()))];
+        if self.waiting.is_some() && !matches!(command, Command::Answer(..)) {
+            return vec![Said::Event(Event::Warning("Wait for Claude Code to respond.".into()))];
         }
         match command {
             Command::Answer(id, answer) => self.pending.answer(id, answer),
@@ -304,6 +306,7 @@ impl Protocol for Stream {
             }
             Command::Steer(prompt) => self.message(prompt, true),
             Command::Compact => self.message("/compact".to_owned(), false),
+            Command::Inspect(topic) => self.change(Control::Inspect(topic), &inspect::request(topic)),
             Command::SetMode(requested) => {
                 if self.catalog.as_ref().is_some_and(|catalog| !catalog.modes.contains(&requested)) {
                     return vec![Said::Event(Event::SettingRejected(format!(
@@ -311,7 +314,7 @@ impl Protocol for Stream {
                         requested.name()
                     )))];
                 }
-                self.change(Setting::Mode(requested), &json!({"subtype":"set_permission_mode","mode":mode(requested)}))
+                self.change(Control::Mode(requested), &json!({"subtype":"set_permission_mode","mode":mode(requested)}))
             }
             Command::SetModel(name) => {
                 let Some(catalog) = &self.catalog else {
@@ -322,7 +325,7 @@ impl Protocol for Stream {
                     return vec![Said::Event(Event::SettingRejected(why))];
                 }
                 let request = json!({"subtype":"set_model","model":id});
-                self.change(Setting::Model(name), &request)
+                self.change(Control::Model(name), &request)
             }
         }
     }

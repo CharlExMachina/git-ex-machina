@@ -8,7 +8,7 @@ use super::{Ask, AskId, Command, Ending, Event};
 pub enum State {
     Starting,
     Working,
-    Changing,
+    Waiting,
     Idle,
     Stopping { close: bool, sent: bool },
     Ended(Ending),
@@ -110,7 +110,7 @@ impl Machine {
         self.steers.clear();
         match &mut self.state {
             State::Stopping { close: closing, .. } => *closing |= close,
-            State::Changing => self.end(Ending::Stopped, out),
+            State::Waiting => self.end(Ending::Stopped, out),
             State::Idle if close => self.end(Ending::Completed, out),
             State::Idle | State::Ended(_) => {}
             State::Starting | State::Working => {
@@ -162,6 +162,10 @@ impl Machine {
                 out.push(warning("The turn is no longer running. Your message was not sent."));
                 return;
             }
+            Command::Inspect(_) if self.state != State::Idle => {
+                out.push(Effect::Emit(Event::ReportFailed("Wait for this turn to finish first.".into())));
+                return;
+            }
             Command::SetMode(_) | Command::SetModel(_) if self.state != State::Idle => {
                 out.push(Effect::Emit(Event::SettingRejected(
                     "Wait for this turn to finish before changing settings.".into(),
@@ -171,14 +175,16 @@ impl Machine {
             _ => {}
         }
         let begins_turn = matches!(command, Command::Prompt(_) | Command::Compact);
-        let changing = matches!(command, Command::SetMode(_) | Command::SetModel(_));
+        let inspecting = matches!(command, Command::Inspect(_));
+        let waiting = inspecting || matches!(command, Command::SetMode(_) | Command::SetModel(_));
         let said = self.protocol.command(command);
-        if changing {
+        if waiting {
             if let [Said::Event(Event::Warning(why))] = &said[..] {
-                out.push(Effect::Emit(Event::SettingRejected(why.clone())));
+                let rejected = if inspecting { Event::ReportFailed } else { Event::SettingRejected };
+                out.push(Effect::Emit(rejected(why.clone())));
                 return;
             }
-            self.state = State::Changing;
+            self.state = State::Waiting;
         }
         if begins_turn {
             if let [Said::Event(Event::Warning(why))] = &said[..] {
@@ -198,8 +204,8 @@ impl Machine {
                         *sent = true;
                         self.interrupt(out);
                     }
-                    State::Changing => {
-                        self.end(Ending::Failed("The provider started a turn during a settings change.".into()), out);
+                    State::Waiting => {
+                        self.end(Ending::Failed("The provider started a turn during a control request.".into()), out);
                         break;
                     }
                     State::Starting | State::Idle => {
@@ -243,8 +249,12 @@ impl Machine {
                 Said::Event(e) => {
                     match &e {
                         Event::Started { .. } => self.started = true,
-                        Event::ModeChanged(_) | Event::ModelChanged(_) | Event::SettingRejected(_)
-                            if self.state == State::Changing =>
+                        Event::ModeChanged(_)
+                        | Event::ModelChanged(_)
+                        | Event::SettingRejected(_)
+                        | Event::Report(_)
+                        | Event::ReportFailed(_)
+                            if self.state == State::Waiting =>
                         {
                             self.state = State::Idle;
                         }
@@ -278,8 +288,8 @@ pub fn step(m: &mut Machine, input: Input) -> Vec<Effect> {
         Input::Command(command) => m.command(command, &mut out),
         Input::Interrupt => m.stop(!m.ongoing, &mut out),
         Input::Stop | Input::Close => m.stop(true, &mut out),
-        Input::Deadline if m.state == State::Changing => {
-            m.end(Ending::Failed("Timed out waiting for the agent to confirm the change.".into()), &mut out);
+        Input::Deadline if m.state == State::Waiting => {
+            m.end(Ending::Failed("Timed out waiting for the agent to confirm the request.".into()), &mut out);
         }
         Input::Deadline => m.end(Ending::Failed("Timed out waiting for the agent to start.".into()), &mut out),
         Input::Failed(why) => m.end(Ending::Failed(why), &mut out),

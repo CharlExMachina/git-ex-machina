@@ -11,6 +11,7 @@
 mod asks;
 mod children;
 mod conversation;
+mod inspect;
 
 use std::path::Path;
 

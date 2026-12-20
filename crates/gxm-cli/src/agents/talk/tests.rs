@@ -340,3 +340,21 @@ fn closing_input_declines_what_is_still_asked() {
     let (_, acts) = feed(&mut t, vec![ev(Event::TurnEnded(Ending::Completed)), ev(Event::Ended(Ending::Completed))]);
     assert_eq!(acts, [Out::Stop, Out::Exit(Ok(()))]);
 }
+
+#[test]
+fn a_pipeline_waits_for_native_reports_without_prompting_the_model() {
+    use gxm_core::harness::{Inspection, Report};
+    let mut t = talk(Harness::Codex, true, false, true);
+    let (_, acts) = feed(&mut t, vec![typed("/usage"), typed("/skills"), typed("/mcp"), Input::Closed]);
+    assert!(acts.is_empty(), "{acts:?}");
+    let (_, acts) = feed(&mut t, vec![started(), ev(Event::TurnEnded(Ending::Completed))]);
+    assert_eq!(acts, [Out::Send(Command::Inspect(Inspection::Usage))]);
+    let (text, acts) = feed(&mut t, vec![ev(Event::Report(Report::Usage(vec![])))]);
+    assert!(text.contains("Usage limits · none reported"));
+    assert_eq!(acts, [Out::Send(Command::Inspect(Inspection::Skills))]);
+    let (text, acts) = feed(&mut t, vec![ev(Event::Report(Report::Skills(vec!["test-drive".into()])))]);
+    assert!(text.contains("test-drive"));
+    assert_eq!(acts, [Out::Send(Command::Inspect(Inspection::Servers))]);
+    let (_, acts) = feed(&mut t, vec![ev(Event::Report(Report::Servers(vec![])))]);
+    assert_eq!(acts, [Out::Stop]);
+}

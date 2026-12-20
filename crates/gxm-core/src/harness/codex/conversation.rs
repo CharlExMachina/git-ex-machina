@@ -11,10 +11,11 @@ use serde_json::{Value, json};
 
 use super::asks::{self, Asks, Kind};
 use super::children::Children;
+use super::inspect;
 use super::{already_initialized, client, initialized, policy, refusal};
 use crate::harness::event::{Change, Ending, Event, FileEdit, Tool, Usage};
 use crate::harness::session::{Protocol, Said};
-use crate::harness::{Catalog, Command, History, RuntimeMode, Start};
+use crate::harness::{Catalog, Command, History, Inspection, RuntimeMode, Start};
 
 /// Where the conversation is.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -34,9 +35,9 @@ enum Phase {
 }
 
 /// A request this side made, kept by its id until Codex answers it.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Call {
     Initialize,
+    Inspect(Inspection, inspect::Pages),
     Open,
     Turn,
     Compact,
@@ -125,6 +126,14 @@ impl Conversation {
 
     fn response(&mut self, call: Call, v: &Value) -> Vec<Said> {
         match (call, refusal(v)) {
+            (Call::Inspect(topic, _), Some(why)) => {
+                vec![event(Event::ReportFailed(format!("{} unavailable. {why}", topic.label())))]
+            }
+            (Call::Inspect(topic, pages), None) => match pages.read(topic, &v["result"]) {
+                inspect::Page::Ready(data) => vec![event(Event::Report(data))],
+                inspect::Page::Repeated => vec![event(Event::ReportFailed("Codex repeated a page of servers.".into()))],
+                inspect::Page::More(pages, cursor) => vec![self.inspect(topic, pages, Some(&cursor))],
+            },
             (Call::Initialize, None) => self.handshaken(),
             (Call::Initialize, Some(_)) if already_initialized(v) => self.handshaken(),
             (Call::Initialize | Call::Open, Some(why)) => self.fail(why),
@@ -313,7 +322,16 @@ impl Conversation {
         vec![self.asks.open(rpc, live.clone(), asked)]
     }
 
+    fn inspect(&mut self, topic: Inspection, page: inspect::Pages, cursor: Option<&str>) -> Said {
+        let (method, params) =
+            inspect::request(topic, self.thread.as_deref().unwrap_or_default(), &self.folder(), cursor);
+        self.call(Call::Inspect(topic, page), method, params)
+    }
+
     fn notification(&mut self, method: &str, p: &Value) -> Vec<Said> {
+        if method == "account/rateLimits/updated" {
+            return inspect::warning(&p["rateLimits"]).into_iter().map(warn).collect();
+        }
         let ours = self.thread.is_some() && p["threadId"].as_str() == self.thread.as_deref();
         let live = match &self.phase {
             Phase::Live(turn) => Some(turn.as_str()),
@@ -459,6 +477,7 @@ impl Protocol for Conversation {
                 _ => vec![warn("No turn is running to steer.")],
             },
             Command::Answer(id, answer) => self.asks.answer(id, &answer),
+            Command::Inspect(topic) => vec![self.inspect(topic, inspect::Pages::default(), None)],
             Command::SetModel(requested) => {
                 let Some(catalog) = &self.catalog else {
                     return vec![warn("Codex did not report its models.")];
