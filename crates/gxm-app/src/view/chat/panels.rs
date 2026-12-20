@@ -66,7 +66,7 @@ fn choice<S: Host>(
     if selected {
         b = b.child(icon(&icons::CHECK, 16.).color(t.accent));
     }
-    when(b, enabled).on_press(move |s: &mut S| s.act(&apply))
+    when(b, enabled, move |s: &mut S, _| s.act(&apply))
 }
 
 fn profiles<S: Host>(chat: &Chat, t: &Theme) -> Vec<El> {

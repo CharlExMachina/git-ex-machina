@@ -41,11 +41,10 @@ pub(super) fn empty<S: Host>(chat: &Chat, t: &Theme) -> El {
         ];
         for (i, (label, message)) in suggestions.into_iter().enumerate() {
             let b = ui::button(t, Variant::Secondary, None, label, None).key(format!("agent-suggestion-{i}"));
-            examples =
-                examples.child(super::when(b, chat.flow.prompt.text.is_empty()).on_press_tx(move |s: &mut S, tx| {
-                    s.act(|c| c.flow.prompt = rune::TextEdit::new(message));
-                    tx.focus("agent-prompt", false);
-                }));
+            examples = examples.child(super::when(b, chat.flow.prompt.text.is_empty(), move |s: &mut S, tx| {
+                s.act(|c| c.flow.prompt = rune::TextEdit::new(message));
+                tx.focus("agent-prompt", false);
+            }));
         }
         panel = panel.child(examples);
     }

@@ -36,7 +36,7 @@ impl Desk {
     }
 
     pub fn busy(&self) -> bool {
-        self.chats.values().any(|chat| chat.jobs.busy())
+        self.chats.values().any(|chat| chat.after.is_some() || chat.jobs.busy())
     }
 
     #[cfg(test)]
