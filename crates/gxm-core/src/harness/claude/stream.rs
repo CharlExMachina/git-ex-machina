@@ -11,6 +11,7 @@ use super::{INIT_ID, initialize, mode, result};
 
 pub(super) struct Stream {
     prompt: Option<String>,
+    delivery: super::delivery::Delivery,
     pub images: Vec<PathBuf>,
     pub edits: HashMap<String, (String, FileEdit)>,
     pending: Controls,
@@ -25,6 +26,7 @@ impl Stream {
     pub fn new(prompt: &str) -> Stream {
         Stream {
             prompt: Some(prompt.to_owned()),
+            delivery: Default::default(),
             images: Vec::new(),
             edits: HashMap::new(),
             pending: Controls::default(),
@@ -36,7 +38,7 @@ impl Stream {
         }
     }
 
-    fn message(&mut self, text: String) -> Vec<Said> {
+    fn message(&mut self, text: String, steer: bool) -> Vec<Said> {
         let content = if self.images.is_empty() {
             Value::String(text)
         } else {
@@ -49,9 +51,10 @@ impl Stream {
             }
             Value::Array(blocks)
         };
-        let message = json!({
+        let mut message = json!({
             "type":"user","message":{"role":"user","content":content},"parent_tool_use_id":null,
         });
+        self.delivery.stamp(&mut message, steer);
         vec![Said::Reply(message.to_string())]
     }
 
@@ -63,7 +66,7 @@ impl Stream {
                 if reply["subtype"] != "success" {
                     return vec![Said::TurnEnded(Ending::Failed(reason()))];
                 }
-                self.message(prompt)
+                self.message(prompt, false)
             }
             Some("gxm-mode") => {
                 let Some(requested) = self.changing.take() else { return Vec::new() };
@@ -142,6 +145,7 @@ impl Stream {
         self.preview = None;
         self.wrote_text = false;
         said.extend(result(frame));
+        self.delivery.hold_if_queued(&mut said);
         said
     }
 }
@@ -153,8 +157,15 @@ impl Protocol for Stream {
 
     fn line(&mut self, line: &str) -> Vec<Said> {
         let Ok(v) = serde_json::from_str::<Value>(line) else { return Vec::new() };
-        let root = !v["parent_tool_use_id"].is_string();
+        let root = !v["parent_tool_use_id"].is_string() && !v["agent_id"].is_string();
+        if root && !self.delivery.belongs(&v) {
+            if v["type"] == "control_request" {
+                return vec![super::control::error(&v["request_id"], "That turn is no longer active")];
+            }
+            return Vec::new();
+        }
         match (v["type"].as_str(), v["subtype"].as_str()) {
+            (Some("command_lifecycle"), _) => self.delivery.lifecycle(&v),
             (Some("control_request"), _) => self.pending.receive(&v),
             (Some("control_cancel_request"), _) => self.pending.cancel(&v),
             (Some("control_response"), _) => self.response(&v["response"]),
@@ -186,18 +197,20 @@ impl Protocol for Stream {
 
     fn interrupt(&mut self) -> Vec<Said> {
         self.pending.clear();
-        vec![control("gxm-interrupt", &json!({"subtype":"interrupt"}))]
+        self.delivery.interrupt();
+        vec![control("gxm-interrupt", &json!({"subtype":"interrupt","cancel_queued":true}))]
     }
 
     fn command(&mut self, command: Command) -> Vec<Said> {
+        if self.changing.is_some() && !matches!(command, Command::Answer(..)) {
+            return vec![Said::Event(Event::Warning("Wait for Claude Code to confirm the permission change.".into()))];
+        }
         match command {
             Command::Answer(id, answer) => self.pending.answer(id, answer),
-            Command::Prompt(prompt) | Command::Steer(prompt) => self.message(prompt),
-            Command::Compact => self.message("/compact".to_owned()),
+            Command::Prompt(prompt) => self.message(prompt, false),
+            Command::Steer(prompt) => self.message(prompt, true),
+            Command::Compact => self.message("/compact".to_owned(), false),
             Command::SetMode(requested) => {
-                if self.changing.is_some() {
-                    return vec![Said::Event(Event::Warning("A permission change is pending.".into()))];
-                }
                 self.changing = Some(requested);
                 vec![control("gxm-mode", &json!({"subtype":"set_permission_mode","mode":mode(requested)}))]
             }

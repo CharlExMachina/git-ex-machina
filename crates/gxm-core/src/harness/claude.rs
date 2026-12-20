@@ -17,6 +17,7 @@ use crate::env::Env;
 #[cfg(test)]
 mod contract;
 mod control;
+mod delivery;
 mod stream;
 
 use stream::Stream;
@@ -115,8 +116,15 @@ impl Driver for ClaudeCode {
     fn launch(&self, start: &Start) -> (Vec<String>, Box<dyn Protocol>) {
         let mut args: Vec<String> = STREAM.iter().map(|a| (*a).to_owned()).collect();
         args.extend(
-            ["--permission-prompt-tool", "stdio", "--include-partial-messages", "--permission-mode", mode(start.mode)]
-                .map(str::to_owned),
+            [
+                "--permission-prompt-tool",
+                "stdio",
+                "--include-partial-messages",
+                "--replay-user-messages",
+                "--permission-mode",
+                mode(start.mode),
+            ]
+            .map(str::to_owned),
         );
         if start.mode == RuntimeMode::FullAccess {
             args.push("--allow-dangerously-skip-permissions".to_owned());

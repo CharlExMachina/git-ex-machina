@@ -94,3 +94,61 @@ fn a_follow_up_reuses_the_thread_and_only_its_own_result_can_end_it() {
     );
     assert_eq!(s.line(result), [Said::TurnEnded(Ending::Completed)]);
 }
+
+#[test]
+fn a_queued_steer_can_start_after_the_result_for_the_first_prompt() {
+    let mut s = Stream::new("First");
+    s.open();
+    let user = response(&s.line(
+        r#"{"type":"control_response","response":{"subtype":"success","request_id":"gxm-initialize","response":{}}}"#,
+    ));
+    let first = &user["uuid"];
+    s.line(&json!({"type":"system","subtype":"init","session_id":"id","user_message_uuid":first}).to_string());
+    let steer = response(&s.command(Command::Steer("Change of plan".into())));
+    let second = &steer["uuid"];
+    s.line(&json!({"type":"command_lifecycle","command_uuid":second,"state":"queued"}).to_string());
+    let first_result =
+        json!({"type":"result","subtype":"success","user_message_uuid":first,"session_id":"id"}).to_string();
+    let events = s.line(&first_result);
+    assert!(!events.iter().any(|s| matches!(s, Said::TurnEnded(_))), "the provider has an unread steer");
+    assert_ne!(first, second);
+    assert_eq!(steer["priority"], "next");
+    s.line(&json!({"type":"command_lifecycle","command_uuid":second,"state":"started"}).to_string());
+    s.line(&json!({"type":"system","subtype":"init","session_id":"id","user_message_uuids":[second]}).to_string());
+    assert!(s.line(&first_result).is_empty(), "ignore a late result");
+    let end =
+        s.line(&json!({"type":"result","subtype":"success","user_message_uuid":second,"session_id":"id"}).to_string());
+    assert_eq!(end.last(), Some(&Said::TurnEnded(Ending::Completed)));
+}
+
+#[test]
+fn a_refused_steer_is_visible_and_finishes_the_waiting_turn() {
+    let mut s = Stream::new("First");
+    let sent = response(&s.command(Command::Steer("Later".into())));
+    let held = s.line(r#"{"type":"result","subtype":"success"}"#);
+    assert!(held.contains(&Said::AwaitTurn));
+    let refused =
+        s.line(&json!({"type":"command_lifecycle","state":"refused","command_uuid":sent["uuid"]}).to_string());
+    assert!(matches!(&refused[..], [Said::Event(Event::Warning(_)), Said::TurnEnded(Ending::Completed)]));
+}
+
+#[test]
+fn a_late_control_request_cannot_block_or_ask_on_a_different_turn() {
+    let mut s = Stream::new("Now");
+    let stale = json!({"type":"control_request","request_id":"r","user_message_uuid":"old",
+        "request":{"subtype":"can_use_tool","tool_name":"Write","input":{}}});
+    let reply = response(&s.line(&stale.to_string()));
+    assert_eq!(reply["response"]["request_id"], "r");
+    assert_eq!(reply["response"]["subtype"], "error");
+}
+
+#[test]
+fn no_prompt_runs_with_uncertain_permissions() {
+    let mut s = Stream::new("First");
+    let mode = response(&s.command(Command::SetMode(RuntimeMode::ApprovalRequired)));
+    let events = s.command(Command::Prompt("Next".into()));
+    assert!(matches!(&events[..], [Said::Event(Event::Warning(_))]));
+    let refusal = json!({"type":"control_response","response":{"subtype":"error","request_id":mode["request_id"],"error":"disabled"}});
+    assert_eq!(s.line(&refusal.to_string()), [Said::Event(Event::Warning("disabled".into()))]);
+    assert_eq!(response(&s.command(Command::Prompt("After refusal".into())))["message"]["content"], "After refusal");
+}

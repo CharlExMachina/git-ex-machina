@@ -40,6 +40,7 @@ pub enum Said {
     Event(Event),
     /// The provider has registered this turn and can now receive an interrupt.
     TurnStarted,
+    AwaitTurn,
     TurnEnded(Ending),
 }
 
@@ -171,6 +172,10 @@ impl Machine {
                 }
                 // A late handshake must not send the first prompt after Stop.
                 _ if matches!(self.state, State::Stopping { .. }) => {}
+                Said::AwaitTurn => {
+                    self.resolve_all(out);
+                    self.state = State::Starting;
+                }
                 Said::Reply(line) => out.push(Effect::Write(line)),
                 Said::Event(Event::Resolved(id)) => self.resolve(id, out),
                 Said::Event(e) => {

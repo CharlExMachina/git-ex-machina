@@ -96,7 +96,7 @@ impl Controls {
     }
 }
 
-fn error(id: &Value, why: &str) -> Said {
+pub(super) fn error(id: &Value, why: &str) -> Said {
     Said::Reply(
         json!({"type":"control_response","response":{"subtype":"error","request_id":id,"error":why}}).to_string(),
     )
