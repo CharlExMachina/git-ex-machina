@@ -17,11 +17,12 @@ pub mod local;
 pub mod model;
 pub mod notes;
 
+use std::collections::HashMap;
 use std::sync::Arc;
 
 use crate::env::Env;
 use crate::remote::{Provider, Remote};
-use model::{Pull, PullSummary, Submission, User};
+use model::{JobId, Pull, PullSummary, Submission, User};
 
 /// A provider's API for one repository.
 pub trait Forge: Send + Sync {
@@ -32,6 +33,18 @@ pub trait Forge: Send + Sync {
     fn pulls(&self) -> Result<Vec<PullSummary>, ForgeError>;
     /// One pull request in full.
     fn pull(&self, number: u64) -> Result<Pull, ForgeError>;
+    /// Every open pull request in full, drafts included, oldest first.
+    fn open_pulls(&self) -> Result<Vec<Pull>, ForgeError>;
+    /// Of `branches`, those a pull request came from: open, merged or closed, here or in the
+    /// repository this one was forked from. The viewer's own from a fork count too.
+    fn proposed(&self, branches: &[&str]) -> Result<Vec<String>, ForgeError>;
+    /// The merged pull request that brought each of `commits` into the repository, for those
+    /// one did.
+    fn landed_by(&self, commits: &[&str]) -> Result<HashMap<String, u64>, ForgeError>;
+    /// Runs one failed check's job again (see [`Check::rerunnable`](model::Check::rerunnable)).
+    fn rerun_check(&self, job: &JobId) -> Result<(), ForgeError>;
+    /// Runs `pull`'s failed checks again, and only those.
+    fn rerun_failed(&self, pull: &Pull) -> Result<(), ForgeError>;
     /// Sends a review of `pull`, comments and replies included, as one review.
     fn submit(&self, pull: &Pull, review: &Submission) -> Result<(), ForgeError>;
     /// Squashes `pull` into its base as one commit with this message, provided its branch is

@@ -124,6 +124,138 @@ fn someone_signs_in_to_github_from_the_terminal() {
 }
 
 #[test]
+fn someone_reads_their_open_work_from_the_terminal() {
+    let w = World::new();
+    let m = gxm_world::fixtures::mockup(&w);
+
+    // Reviews asked of Ana, her own pull requests and the worktree with none yet, each oldest
+    // first, with why each is stuck; then every checkout. Exactly: the world's clock is fixed.
+    let work = gxm(&w, &["work", &m.atlas_web.display().to_string()]);
+    gxm_world::golden(&Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/goldens/atlas-web-work.txt"), &work);
+    assert!(work.starts_with("atlas-web · 3 to review · 4 yours · 1 worktree with no PR yet\n"), "{work}");
+    assert!(!work.contains("Fix avatar cache eviction"), "#129 merged, so it isn't listed:\n{work}");
+
+    // A stacked pull request's checkout reads against the branch it merges into, which moved on
+    // since. A fork's pull request from a branch of the same name claims no checkout.
+    use gxm_world::fixtures::{ANA, KENJI};
+    use gxm_world::hub::{self, Person, PullData};
+    let r = w.repo("github.com", "studio", "calc");
+    let at = |h| w.ago(gxm_world::hours(h));
+    r.commit(ANA, at(50), "Start the calculator", &["src/lexer.rs"]);
+    r.push("main");
+    r.branch("feat/tokens");
+    r.commit(KENJI, at(40), "Read number tokens", &["src/lexer.rs"]);
+    r.push("feat/tokens");
+    r.branch("feat/parse");
+    let parse = r.commit(ANA, at(30), "Parse sums", &["src/parser.rs"]);
+    r.push("feat/parse");
+    r.git(&["checkout", "--quiet", "--detach", "origin/feat/tokens"]);
+    let spans = r.commit(KENJI, at(20), "Track token spans", &["src/spans.rs"]);
+    r.git(&["push", "--quiet", "origin", "HEAD:refs/heads/feat/tokens"]);
+    r.checkout("main");
+    r.git(&["worktree", "add", "--quiet", &w.root().join("parse").display().to_string(), "feat/parse"]);
+    let pull = |number, author: Person, fork_owner, head_sha: &str, base: &str| PullData {
+        number,
+        title: format!("Pull {number}"),
+        body: String::new(),
+        merged: false,
+        draft: false,
+        author,
+        fork_owner,
+        head_ref: if number == 1 { "feat/tokens" } else { "feat/parse" }.to_owned(),
+        head_sha: head_sha.to_owned(),
+        base_ref: base.to_owned(),
+        merge_commit: None,
+        created: at(30 - number as i64),
+        commits: 1,
+        requested: Vec::new(),
+        reviews: Vec::new(),
+        comments: Vec::new(),
+        threads: Vec::new(),
+        checks: Vec::new(),
+    };
+    let add = |p: PullData| w.hub().add_pull("studio", "calc", p);
+    add(pull(1, hub::KENJI, None, &spans, "main"));
+    add(pull(2, hub::ANA, None, &parse, "feat/tokens"));
+    add(pull(3, hub::LEA, Some("lea"), &parse, "main"));
+    let calc = r.path().display().to_string();
+    let checkout = |out: &str| {
+        let rows = out.split("\nCHECKOUTS\n").nth(1).unwrap_or_default();
+        let row = rows.lines().find(|l| l.split_whitespace().nth(1) == Some("parse")).unwrap_or_default();
+        row.split_whitespace().collect::<Vec<_>>().join(" ")
+    };
+    let stacked = gxm(&w, &["work", &calc]);
+    assert!(checkout(&stacked).contains("parse feat/parse · #2 clean · 1 behind feat/tokens "), "{stacked}");
+    // Opened into main too, the checkout is no one pull request's: it reads against main.
+    add(pull(4, hub::ANA, None, &parse, "main"));
+    let twice = gxm(&w, &["work", &calc]);
+    assert!(checkout(&twice).contains("parse feat/parse clean · up to date "), "{twice}");
+
+    // Lea asks #2 for changes and comments since, only a team is asked to review #4, and the drive
+    // with another worktree isn't plugged in. It says each, offers no merge, and reads the rest.
+    let hub = w.hub();
+    hub.edit_pull("studio", "calc", 2, |p| {
+        p.review(hub::LEA, hub::Verdict::RequestChanges, at(9));
+        p.review(hub::LEA, hub::Verdict::Comment, at(8));
+    });
+    hub.request_team("studio", "calc", 4, "design", at(25));
+    for name in ["usb", "spike"] {
+        let path = w.root().join(name).display().to_string();
+        r.git(&["worktree", "add", "--quiet", "-b", name, &path]);
+    }
+    r.git(&["worktree", "lock", &w.root().join("usb").display().to_string()]);
+    std::fs::remove_dir_all(w.root().join("usb")).unwrap();
+    let odd = gxm(&w, &["work", &calc]);
+    for said in [
+        "Lea asked for changes · worktree",
+        "→ [Changes asked]",
+        "waiting on the design team",
+        "Waiting on the design team's review for 1 day",
+        "unavailable · its folder isn't there (locked)",
+        "WORKTREES WITH NO PR YET",
+        "spike · → Open PR",
+    ] {
+        assert!(odd.contains(said), "it doesn't say {said:?}:\n{odd}");
+    }
+    assert!(!odd.contains("→ Merge") && !odd.contains("No one is asked"), "{odd}");
+
+    // GitHub won't say which branches had a pull request: the rest is still there, no worktree is
+    // said to have none, and scripts get the error.
+    let work_with = |api: &str| {
+        let out = Command::new(env!("CARGO_BIN_EXE_gxm"))
+            .args(["work", &calc])
+            .envs(w.env().child_vars())
+            .env("GXM_GITHUB_API", api)
+            .current_dir(w.code())
+            .output();
+        out.unwrap_or_else(|e| panic!("gxm work: {e}"))
+    };
+    hub.script("Proposed", Some(r#"{"errors":[{"message":"Something went wrong"}]}"#));
+    let partial = work_with(&w.env().forge.github_api);
+    let out = String::from_utf8_lossy(&partial.stdout);
+    assert!(!partial.status.success(), "{out}");
+    assert!(String::from_utf8_lossy(&partial.stderr).contains("GitHub: Something went wrong"));
+    assert!(out.contains("Pull 2") && out.contains("LOCAL WORKTREES") && out.contains("worktree spike"), "{out}");
+    assert!(!out.contains("no PR yet") && !out.contains("Open PR"), "{out}");
+
+    // A provider outage still leaves the local data usable, with an error for scripts.
+    let unavailable = work_with(&format!("{}/offline", w.env().forge.github_api));
+    let out = String::from_utf8_lossy(&unavailable.stdout);
+    assert!(!unavailable.status.success(), "{out}");
+    assert!(String::from_utf8_lossy(&unavailable.stderr).contains("GitHub"));
+    assert!(out.contains("LOCAL WORKTREES") && out.contains("feat/parse"), "{out}");
+    assert!(!out.contains("Open PR"));
+
+    // Signed out, the worktrees are still there: git knows them.
+    w.sign_out();
+    let local = gxm(&w, &["work", &m.atlas_web.display().to_string()]);
+    assert!(local.contains("not connected to the provider: worktrees only"), "{local}");
+    assert!(local.contains("Colour the count by the oldest pull request"), "{local}");
+    assert!(local.contains("LOCAL WORKTREES"), "{local}");
+    assert!(!local.contains("no PR yet") && !local.contains("Open PR") && !local.contains("0 to review"), "{local}");
+}
+
+#[test]
 fn someone_reads_the_settings_of_a_repository_and_tidies_its_merged_branches_from_the_terminal() {
     let w = World::new();
     let m = gxm_world::fixtures::mockup(&w);
@@ -146,8 +278,15 @@ fn someone_reads_the_settings_of_a_repository_and_tidies_its_merged_branches_fro
             "✓ feature/graph-virtualization local and origin #128 merged",
             "✓ sidebar-spring local same changes, rebased",
             "✓ tune/brass-light origin in the default branch",
+            "· feat/split-memory origin #122 is still open",
             "· fix/avatar-cache local and origin #131 is still open",
+            "· graph/fade-merged local and origin #127 is still open",
+            "· graph/keep-lane-colours origin #135 is still open",
+            "· perf/avatar-loading local and origin #118 is still open",
             "· spike/canvas-text origin 1 commit not in the default branch",
+            "· ui/filter-count local and origin #133 is still open",
+            "· ui/sidebar-badges local 2 commits only on this computer",
+            "· ui/sync-group local and origin #132 is still open",
             "· wip/lane-colors local 2 commits only on this computer",
         ],
         "{tidy}"
@@ -157,9 +296,17 @@ fn someone_reads_the_settings_of_a_repository_and_tidies_its_merged_branches_fro
     let deleted = gxm(&w, &["tidy", &atlas, "--delete"]);
     assert!(deleted.ends_with("Deleted 3 branches\n"), "{deleted}");
     let remote = w.git(&w.remote("github.com", "studio", "atlas-web"), &["branch", "--format=%(refname:short)"]);
-    assert_eq!(remote.lines().collect::<Vec<_>>(), ["fix/avatar-cache", "main", "spike/canvas-text"]);
+    let open = ["graph/fade-merged", "perf/avatar-loading", "ui/filter-count", "ui/sync-group"];
+    let mut want_remote =
+        vec!["feat/split-memory", "fix/avatar-cache", "graph/keep-lane-colours", "main", "spike/canvas-text"];
+    want_remote.extend(open);
+    want_remote.sort_unstable();
+    assert_eq!(remote.lines().collect::<Vec<_>>(), want_remote);
     let local = w.git(&m.atlas_web, &["branch", "--format=%(refname:short)"]);
-    assert_eq!(local.lines().collect::<Vec<_>>(), ["fix/avatar-cache", "main", "wip/lane-colors"]);
+    let mut want_local = vec!["fix/avatar-cache", "main", "ui/sidebar-badges", "wip/lane-colors"];
+    want_local.extend(open);
+    want_local.sort_unstable();
+    assert_eq!(local.lines().collect::<Vec<_>>(), want_local);
     let again = gxm(&w, &["tidy", &atlas]);
     assert!(!again.contains('✓'), "nothing left to tidy:\n{again}");
 }
