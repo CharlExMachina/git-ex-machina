@@ -87,3 +87,8 @@ fn every_journey_is_tested() {
         assert!(tested.contains(&format!("fn {}()", j.name)), "journey {:?} has no test in tests/journeys.rs", j.name);
     }
 }
+
+#[test]
+fn agent_conversation() {
+    journey("agent_conversation");
+}

@@ -101,16 +101,15 @@ fn compact(w: &Worktree) -> String {
 pub fn menu(s: &App, t: &Theme) -> Vec<El> {
     let Some(work) = checkouts(s) else { return Vec::new() };
     let here = s.checkout_path();
-    let pulls = work.open.as_ref().map(|o| o.pulls.as_slice()).unwrap_or_default();
     let item = |w: &Worktree| {
-        let number = w.branch.as_deref().and_then(|b| pulls.iter().find(|p| p.summary.head_ref == b));
-        let conflicts = number.is_some_and(|p| work.conflict(p.summary.number).is_some());
+        let pull = work.for_checkout(w);
+        let conflicts = pull.is_some_and(|p| work.conflict(p.summary.number).is_some());
         let tone = if w.main { Tone::Quiet } else { w.tone(conflicts) };
         let on = here.as_ref() == Some(&w.path);
         let mut second = w.branch.clone().unwrap_or_else(|| "detached".to_owned());
         if w.main {
             second = s.env.tilde(&w.path);
-        } else if let Some(p) = number {
+        } else if let Some(p) = pull {
             second.push_str(&format!(" · #{}", p.summary.number));
         }
         let glyph = if w.main {

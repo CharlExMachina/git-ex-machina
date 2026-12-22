@@ -1,19 +1,22 @@
-//! Bring your own harness: git-ex-machina isn't an agent, it drives the one the person already
-//! uses (Claude Code, Codex) as T3 Code does, through the harness's own command-line tool.
-//!
-//! - [`available`] finds each known harness on the path and says whether it's usable: its
-//!   version, whether it's signed in, and why not when it isn't.
-//! - [`preferred`] is the one to use: the person's choice ([`prefer`]), else the first usable.
-//! - [`start`] runs a prompt in a folder (a worktree) as a [`Session`], whose [`Event`]s stream
-//!   in, the same for every harness, until it ends or the person [stops](Session::stop) it.
-//!
-//! Each harness is a [`Driver`]; adding one is a driver and a line in [`DRIVERS`]. Everything
-//! here starts processes or reads files, so it runs off the UI thread.
+//! Installed coding agents own sign-in, model calls and tools. Drivers translate requests
+//! and notifications. The session and its callers have no provider-specific wire logic.
 
+mod capabilities;
 mod claude;
 mod codex;
+pub mod display;
 mod event;
+mod failure;
+mod form;
+mod history;
+mod inspection;
+mod interaction;
+mod notice;
+mod outcome;
 mod probe;
+mod process;
+mod profile;
+mod redact;
 mod run;
 pub mod session;
 
@@ -21,13 +24,25 @@ use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
 
-pub use event::{Change, Ending, Event, FileEdit, Tool};
+pub use capabilities::{Capabilities, Capability};
+pub use event::{Change, Ending, Event, FileEdit, Step, StepStatus, TaskUpdate, Tool, Usage};
+pub use failure::{Cause, Failure};
+pub use history::{Archive, Exchange, PastSession, Transcript};
+pub use inspection::{Inspection, Limit, Report, Server};
+pub use interaction::{
+    Answer, ApprovalKind, Ask, AskId, Catalog, Choice, Command, Grants, History, Model, Prompt, Question, Request,
+    RuntimeMode, Start,
+};
+pub use notice::Notice;
+pub use outcome::{Tail, ToolEnd, ToolStatus};
+pub use process::{Startup, emergency_shutdown};
+pub use profile::{Profile, Settings, choice, configure, prefer, settings};
 pub use run::{Session, Wake};
 
 use crate::env::Env;
 
 /// A harness git-ex-machina knows how to drive.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
 pub enum Harness {
     ClaudeCode,
@@ -54,35 +69,12 @@ impl Harness {
         Harness::ALL.into_iter().find(|h| h.id() == id || h.driver().binary() == id)
     }
 
-    fn driver(self) -> &'static dyn Driver {
+    pub fn driver(self) -> &'static dyn Driver {
         match self {
             Harness::ClaudeCode => &claude::ClaudeCode,
             Harness::Codex => &codex::Codex,
         }
     }
-}
-
-/// Every driver, in the order settings lists them.
-pub const DRIVERS: [&dyn Driver; 2] = [&claude::ClaudeCode, &codex::Codex];
-
-/// How much an agent may do without asking, as T3 Code's runtime modes have it.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub enum RuntimeMode {
-    /// Reads and plans freely; anything that needs approval (a command, an edit outside what the
-    /// harness allows by itself) is declined, since no one is there to approve it.
-    #[default]
-    ApprovalRequired,
-    /// Edits and runs commands in the session's folder without asking.
-    FullAccess,
-}
-
-/// A prompt to run in a folder.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct Start {
-    /// Where the agent works: a worktree.
-    pub dir: PathBuf,
-    pub prompt: String,
-    pub mode: RuntimeMode,
 }
 
 /// One harness, as found on this computer.
@@ -111,7 +103,7 @@ pub enum Auth {
 impl HarnessStatus {
     /// Installed and signed in: it can run a prompt.
     pub fn usable(&self) -> bool {
-        self.path.is_some() && self.problem.is_none()
+        self.path.is_some() && self.problem.is_none() && matches!(self.auth, Auth::SignedIn(_))
     }
 
     pub fn installed(&self) -> bool {
@@ -119,89 +111,144 @@ impl HarnessStatus {
     }
 }
 
+/// How a provider selects a configuration directory for every invocation, including sign-in.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ConfigBinding {
+    Environment(&'static str),
+    Argument(&'static str),
+}
+
+impl ConfigBinding {
+    pub fn key(self) -> &'static str {
+        match self {
+            Self::Environment(name) | Self::Argument(name) => name,
+        }
+    }
+}
+
+pub type Prepared = (Vec<String>, Box<dyn session::Protocol>);
+
 /// What a driver knows about its harness.
 pub trait Driver: Send + Sync {
     fn harness(&self) -> Harness;
+    fn capabilities(&self) -> Capabilities;
+    /// Modes the adapter can express. The account or project can restrict these further.
+    fn modes(&self) -> &'static [RuntimeMode] {
+        &[RuntimeMode::ApprovalRequired]
+    }
+    fn check_mode(&self, mode: RuntimeMode) -> Result<(), String> {
+        if self.modes().contains(&mode) {
+            Ok(())
+        } else {
+            Err(format!("{} doesn't support {}.", self.name(), mode.name()))
+        }
+    }
+    fn archive(&self) -> Option<&dyn Archive> {
+        None
+    }
     /// `Claude Code`.
     fn name(&self) -> &'static str;
     /// The command on the path: `claude`.
     fn binary(&self) -> &'static str;
     /// How to install it, for a person who hasn't.
-    fn install_hint(&self) -> &'static str;
+    fn install_command(&self) -> &'static str;
+    fn install_hint(&self) -> String {
+        format!(
+            "Install it with `{}`, then sign in with `{} {}`.",
+            self.install_command(),
+            self.binary(),
+            self.login_args().join(" ")
+        )
+    }
+    fn login_args(&self) -> &'static [&'static str];
+    fn login_flags(&self) -> &'static [&'static str] {
+        &[]
+    }
+    /// Shell variables that would override a profile's own account or service.
+    fn account_variables(&self) -> &'static [&'static str];
+    fn config_binding(&self) -> ConfigBinding;
     /// Asks the harness at `program` for its version and whether it's signed in.
     fn probe(&self, env: &Env, program: &Path) -> HarnessStatus;
+    fn catalog(&self, env: &Env, program: &Path) -> Result<Catalog, String>;
+    /// Some agents report choices only in their handshake. Those drivers check before sending the prompt.
+    fn prepare(&self, _env: &Env, _program: &Path, start: &Start, _ongoing: bool) -> Result<Prepared, String> {
+        Ok(self.launch(start))
+    }
     /// The arguments that start a session for `start`, and the protocol that reads it.
     fn launch(&self, start: &Start) -> (Vec<String>, Box<dyn session::Protocol>);
 }
 
-/// Every known harness and whether it can be used here, in [`DRIVERS`] order.
+/// Status is passive. Fetching the full catalog is an explicit setup action.
 pub fn available(env: &Env) -> Vec<HarnessStatus> {
-    DRIVERS.iter().map(|d| status(env, *d)).collect()
-}
-
-/// The status of one harness.
-pub fn status(env: &Env, d: &dyn Driver) -> HarnessStatus {
-    match env.which(d.binary()) {
-        Some(program) => d.probe(env, &program),
-        None => HarnessStatus {
-            harness: d.harness(),
-            path: None,
-            version: None,
-            auth: Auth::Unknown,
-            problem: Some(format!("{} (`{}`) was not found on PATH. {}", d.name(), d.binary(), d.install_hint())),
-        },
+    match settings(env) {
+        Ok(s) => s.statuses(env),
+        Err(e) => Harness::ALL.map(|h| unavailable(h, e.clone())).into(),
     }
 }
 
-/// The harness to use: the one the person chose, while it's usable, else the first usable one.
+fn unavailable(harness: Harness, problem: String) -> HarnessStatus {
+    HarnessStatus { harness, path: None, version: None, auth: Auth::Unknown, problem: Some(problem) }
+}
+
+impl Settings {
+    pub fn statuses(&self, env: &Env) -> Vec<HarnessStatus> {
+        Harness::ALL.into_iter().map(|h| self.active(h).status(env)).collect()
+    }
+}
+
 pub fn preferred(env: &Env) -> Option<Harness> {
-    pick(choice(env), &available(env))
+    let saved = settings(env).ok()?;
+    pick(saved.preferred, &saved.statuses(env))
 }
 
 /// [`preferred`] over statuses already in hand.
 pub fn pick(chosen: Option<Harness>, statuses: &[HarnessStatus]) -> Option<Harness> {
     let usable = |h: Harness| statuses.iter().any(|s| s.harness == h && s.usable());
-    chosen.filter(|h| usable(*h)).or_else(|| statuses.iter().find(|s| s.usable()).map(|s| s.harness))
-}
-
-/// What's saved in `agents.json`.
-#[derive(Debug, Default, Serialize, Deserialize)]
-struct Saved {
-    preferred: Option<Harness>,
-}
-
-fn saved_at(env: &Env) -> PathBuf {
-    env.config_dir.join("agents.json")
-}
-
-/// The harness the person chose in settings, if they did.
-pub fn choice(env: &Env) -> Option<Harness> {
-    let path = saved_at(env);
-    env.off_ui_thread(&format_args!("reading {}", path.display()));
-    let text = std::fs::read_to_string(path).ok()?;
-    serde_json::from_str::<Saved>(&text).ok()?.preferred
-}
-
-/// Saves `harness` as the one to use, in the app's config.
-pub fn prefer(env: &Env, harness: Harness) -> Result<(), String> {
-    let path = saved_at(env);
-    env.off_ui_thread(&format_args!("writing {}", path.display()));
-    let say = |e: &dyn std::fmt::Display| format!("{}: {e}", path.display());
-    std::fs::create_dir_all(&env.config_dir).map_err(|e| say(&e))?;
-    let text = serde_json::to_string_pretty(&Saved { preferred: Some(harness) }).map_err(|e| say(&e))?;
-    std::fs::write(&path, text + "\n").map_err(|e| say(&e))
+    match chosen {
+        Some(h) => usable(h).then_some(h),
+        None => statuses.iter().find(|s| s.usable()).map(|s| s.harness),
+    }
 }
 
 /// Starts `harness` on `start`. Its events arrive on the returned [`Session`]; `wake` runs after
 /// each one lands (a window's waker, or nothing).
 pub fn start(env: &Env, harness: Harness, start: &Start, wake: Wake) -> Result<Session, String> {
-    let d = harness.driver();
-    let program = env
-        .which(d.binary())
-        .ok_or_else(|| format!("{} (`{}`) was not found on PATH. {}", d.name(), d.binary(), d.install_hint()))?;
-    if !start.dir.is_dir() {
-        return Err(format!("{} isn't a folder", start.dir.display()));
+    open(env, harness, start, wake, false)
+}
+
+/// Keep the provider connection open between turns. Send a prompt when TurnEnded arrives.
+pub fn connect(env: &Env, harness: Harness, start: &Start, wake: Wake) -> Result<Session, String> {
+    open(env, harness, start, wake, true)
+}
+
+fn open(env: &Env, harness: Harness, start: &Start, wake: Wake, ongoing: bool) -> Result<Session, String> {
+    let profile = settings(env)?.active(harness);
+    profile.open(env, start, wake, ongoing)
+}
+
+impl Profile {
+    pub fn status(&self, env: &Env) -> HarnessStatus {
+        match self.resolve(env) {
+            Ok((context, program)) => self.harness.driver().probe(&context, &program),
+            Err(problem) => unavailable(self.harness, problem),
+        }
     }
-    let (args, protocol) = d.launch(start);
-    run::spawn(env, harness, start, run::Launch { program, args, protocol }, wake)
+
+    pub fn open(&self, env: &Env, start: &Start, wake: Wake, ongoing: bool) -> Result<Session, String> {
+        let (context, program) = self.resolve(env)?;
+        let request = self.apply(start)?;
+        let driver = self.harness.driver();
+        driver.check_mode(request.mode)?;
+        driver.capabilities().check_start(&request, ongoing)?;
+        if let Some(id) = request.history.source() {
+            let archive = driver.archive().ok_or("This agent can't verify a saved conversation in this folder.")?;
+            if let Some(checkpoint) = request.history.checkpoint() {
+                archive.read(&context, &program, &request.dir, id)?.through(checkpoint)?;
+            } else {
+                archive.check_session(&context, &program, &request.dir, id)?;
+            }
+        }
+        let (args, protocol) = driver.prepare(&context, &program, &request, ongoing)?;
+        run::spawn(&context, self.harness, &request, run::Launch { program, args, protocol }, wake, ongoing)
+    }
 }

@@ -31,6 +31,29 @@ impl PullState {
     }
 }
 
+/// A branch name alone cannot identify a local checkout. A fork can use the same name.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub enum HeadRepository {
+    Here,
+    Fork(String),
+    #[default]
+    Unavailable,
+}
+
+impl PullSummary {
+    pub fn local_branch(&self) -> Option<&str> {
+        matches!(self.head_repo, HeadRepository::Here).then_some(&self.head_ref)
+    }
+
+    pub fn branch_label(&self) -> String {
+        match &self.head_repo {
+            HeadRepository::Here => self.head_ref.clone(),
+            HeadRepository::Fork(name) => format!("{name}:{}", self.head_ref),
+            HeadRepository::Unavailable => format!("{} (source unavailable)", self.head_ref),
+        }
+    }
+}
+
 /// A pull request as a list of them shows it: enough to find its commits in the history.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct PullSummary {
@@ -39,6 +62,8 @@ pub struct PullSummary {
     pub state: PullState,
     pub author: User,
     /// The branch it merges from, and the commit that branch is at.
+    #[serde(default)]
+    pub head_repo: HeadRepository,
     pub head_ref: String,
     pub head_sha: String,
     /// The branch it merges into.
@@ -58,14 +83,13 @@ pub struct Pull {
     pub body: String,
     pub created: Timestamp,
     pub commits: u32,
-    /// When its branch last moved: its newest commit's date. A review from before it is a
-    /// review of older code.
-    #[serde(default)]
-    pub pushed: Option<Timestamp>,
     pub mergeable: Mergeable,
     /// Who reviewed it, in the order they did, then who's still asked to.
     pub reviewers: Vec<Reviewer>,
+    /// All checks on this head. A failed page leaves this empty and records the error.
     pub checks: Vec<Check>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub checks_error: Option<String>,
     pub threads: Vec<Thread>,
     /// Reviews and comments, oldest first: what the Conversation tab lists and counts.
     pub conversation: Vec<Event>,
@@ -85,6 +109,9 @@ pub struct Reviewer {
     /// When they were last asked to review it, while they're still asked.
     #[serde(default)]
     pub requested_at: Option<Timestamp>,
+    /// The latest reviewed commit, including reviews beyond the conversation page.
+    #[serde(default)]
+    pub reviewed_commit: Option<String>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -109,6 +136,12 @@ pub struct Check {
     /// The workflow run it belongs to, whose failed jobs can be run again together.
     #[serde(default)]
     pub run: Option<String>,
+    /// That run's workflow, `CI`: what tells apart jobs of the same name in two workflows.
+    #[serde(default)]
+    pub workflow: Option<String>,
+    /// What started that run, `push` or `pull_request`: what tells apart one workflow's two runs.
+    #[serde(default)]
+    pub event: Option<String>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -148,7 +181,15 @@ pub struct Comment {
 /// An entry in a pull request's conversation.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Event {
-    Review { author: User, status: ReviewStatus, body: String, at: Timestamp },
+    Review {
+        author: User,
+        status: ReviewStatus,
+        body: String,
+        at: Timestamp,
+        /// The head the reviewer saw. Commit dates don't tell us when someone pushed.
+        #[serde(default)]
+        commit: Option<String>,
+    },
     Comment(Comment),
 }
 

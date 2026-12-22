@@ -425,8 +425,11 @@ impl Pulls {
                             // Set to delete merged branches here too: the local copy goes when it
                             // holds nothing the merge didn't take. Best effort: the merge stands.
                             let s = &pull.summary;
-                            if merged.is_ok() && gxm_core::local::read(&env, &repo).is_ok_and(|l| l.delete_merged) {
-                                gxm_core::tidy::after_merge(&env, &repo, &s.head_ref, &s.head_sha).ok();
+                            if merged.is_ok()
+                                && let Some(branch) = s.local_branch()
+                                && gxm_core::local::read(&env, &repo).is_ok_and(|l| l.delete_merged)
+                            {
+                                gxm_core::tidy::after_merge(&env, &repo, branch, &s.head_sha).ok();
                             }
                             merged
                         }

@@ -21,6 +21,7 @@ pub fn all() -> Vec<Journey> {
         crate::update::update_app(),
         crate::agents::agents_settings(),
         crate::work::work_queue(),
+        crate::chat::agent_conversation(),
     ]
 }
 

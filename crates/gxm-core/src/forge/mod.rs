@@ -17,6 +17,7 @@ pub mod local;
 pub mod model;
 pub mod notes;
 
+use std::collections::HashMap;
 use std::sync::Arc;
 
 use crate::env::Env;
@@ -34,6 +35,11 @@ pub trait Forge: Send + Sync {
     fn pull(&self, number: u64) -> Result<Pull, ForgeError>;
     /// Every open pull request in full, drafts included, oldest first.
     fn open_pulls(&self) -> Result<Vec<Pull>, ForgeError>;
+    /// Of `branches`, those a pull request came from: open, merged or closed.
+    fn proposed(&self, branches: &[&str]) -> Result<Vec<String>, ForgeError>;
+    /// The merged pull request that brought each of `commits` into the repository, for those
+    /// one did.
+    fn landed_by(&self, commits: &[&str]) -> Result<HashMap<String, u64>, ForgeError>;
     /// Runs one finished check again.
     fn rerun_check(&self, check: &Check) -> Result<(), ForgeError>;
     /// Runs `pull`'s failed checks again, and only those.

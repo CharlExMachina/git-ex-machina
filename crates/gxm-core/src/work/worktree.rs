@@ -7,6 +7,7 @@ use std::path::{Path, PathBuf};
 use jiff::Timestamp;
 
 use super::rules::Tone;
+use super::tracking::{self, Tracking};
 use crate::env::Env;
 use crate::git::{self, GitError};
 use crate::repo;
@@ -24,7 +25,7 @@ pub struct Worktree {
     pub head: Option<String>,
     /// HEAD's subject, when the branch has commits the base doesn't: what the work is.
     pub subject: Option<String>,
-    pub upstream: Option<String>,
+    pub upstream: Option<Tracking>,
     /// Files with uncommitted changes, and of those, the conflicted ones.
     pub changed: u32,
     pub conflicted: u32,
@@ -54,6 +55,13 @@ impl Worktree {
     /// Its state in a few words: `clean · 31 behind main`, `±3 files uncommitted`,
     /// `clean · 2 unpushed`, `2 conflicted files`.
     pub fn state(&self, base: &str) -> String {
+        self.state_against(base, Some(self.behind_base))
+    }
+
+    /// [`Worktree::state`] against another base, which has `behind` commits this checkout
+    /// doesn't: the base of the pull request it's for. Without them (git here doesn't have that
+    /// base), it says nothing about the base.
+    pub fn state_against(&self, base: &str, behind: Option<u32>) -> String {
         if self.conflicted > 0 {
             return plural(self.conflicted, "conflicted file", "conflicted files");
         }
@@ -64,10 +72,12 @@ impl Worktree {
             format!("{} unpushed", self.unpushed)
         } else if self.behind > 0 {
             format!("{} to pull", self.behind)
-        } else if self.behind_base > 0 {
-            format!("{} behind {base}", self.behind_base)
         } else {
-            "up to date".to_owned()
+            match behind {
+                Some(0) => "up to date".to_owned(),
+                Some(n) => format!("{n} behind {base}"),
+                None => return "clean".to_owned(),
+            }
         };
         format!("clean · {sync}")
     }
@@ -88,11 +98,11 @@ struct Listed {
 /// (prunable), left out.
 fn parse_list(out: &str) -> Vec<Listed> {
     let mut list = Vec::new();
-    for block in out.split("\n\n") {
+    for block in out.split("\0\0") {
         let mut path = None;
         let mut branch = None;
         let mut skip = false;
-        for line in block.lines() {
+        for line in block.split('\0') {
             if let Some(p) = line.strip_prefix("worktree ") {
                 path = Some(PathBuf::from(p));
             } else if let Some(b) = line.strip_prefix("branch ") {
@@ -110,16 +120,27 @@ fn parse_list(out: &str) -> Vec<Listed> {
 
 /// The repository's checkouts, the main one first, read against `base` (`origin/main`).
 pub fn list(env: &Env, repo: &Path, base: &str) -> Result<Vec<Worktree>, GitError> {
-    let out = git::run(env, repo, &["worktree", "list", "--porcelain"])?;
+    let out = git::run(env, repo, &["worktree", "list", "--porcelain", "-z"])?;
     let has_base = git::run(env, repo, &["rev-parse", "--verify", "--quiet", base]).is_ok();
+    let tracking = tracking::read(env, repo)?;
     parse_list(&out)
         .into_iter()
         .enumerate()
-        .map(|(i, l)| read(env, &l.path, i == 0, l.branch, has_base.then_some(base)))
+        .map(|(i, l)| {
+            let upstream = l.branch.as_ref().and_then(|b| tracking.get(b)).cloned();
+            read(env, &l.path, i == 0, l.branch, upstream, has_base.then_some(base))
+        })
         .collect()
 }
 
-fn read(env: &Env, path: &Path, main: bool, branch: Option<String>, base: Option<&str>) -> Result<Worktree, GitError> {
+fn read(
+    env: &Env,
+    path: &Path,
+    main: bool,
+    branch: Option<String>,
+    upstream: Option<Tracking>,
+    base: Option<&str>,
+) -> Result<Worktree, GitError> {
     let st = repo::status(env, path)?;
     let count =
         |args: &[&str]| -> u32 { git::run(env, path, args).ok().and_then(|n| n.trim().parse().ok()).unwrap_or(0) };
@@ -145,7 +166,7 @@ fn read(env: &Env, path: &Path, main: bool, branch: Option<String>, base: Option
         branch: branch.or(st.branch),
         head: st.head,
         subject,
-        upstream: st.upstream,
+        upstream,
         changed: st.changed,
         conflicted: st.conflicted,
         unpushed,
@@ -185,10 +206,10 @@ mod tests {
 
     #[test]
     fn the_list_keeps_checkouts_with_folders_and_their_branches() {
-        let out = "worktree /code/atlas-web\nHEAD aaaa\nbranch refs/heads/main\n\n\
-                   worktree /code/atlas-web.worktrees/cubic\nHEAD bbbb\nbranch refs/heads/graph/cubic\n\n\
-                   worktree /code/atlas-web.worktrees/look\nHEAD cccc\ndetached\n\n\
-                   worktree /code/atlas-web.worktrees/gone\nHEAD dddd\nbranch refs/heads/gone\nprunable gitdir file points to non-existent location\n";
+        let out = "worktree /code/atlas-web\0HEAD aaaa\0branch refs/heads/main\0\0\
+                   worktree /code/atlas-web.worktrees/cubic\0HEAD bbbb\0branch refs/heads/graph/cubic\0\0\
+                   worktree /code/atlas-web.worktrees/look\0HEAD cccc\0detached\0\0\
+                   worktree /code/atlas-web.worktrees/gone\0HEAD dddd\0branch refs/heads/gone\0prunable gitdir file points to non-existent location\0";
         let list = parse_list(out);
         let names: Vec<(&str, Option<&str>)> =
             list.iter().map(|l| (l.path.to_str().unwrap_or(""), l.branch.as_deref())).collect();
@@ -210,7 +231,7 @@ mod tests {
             branch: Some("b".to_owned()),
             head: Some("h".to_owned()),
             subject: None,
-            upstream: Some("origin/b".to_owned()),
+            upstream: Some(super::Tracking::Origin("b".to_owned())),
             changed: 0,
             conflicted: 0,
             unpushed: 0,
@@ -227,6 +248,9 @@ mod tests {
         assert_eq!(w.tone(true), Tone::Bad, "its pull request conflicts with the base");
         let w = Worktree { behind_base: 31, ..clean() };
         assert_eq!((w.tone(false), w.state("main").as_str()), (Tone::Good, "clean · 31 behind main"));
+        // Against a stacked pull request's base instead, and one git here doesn't have.
+        assert_eq!(w.state_against("feat/tokens", Some(1)), "clean · 1 behind feat/tokens");
+        assert_eq!(w.state_against("release/2.0", None), "clean");
         let w = Worktree { behind: 2, ..clean() };
         assert_eq!((w.tone(false), w.state("main").as_str()), (Tone::Bad, "clean · 2 to pull"));
         let w = Worktree { unpushed: 2, behind_base: 9, ..clean() };

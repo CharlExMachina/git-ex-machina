@@ -117,6 +117,7 @@ fn release_world(w: &World) {
                 merged: true,
                 draft: false,
                 author,
+                fork_owner: None,
                 head_ref: format!("pr-{number}"),
                 head_sha: sha.clone(),
                 base_ref: "main".to_owned(),

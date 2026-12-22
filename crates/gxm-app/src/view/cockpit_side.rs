@@ -45,7 +45,7 @@ pub fn sidebar(s: &App, t: &Theme) -> El {
                 )
                 .child(text(p.summary.title.clone()).font(ty::BODY_SEMI).color(t.ink).wrap().mt(8.0))
                 .child(
-                    text(format!("{} → {}", p.summary.head_ref, p.summary.base_ref))
+                    text(format!("{} → {}", p.summary.branch_label(), p.summary.base_ref))
                         .font(ty::CAPTION)
                         .color(t.ink_muted)
                         .mt(4.0),

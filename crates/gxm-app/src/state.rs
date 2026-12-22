@@ -48,6 +48,7 @@ pub struct App {
     pub sheet: Sheet,
     pub fields: Fields,
     pub sheet_jobs: SheetJobs,
+    pub chats: crate::chat::Desk,
     /// The tag window: opening it on a commit, and hearing what it tagged.
     pub tag_link: crate::tag_window::TagLink,
     /// Who's signed in to GitHub; None when no one is.
@@ -220,6 +221,7 @@ impl App {
             sheet: Sheet::Closed,
             fields: Fields::default(),
             sheet_jobs: SheetJobs::default(),
+            chats: crate::chat::Desk::default(),
             tag_link: crate::tag_window::TagLink::default(),
             account: None,
             account_jobs: AccountJobs::new(env_token),
@@ -252,7 +254,8 @@ impl App {
 
     /// A read, a write or a provider call is in flight: what's on screen may be about to change.
     pub fn busy(&self) -> bool {
-        self.loads.busy()
+        self.chats.busy()
+            || self.loads.busy()
             || self.pulls.busy()
             || self.account_jobs.reading()
             || self.update_jobs.checking()

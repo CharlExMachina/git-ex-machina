@@ -93,6 +93,7 @@ fn list(s: &App, t: &Theme) -> El {
             Section::Review => "review",
             Section::Yours => "yours",
             Section::Unproposed => "worktrees",
+            Section::Local => "local",
         };
         list = list.child(
             row()
@@ -122,27 +123,27 @@ fn plural(n: usize, one: &str, many: &str) -> String {
 fn item(s: &App, r: &Row<'_>, picked: bool, t: &Theme) -> El {
     let now = s.env.now();
     let age = text(rules::age(r.entry.since, now)).font(ty::AGE).color(t.staleness(Staleness::of(r.entry.since, now)));
-    let base = &r.work.local.base;
     let here = s.checkout_path();
     let (key, main, tile, action) = match &r.entry.item {
         Item::Pull(n) => {
             let Some(p) = r.work.pull(*n) else { return rune::el() };
-            let wt = r.work.local.on_branch(&p.summary.head_ref);
+            let checkout = r.work.checkout(p);
             let conflicts =
                 r.work.conflict(*n).is_some() || p.mergeable == gxm_core::forge::model::Mergeable::Conflicts;
-            let is_here = wt.is_some_and(|w| here.as_ref() == Some(&w.path));
+            let is_here = checkout.as_ref().is_some_and(|(w, _)| here.as_ref() == Some(&w.path));
             let key = keys::work_pull(&r.repo_name(), *n);
-            let tile = tile(t, wt, conflicts, is_here, base, &keys::work_tile(&key), r.entry.section);
+            let tile = tile(t, checkout, conflicts, is_here, &keys::work_tile(&key), r.entry.section);
             (key, pull_main(s, r, p, t), tile, pull_action(s, r, p, t))
         }
         Item::Worktree(path) => {
             let Some(w) = r.work.local.worktrees.iter().find(|w| &w.path == path) else { return rune::el() };
             let is_here = here.as_ref() == Some(&w.path);
+            let base = &r.work.local.base;
             let open_pr = ui::button(t, Variant::Secondary, None, "Open PR", None)
                 .help("Coming next: open a pull request from this worktree")
                 .disabled(true);
             let key = keys::work_worktree(&w.name);
-            let tile = tile(t, Some(w), false, is_here, base, &keys::work_tile(&key), r.entry.section);
+            let tile = tile(t, Some((w, w.state(base))), false, is_here, &keys::work_tile(&key), r.entry.section);
             (key, worktree_main(s, r, w, t), tile, open_pr)
         }
     };
@@ -192,7 +193,7 @@ fn pull_main(s: &App, r: &Row<'_>, p: &Pull, t: &Theme) -> El {
                 .child(text(who.name.clone()).font(ty::CAPTION).color(t.ink_faint)),
         );
     }
-    meta = meta.child(text(p.summary.head_ref.clone()).font(ty::MONO_11).color(t.ink_faint).truncate());
+    meta = meta.child(text(p.summary.branch_label()).font(ty::MONO_11).color(t.ink_faint).truncate());
     if r.entry.section == Section::Review
         && let Some((a, d)) = r.work.open.as_ref().and_then(|o| o.stats.get(&p.summary.number))
     {
@@ -246,7 +247,9 @@ fn pull_action(s: &App, r: &Row<'_>, p: &Pull, t: &Theme) -> El {
                 b.disabled(true)
             } else {
                 let repo = r.repo.to_path_buf();
-                b.on_press(move |s: &mut App| s.act(Job { repo: repo.clone(), number: n, action: Action::Merge }))
+                b.on_press(move |s: &mut App| {
+                    s.ask_provider(Job { repo: repo.clone(), number: n, action: Action::Merge })
+                })
             }
         }
         Next::Wait(word) => ui::pill(t, word, Tone::Quiet).key(keys::work_action(&r.repo_name(), n)),
@@ -257,10 +260,9 @@ fn pull_action(s: &App, r: &Row<'_>, p: &Pull, t: &Theme) -> El {
 /// state, ringed when it's the checkout picked; a "No worktree" outline when there's none.
 pub fn tile(
     t: &Theme,
-    w: Option<&Worktree>,
+    checkout: Option<(&Worktree, String)>,
     conflicts: bool,
     here: bool,
-    base: &str,
     key: &str,
     section: Section,
 ) -> El {
@@ -274,8 +276,8 @@ pub fn tile(
             .child(text(name).font(ty::TILE_NAME).color(name_ink).truncate())
             .child(text(state).font(ty::TILE_STATE).color(t.ink_faint).truncate())
     };
-    match w {
-        Some(w) => {
+    match checkout {
+        Some((w, state)) => {
             let (fg, bg) = t.tone(w.tone(conflicts));
             let mut el = shell.fill(t.well);
             for sh in t.shadow_well() {
@@ -285,7 +287,7 @@ pub fn tile(
                 el = el.box_shadow(t.ring_here());
             }
             let name = if w.main { "main checkout".to_owned() } else { w.name.clone() };
-            el.child(glyph(fg, bg)).child(words(name, w.state(base), t.ink))
+            el.child(glyph(fg, bg)).child(words(name, state, t.ink))
         }
         None => {
             let hint = if section == Section::Review { "Check out to review" } else { "" };

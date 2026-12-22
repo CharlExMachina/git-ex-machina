@@ -268,7 +268,7 @@ impl App {
     }
 
     /// Starts a write on the provider.
-    pub fn act(&mut self, job: Job) {
+    pub fn ask_provider(&mut self, job: Job) {
         let effects = step(&mut self.work.acting, &mut self.work.seq, Event::Start(job));
         self.carry_out(effects, None);
     }

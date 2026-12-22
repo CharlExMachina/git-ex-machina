@@ -137,7 +137,7 @@ fn fate(
     if current == Some(b.name.as_str()) {
         return Ok(Fate::Kept(Kept::Current));
     }
-    let mine = pulls.iter().filter(|p| p.head_ref == b.name);
+    let mine = pulls.iter().filter(|p| p.local_branch() == Some(b.name.as_str()));
     if let Some(p) = mine.clone().find(|p| matches!(p.state, PullState::Open | PullState::Draft)) {
         return Ok(Fate::Kept(Kept::Open(p.number)));
     }
@@ -252,8 +252,10 @@ pub fn after_merge(env: &Env, repo: &Path, branch: &str, merged_at: &str) -> Res
 /// The default branch as this repository knows it without asking the provider: what
 /// `origin/HEAD` points at, else `main`, else `master`.
 pub fn default_branch(env: &Env, repo: &Path) -> String {
-    if let Ok(head) = git::run(env, repo, &["symbolic-ref", "--quiet", "--short", "refs/remotes/origin/HEAD"]) {
-        return head.trim().trim_start_matches("origin/").to_owned();
+    if let Ok(head) = git::run(env, repo, &["symbolic-ref", "--quiet", "refs/remotes/origin/HEAD"])
+        && let Some(name) = head.trim().strip_prefix("refs/remotes/origin/")
+    {
+        return name.to_owned();
     }
     let has = |b: &str| git::run(env, repo, &["rev-parse", "--verify", "--quiet", &format!("refs/heads/{b}")]).is_ok();
     if !has("main") && has("master") { "master".to_owned() } else { "main".to_owned() }

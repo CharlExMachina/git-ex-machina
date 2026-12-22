@@ -1,12 +1,14 @@
 //! GitHub, through its GraphQL API: one request per question, and a review sent as one
 //! pending review that collects every comment and reply, then is submitted.
 
+use std::collections::{HashMap, HashSet};
+
 use jiff::Timestamp;
 use serde_json::{Value, json};
 
 use super::model::{
-    Check, CheckState, Comment, Event, Mergeable, Pull, PullState, PullSummary, ReviewStatus, Reviewer, Side,
-    Submission, Thread, User, Verdict,
+    Check, CheckState, Comment, Event, HeadRepository, Mergeable, Pull, PullState, PullSummary, ReviewStatus, Reviewer,
+    Side, Submission, Thread, User, Verdict,
 };
 use super::{Forge, ForgeError, http};
 use crate::remote::Provider;
@@ -46,34 +48,74 @@ impl GitHub {
     fn repo_vars(&self) -> Value {
         json!({ "owner": self.owner, "name": self.name })
     }
+
+    /// The repository's answer to `field` for each of `items`, asked in as few requests as
+    /// GitHub takes: `field` once per item, aliased `a0`, `a1`, …, with the item, of GraphQL type
+    /// `ty`, in place of `$it`.
+    fn ask_each(&self, operation: &str, ty: &str, field: &str, items: &[&str]) -> Result<Vec<Value>, ForgeError> {
+        let mut out = Vec::new();
+        for chunk in items.chunks(ASKS_PER_QUERY) {
+            let declared: String = (0..chunk.len()).map(|i| format!(", $a{i}: {ty}")).collect();
+            let asked: String =
+                (0..chunk.len()).map(|i| format!("    a{i}: {}\n", field.replace("$it", &format!("$a{i}")))).collect();
+            let query = format!(
+                "query {operation}($owner: String!, $name: String!{declared}) {{\n  repository(owner: $owner, name: $name) {{\n{asked}  }}\n}}"
+            );
+            let mut vars = self.repo_vars();
+            for (i, item) in chunk.iter().enumerate() {
+                vars[format!("a{i}").as_str()] = json!(item);
+            }
+            let mut data = self.run(operation, &query, &vars)?;
+            out.extend((0..chunk.len()).map(|i| data["repository"][format!("a{i}").as_str()].take()));
+        }
+        Ok(out)
+    }
 }
+
+/// How many items [`GitHub::ask_each`] asks about in one request, which keeps it far under
+/// GitHub's limits however many worktrees or commits there are.
+const ASKS_PER_QUERY: usize = 50;
 
 const SUMMARY: &str = "fragment summary on PullRequest {
   number title state isDraft url headRefName headRefOid baseRefName
+  isCrossRepository headRepository { nameWithOwner }
   mergeCommit { oid }
   author { login ... on User { name } }
 }";
 
-/// A pull request in full: its review, threads, conversation and the checks on its newest
-/// commit, with the ids that let a failed check run again.
+/// A pull request in full: its review, threads, conversation and the first page of the checks
+/// on its newest commit ([`CHECK_PAGE`] reads the rest), with the ids that let a failed check run
+/// again.
 const FULL: &str = "fragment full on PullRequest {
   ...summary
   id body createdAt mergeable
   commits { totalCount }
-  reviewRequests(first: 20) { nodes { requestedReviewer { ... on User { login name } } } }
+  reviewRequests(first: 100) { nodes { requestedReviewer { ... on User { login name } } } }
   timelineItems(itemTypes: [REVIEW_REQUESTED_EVENT], last: 50) { nodes {
     ... on ReviewRequestedEvent { createdAt requestedReviewer { ... on User { login } } } } }
-  latestReviews(first: 20) { nodes { author { login ... on User { name } } state submittedAt } }
-  reviews(first: 100) { nodes { author { login ... on User { name } } state body submittedAt } }
+  latestReviews(first: 100) { nodes { author { login ... on User { name } } state commit { oid } } }
+  reviews(first: 100) { nodes { author { login ... on User { name } } state body submittedAt commit { oid } } }
   comments(first: 100) { nodes { author { login ... on User { name } } body createdAt } }
   reviewThreads(first: 100) { nodes { id isResolved path line diffSide
     comments(first: 100) { nodes { author { login ... on User { name } } body createdAt } } } }
-  lastCommit: commits(last: 1) { nodes { commit { committedDate statusCheckRollup { contexts(first: 100) { nodes {
+  lastCommit: commits(last: 1) { nodes { commit { statusCheckRollup { id contexts(first: 100) { nodes {
     __typename
     ... on CheckRun { name status conclusion title startedAt completedAt databaseId
-      checkSuite { workflowRun { databaseId } } }
+      checkSuite { workflowRun { databaseId event workflow { name } } } }
     ... on StatusContext { context state description }
-  } } } } } }
+  } pageInfo { hasNextPage endCursor } } } } } }
+}";
+
+/// The checks after `$after` in the rollup `$id`, with the same fields as [`FULL`]'s first page.
+/// Asked of the rollup, not of the pull request, they come from the same commit even when its
+/// branch moves on between pages.
+const CHECK_PAGE: &str = "query CheckPage($id: ID!, $after: String!) {
+  node(id: $id) { ... on StatusCheckRollup { contexts(first: 100, after: $after) { nodes {
+    __typename
+    ... on CheckRun { name status conclusion title startedAt completedAt databaseId
+      checkSuite { workflowRun { databaseId event workflow { name } } } }
+    ... on StatusContext { context state description }
+  } pageInfo { hasNextPage endCursor } } } }
 }";
 
 impl Forge for GitHub {
@@ -118,42 +160,120 @@ impl Forge for GitHub {
         if pr.is_null() {
             return Err(ForgeError::Api(format!("there's no pull request #{number}")));
         }
-        pull(pr)
+        pull(pr, Ok(self.checks(pr)?))
     }
 
     fn open_pulls(&self) -> Result<Vec<Pull>, ForgeError> {
         let query = format!(
-            "query OpenPulls($owner: String!, $name: String!) {{
+            "query OpenPulls($owner: String!, $name: String!, $first: Int!, $after: String) {{
   repository(owner: $owner, name: $name) {{
-    pullRequests(states: [OPEN], first: 30, orderBy: {{field: CREATED_AT, direction: ASC}}) {{ nodes {{ ...full }} }}
+    pullRequests(states: [OPEN], first: $first, after: $after, orderBy: {{field: CREATED_AT, direction: ASC}}) {{
+      nodes {{ ...full }}
+      pageInfo {{ hasNextPage endCursor }}
+    }}
   }}
 }}
 {FULL}
 {SUMMARY}"
         );
-        let data = self.run("OpenPulls", &query, &self.repo_vars())?;
-        nodes(&data["repository"]["pullRequests"]).iter().map(pull).collect()
+        let mut vars = self.repo_vars();
+        // Thirty in full keeps each page under GitHub's limit of 500,000 nodes a query.
+        vars["first"] = json!(30);
+        let mut out = Vec::new();
+        let mut pages = Pages::default();
+        loop {
+            let data = self.run("OpenPulls", &query, &vars)?;
+            let page = &data["repository"]["pullRequests"];
+            for p in nodes(page) {
+                out.push(pull(&p, self.checks(&p))?);
+            }
+            let Some(after) = pages.after(page)? else { return Ok(out) };
+            vars["after"] = json!(after);
+        }
+    }
+
+    fn proposed(&self, branches: &[&str]) -> Result<Vec<String>, ForgeError> {
+        let field = "pullRequests(headRefName: $it, states: [OPEN, CLOSED, MERGED], first: 20) {
+            nodes { isCrossRepository } pageInfo { hasNextPage endCursor }
+        }";
+        let answers = self.ask_each("Proposed", "String!", field, branches)?;
+        let mut proposed = Vec::new();
+        for (&branch, mut page) in branches.iter().zip(answers) {
+            let mut vars = self.repo_vars();
+            vars["branch"] = json!(branch);
+            let mut pages = Pages::default();
+            loop {
+                if nodes(&page).iter().any(|p| p["isCrossRepository"] == false) {
+                    proposed.push(branch.to_owned());
+                    break;
+                }
+                let Some(after) = pages.after(&page)? else { break };
+                vars["after"] = json!(after);
+                let query = "query ProposedPage($owner: String!, $name: String!, $branch: String!, $after: String!) {
+                    repository(owner: $owner, name: $name) {
+                        pullRequests(headRefName: $branch, states: [OPEN, CLOSED, MERGED], first: 20, after: $after) {
+                            nodes { isCrossRepository } pageInfo { hasNextPage endCursor }
+                        }
+                    }
+                }";
+                page = self.run("ProposedPage", query, &vars)?["repository"]["pullRequests"].take();
+            }
+        }
+        Ok(proposed)
+    }
+
+    fn landed_by(&self, commits: &[&str]) -> Result<HashMap<String, u64>, ForgeError> {
+        let field = "object(oid: $it) { ... on Commit {
+      associatedPullRequests(first: 10) { nodes { number state mergeCommit { oid } } } } }";
+        let answers = self.ask_each("LandedBy", "GitObjectID!", field, commits)?;
+        let mut out = HashMap::new();
+        for (commit, a) in commits.iter().zip(answers) {
+            // A commit not on the default branch also lists the open pull requests that hold it.
+            let merged: Vec<Value> =
+                nodes(&a["associatedPullRequests"]).into_iter().filter(|p| p["state"] == "MERGED").collect();
+            let made = merged.iter().find(|p| p["mergeCommit"]["oid"] == *commit).or(merged.first());
+            if let Some(n) = made.and_then(|p| p["number"].as_u64()) {
+                out.insert((*commit).to_owned(), n);
+            }
+        }
+        Ok(out)
     }
 
     fn rerun_check(&self, check: &Check) -> Result<(), ForgeError> {
         let job = check
             .job
             .as_deref()
+            .filter(|_| check.state == CheckState::Failed)
             .ok_or_else(|| ForgeError::Api(format!("{} can't be run again from here", check.name)))?;
         self.repo_rest("POST", &format!("/actions/jobs/{job}/rerun"))?;
         Ok(())
     }
 
     fn rerun_failed(&self, pull: &Pull) -> Result<(), ForgeError> {
-        let mut runs: Vec<&str> = pull.failing().filter_map(|c| c.run.as_deref()).collect();
-        runs.dedup();
+        if pull.checks_error.is_some() {
+            return Err(ForgeError::Api("Refresh the checks before re-running them".to_owned()));
+        }
+        // Ask each run once. GitHub refuses a second ask, as the run's failed jobs are queued by then.
+        let mut asked = std::collections::HashSet::new();
+        let runs: Vec<&str> = pull.failing().filter_map(|c| c.run.as_deref()).filter(|r| asked.insert(*r)).collect();
         if runs.is_empty() {
             return Err(ForgeError::Api("none of its failed checks can be run again from here".to_owned()));
         }
-        for run in runs {
-            self.repo_rest("POST", &format!("/actions/runs/{run}/rerun-failed-jobs"))?;
+        let mut refused = Vec::new();
+        for run in &runs {
+            if let Err(error) = self.repo_rest("POST", &format!("/actions/runs/{run}/rerun-failed-jobs")) {
+                refused.push(format!("run {run} ({error})"));
+            }
         }
-        Ok(())
+        if refused.is_empty() {
+            return Ok(());
+        }
+        Err(ForgeError::Api(format!(
+            "Queued {} of {} workflow runs. Couldn't re-run {}",
+            runs.len() - refused.len(),
+            runs.len(),
+            refused.join(", ")
+        )))
     }
 
     fn squash_merge(&self, pull: &Pull, headline: &str) -> Result<(), ForgeError> {
@@ -200,7 +320,32 @@ impl Forge for GitHub {
 }
 
 impl GitHub {
+    /// Every check on `pr`'s newest commit. The first page came with it; the rest are asked of
+    /// that commit's rollup by its id, so a push between pages can't mix two commits' checks.
+    fn checks(&self, pr: &Value) -> Result<Vec<Check>, ForgeError> {
+        let rollup = &pr["lastCommit"]["nodes"][0]["commit"]["statusCheckRollup"];
+        if rollup.is_null() {
+            return Ok(Vec::new());
+        }
+        let first = &rollup["contexts"];
+        let nodes = first["nodes"].as_array().ok_or_else(|| bad("page of checks"))?;
+        let mut out: Vec<Check> = nodes.iter().map(check).collect();
+        let mut pages = Pages::default();
+        let mut after = pages.after(first)?;
+        while let Some(cursor) = after {
+            let vars = json!({ "id": text(&rollup["id"])?, "after": cursor });
+            let page = self.run("CheckPage", CHECK_PAGE, &vars)?["node"]["contexts"].take();
+            let Some(more) = page["nodes"].as_array() else { return Err(bad("page of checks")) };
+            out.extend(more.iter().map(check));
+            after = pages.after(&page)?;
+        }
+        Ok(out)
+    }
+
     pub(super) fn merge(&self, pull: &Pull, headline: &str) -> Result<(), ForgeError> {
+        if pull.checks_error.is_some() {
+            return Err(ForgeError::Api("Refresh the checks before merging".to_owned()));
+        }
         self.run(
             "MergePull",
             "mutation MergePull($pullRequestId: ID!, $expectedHeadOid: GitObjectID!, $commitHeadline: String) {
@@ -223,12 +368,40 @@ fn bad(what: &str) -> ForgeError {
     ForgeError::Parse(format!("no {what}"))
 }
 
+/// A walk through one connection's pages that GitHub's answers can't send round in circles:
+/// each page has to bring something and point past every page before it.
+#[derive(Default)]
+struct Pages(HashSet<String>);
+
+impl Pages {
+    /// Where the page after `page` starts, or None when `page` is the last.
+    fn after(&mut self, page: &Value) -> Result<Option<String>, ForgeError> {
+        match page["pageInfo"]["hasNextPage"].as_bool() {
+            Some(false) => return Ok(None),
+            Some(true) => {}
+            None => return Err(bad("page information")),
+        }
+        let cursor = text(&page["pageInfo"]["endCursor"])?;
+        let empty = page["nodes"].as_array().is_none_or(Vec::is_empty);
+        if empty || cursor.is_empty() || !self.0.insert(cursor.clone()) {
+            return Err(bad("next page cursor"));
+        }
+        Ok(Some(cursor))
+    }
+}
+
 fn nodes(v: &Value) -> Vec<Value> {
     v["nodes"].as_array().cloned().unwrap_or_default()
 }
 
 fn text(v: &Value) -> Result<String, ForgeError> {
     v.as_str().map(str::to_owned).ok_or_else(|| bad("text"))
+}
+
+/// A database id, exactly as GitHub wrote it, however many digits: None for null, zero, or
+/// anything else that names no row.
+fn id(v: &Value) -> Option<String> {
+    v.as_u64().filter(|&n| n > 0).map(|n| n.to_string())
 }
 
 fn time(v: &Value) -> Result<Timestamp, ForgeError> {
@@ -257,6 +430,11 @@ fn summary(v: &Value) -> Result<PullSummary, ForgeError> {
         title: text(&v["title"])?,
         state,
         author: user(&v["author"])?,
+        head_repo: match (v["isCrossRepository"].as_bool(), v["headRepository"]["nameWithOwner"].as_str()) {
+            (Some(false), Some(_)) => HeadRepository::Here,
+            (Some(true), Some(name)) => HeadRepository::Fork(name.to_owned()),
+            _ => HeadRepository::Unavailable,
+        },
         head_ref: text(&v["headRefName"])?,
         head_sha: text(&v["headRefOid"])?,
         base_ref: text(&v["baseRefName"])?,
@@ -275,7 +453,11 @@ fn status(state: &str) -> Option<ReviewStatus> {
     })
 }
 
-fn pull(v: &Value) -> Result<Pull, ForgeError> {
+fn pull(v: &Value, checks: Result<Vec<Check>, ForgeError>) -> Result<Pull, ForgeError> {
+    let (checks, checks_error) = match checks {
+        Ok(checks) => (checks, None),
+        Err(error) => (Vec::new(), Some(error.to_string())),
+    };
     let author = user(&v["author"])?;
     let mut reviewers = Vec::new();
     for r in nodes(&v["latestReviews"]) {
@@ -284,7 +466,8 @@ fn pull(v: &Value) -> Result<Pull, ForgeError> {
             && let who = user(&r["author"])?
             && who.login != author.login
         {
-            reviewers.push(Reviewer { user: who, status, requested_at: None });
+            let reviewed_commit = r["commit"]["oid"].as_str().map(str::to_owned);
+            reviewers.push(Reviewer { user: who, status, requested_at: None, reviewed_commit });
         }
     }
     // When each person was last asked: the newest request event naming them.
@@ -302,17 +485,30 @@ fn pull(v: &Value) -> Result<Pull, ForgeError> {
         if who["login"].is_string() {
             let u = user(who)?;
             let requested_at = asked_at(&u.login);
-            // Asked again after reviewing: they're asked, and their earlier review stays in the
-            // conversation.
-            reviewers.retain(|r| r.user.login != u.login);
-            reviewers.push(Reviewer { user: u, status: ReviewStatus::Requested, requested_at });
+            if let Some(review) = reviewers.iter_mut().find(|r| r.user.login == u.login) {
+                review.status = ReviewStatus::Requested;
+                review.requested_at = requested_at;
+            } else {
+                reviewers.push(Reviewer {
+                    user: u,
+                    status: ReviewStatus::Requested,
+                    requested_at,
+                    reviewed_commit: None,
+                });
+            }
         }
     }
     let mut conversation = Vec::new();
     for r in nodes(&v["reviews"]) {
         let Some(status) = r["state"].as_str().and_then(status) else { continue };
         let body = r["body"].as_str().unwrap_or_default().to_owned();
-        conversation.push(Event::Review { author: user(&r["author"])?, status, body, at: time(&r["submittedAt"])? });
+        conversation.push(Event::Review {
+            author: user(&r["author"])?,
+            status,
+            body,
+            at: time(&r["submittedAt"])?,
+            commit: r["commit"]["oid"].as_str().map(str::to_owned),
+        });
     }
     for c in nodes(&v["comments"]) {
         conversation.push(Event::Comment(comment(&c)?));
@@ -331,22 +527,20 @@ fn pull(v: &Value) -> Result<Pull, ForgeError> {
             })
         })
         .collect::<Result<Vec<_>, ForgeError>>()?;
-    let last = nodes(&v["lastCommit"]).first().map(|n| n["commit"].clone()).unwrap_or_default();
-    let contexts = nodes(&last["statusCheckRollup"]["contexts"]);
     Ok(Pull {
         summary: summary(v)?,
         id: text(&v["id"])?,
         body: v["body"].as_str().unwrap_or_default().to_owned(),
         created: time(&v["createdAt"])?,
         commits: v["commits"]["totalCount"].as_u64().and_then(|n| u32::try_from(n).ok()).unwrap_or(0),
-        pushed: time(&last["committedDate"]).ok(),
         mergeable: match v["mergeable"].as_str() {
             Some("MERGEABLE") => Mergeable::Clean,
             Some("CONFLICTING") => Mergeable::Conflicts,
             _ => Mergeable::Unknown,
         },
         reviewers,
-        checks: contexts.iter().map(check).collect(),
+        checks,
+        checks_error,
         threads,
         conversation,
     })
@@ -366,7 +560,7 @@ fn check(v: &Value) -> Check {
         };
         let name = v["context"].as_str().unwrap_or("status").to_owned();
         let title = v["description"].as_str().unwrap_or_default().to_owned();
-        return Check { name, state, title, seconds: None, job: None, run: None };
+        return Check { name, state, title, seconds: None, job: None, run: None, workflow: None, event: None };
     }
     let state = match (v["status"].as_str(), v["conclusion"].as_str()) {
         (Some("COMPLETED"), Some("SUCCESS" | "NEUTRAL")) => CheckState::Passed,
@@ -378,12 +572,21 @@ fn check(v: &Value) -> Check {
         (Ok(a), Ok(b)) => u32::try_from(b.as_second() - a.as_second()).ok(),
         _ => None,
     };
+    // Only a GitHub Actions job runs again through Actions. Another app's check run has an id too,
+    // but no workflow run, and its id names no job.
+    let run = &v["checkSuite"]["workflowRun"];
+    let actions = run.is_object();
     Check {
         name: v["name"].as_str().unwrap_or("check").to_owned(),
         state,
         title: v["title"].as_str().unwrap_or_default().to_owned(),
         seconds,
-        job: v["databaseId"].as_u64().map(|id| id.to_string()),
-        run: v["checkSuite"]["workflowRun"]["databaseId"].as_u64().map(|id| id.to_string()),
+        job: id(&v["databaseId"]).filter(|_| actions),
+        run: id(&run["databaseId"]),
+        workflow: run["workflow"]["name"].as_str().map(str::to_owned),
+        event: run["event"].as_str().map(str::to_owned),
     }
 }
+
+#[cfg(test)]
+mod tests;

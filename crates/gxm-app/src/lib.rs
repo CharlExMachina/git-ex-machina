@@ -5,6 +5,7 @@
 //! (journeys live in `gxm-journeys`, so this crate never links test scaffolding).
 
 pub mod account;
+pub mod chat;
 pub mod icons;
 pub mod keys;
 pub mod load;
@@ -62,13 +63,14 @@ fn poll(s: &mut App, t: f64, tx: &mut Tx) -> bool {
         // A pull request's index can arrive after its commit was selected: read it now.
         s.prefetch_pull();
     }
+    let chats = s.land_chats(tx);
     let sheet = s.land_sheet(tx) | s.land_tagged(tx);
     let account = s.land_account(tx);
     let update = s.land_update(tx);
     let settings = s.land_settings();
     let work = s.land_work(tx);
     let toasts = s.toasts.tick(t, tx);
-    s.land() | landed | pulled | sheet | account | update | settings | work | toasts
+    s.land() | landed | chats | pulled | sheet | account | update | settings | work | toasts
 }
 
 fn on_key(s: &mut App, ev: &KeyEvent, tx: &mut Tx) -> bool {
@@ -76,6 +78,13 @@ fn on_key(s: &mut App, ev: &KeyEvent, tx: &mut Tx) -> bool {
     // dismisses.
     if !matches!(s.sheet, sheet::Sheet::Closed) || s.add_menu || s.settings.open {
         return false;
+    }
+    if s.chats.current.is_some() {
+        return s.chat_key(ev, tx);
+    }
+    if ev.is_command('a') && ev.mods.shift {
+        s.open_chat();
+        return true;
     }
     if shell::is_sidebar_toggle(ev) {
         s.sidebar_open = !s.sidebar_open;
@@ -139,6 +148,34 @@ pub fn app() -> rune::App<App> {
     })
 }
 
+/// Ask every window to stop its agents when the launching terminal closes or the OS
+/// requests shutdown. The CLI installs its own handlers before entering a session.
+pub fn run(app: rune::App<App>) -> std::io::Result<()> {
+    let handle = app.handle();
+    quit_on_signal(move || handle.quit())?;
+    app.run();
+    Ok(())
+}
+
+fn quit_on_signal(quit: impl FnOnce() + Send + 'static) -> std::io::Result<()> {
+    use async_signal::{Signal, Signals};
+    use futures_lite::{StreamExt as _, future};
+
+    let mut signals = Signals::new([Signal::Int, Signal::Term, Signal::Hup])?;
+    let stop_agents = gxm_core::harness::emergency_shutdown();
+    std::thread::Builder::new().name("desktop shutdown".into()).spawn(move || {
+        if future::block_on(signals.next()).is_none() {
+            return;
+        }
+        quit();
+        if let Some(Ok(signal)) = future::block_on(signals.next()) {
+            stop_agents();
+            std::process::exit(128 + signal as i32);
+        }
+    })?;
+    Ok(())
+}
+
 /// The main window alone, as journeys drive it (beside a tag window of their own).
 pub fn main_app() -> rune::App<App> {
     rune::App::new(AppSpec {
@@ -147,6 +184,7 @@ pub fn main_app() -> rune::App<App> {
             s.ops.set_waker(waker.clone());
             s.pulls.set_waker(&waker);
             s.sheet_jobs.set_waker(waker.clone());
+            s.chats.set_waker(waker.clone());
             s.tag_link.done.set_waker(waker.clone());
             s.account_jobs.set_waker(waker.clone());
             s.update_jobs.set_waker(waker.clone());
@@ -162,4 +200,46 @@ pub fn main_app() -> rune::App<App> {
     })
     .chrome(CHROME)
     .font_smoothing(FONT_SMOOTHING)
+    .on_close(chat::shutdown)
+    .on_quit(chat::shutdown)
+}
+
+#[test]
+fn terminal_signals_request_a_normal_quit() -> std::io::Result<()> {
+    use std::process::Command;
+    use std::time::Duration;
+
+    // Signal registration is process-wide. Each case runs in its own test process.
+    const CASE: &str = "GXM_TEST_QUIT_SIGNAL";
+    if let Some(signal) = std::env::var_os(CASE) {
+        let (tx, rx) = std::sync::mpsc::channel();
+        quit_on_signal(move || {
+            tx.send(()).ok();
+        })?;
+        let status = Command::new("kill").arg(&signal).arg(std::process::id().to_string()).status()?;
+        assert!(status.success());
+        assert!(rx.recv_timeout(Duration::from_secs(5)).is_ok(), "{signal:?} didn't request a quit");
+        if std::env::var_os("GXM_TEST_STALLED_QUIT").is_some() {
+            let status = Command::new("kill").arg("-TERM").arg(std::process::id().to_string()).status()?;
+            assert!(status.success());
+            std::thread::sleep(Duration::from_secs(3));
+            panic!("a second signal was swallowed");
+        }
+        return Ok(());
+    }
+    for signal in ["-INT", "-TERM", "-HUP"] {
+        let child = Command::new(std::env::current_exe()?)
+            .args(["--exact", "terminal_signals_request_a_normal_quit"])
+            .env(CASE, signal)
+            .output()?;
+        assert!(child.status.success(), "{signal}: {child:?}");
+        assert!(String::from_utf8_lossy(&child.stdout).contains("1 passed"));
+    }
+    let stalled = Command::new(std::env::current_exe()?)
+        .args(["--exact", "terminal_signals_request_a_normal_quit"])
+        .env(CASE, "-INT")
+        .env("GXM_TEST_STALLED_QUIT", "1")
+        .output()?;
+    assert_eq!(stalled.status.code(), Some(143), "{stalled:?}");
+    Ok(())
 }

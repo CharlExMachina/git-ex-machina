@@ -62,6 +62,7 @@ fn caption(s: &App, r: &Row<'_>) -> &'static str {
         Section::Review => "Needs your review",
         Section::Yours => "Your pull request",
         Section::Unproposed => "Worktree with no PR yet",
+        Section::Local => "Local worktree",
     }
 }
 
@@ -92,7 +93,7 @@ fn pull(s: &App, r: &Row<'_>, p: &Pull, t: &Theme) -> El {
         "Opened {} by {by} · {} · {} → {}",
         time::relative(p.created, now, &s.env.tz),
         pull_parts::plural(p.commits as usize, "commit"),
-        sum.head_ref,
+        sum.branch_label(),
         sum.base_ref
     );
     let conflict = r.work.conflict(sum.number);
@@ -204,7 +205,7 @@ fn checks(s: &App, r: &Row<'_>, p: &Pull, t: &Theme) -> Option<El> {
             } else {
                 let (repo, name) = (r.repo.to_path_buf(), c.name.clone());
                 again.on_press(move |s: &mut App| {
-                    s.act(Job { repo: repo.clone(), number: n, action: Action::Rerun(name.clone()) });
+                    s.ask_provider(Job { repo: repo.clone(), number: n, action: Action::Rerun(name.clone()) });
                 })
             };
             line = line.fill(t.removed_soft).child(again);
@@ -223,7 +224,9 @@ fn checks(s: &App, r: &Row<'_>, p: &Pull, t: &Theme) -> Option<El> {
             all.disabled(true)
         } else {
             let repo = r.repo.to_path_buf();
-            all.on_press(move |s: &mut App| s.act(Job { repo: repo.clone(), number: n, action: Action::RerunFailed }))
+            all.on_press(move |s: &mut App| {
+                s.ask_provider(Job { repo: repo.clone(), number: n, action: Action::RerunFailed })
+            })
         };
         box_ = box_.child(all);
     }
@@ -317,7 +320,7 @@ fn actions(s: &App, r: &Row<'_>, p: &Pull, t: &Theme) -> El {
         );
     }
     let viewer = r.work.open.as_ref().map_or("", |o| o.viewer.login.as_str());
-    let place = r.work.local.on_branch(&p.summary.head_ref).map(|w| s.env.tilde(&w.path));
+    let place = r.work.checkout(p).map(|(w, _)| s.env.tilde(&w.path));
     let text_ = brief::pull(p, viewer, r.work.conflict(p.summary.number), place.as_deref(), s.env.now());
     c.child(brief_and_terminal(t, text_, place))
 }
@@ -359,7 +362,9 @@ fn worktree(s: &App, r: &Row<'_>, w: &Worktree, t: &Theme) -> El {
     if let Some(at) = w.edited {
         lines.push((Tone::Quiet, format!("Edited {}", time::long(at, now, &s.env.tz))));
     }
-    lines.push((Tone::Warn, "No pull request yet".to_owned()));
+    if r.entry.section == Section::Unproposed {
+        lines.push((Tone::Warn, "No pull request yet".to_owned()));
+    }
     for (tone, words) in lines {
         state = state.child(
             row()

@@ -80,7 +80,13 @@ pub fn sidebar(s: &App, t: &Theme) -> El {
     if let Some(under) = under {
         footer = footer.child(under);
     }
-    col().fill(t.chrome).border_sides([0.0, 1.0, 0.0, 0.0], t.line).border_layout().child(list).child(footer)
+    col()
+        .fill(t.chrome)
+        .border_sides([0.0, 1.0, 0.0, 0.0], t.line)
+        .border_layout()
+        .child(list)
+        .child(super::chat::entry(s, t))
+        .child(footer)
 }
 
 /// `RepoRow`: 36 tall, 8 a side, radius 6, gap 10; the selected one raised.

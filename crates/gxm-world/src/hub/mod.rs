@@ -21,6 +21,8 @@ use jiff::Timestamp;
 
 use crate::World;
 
+pub use actions::{job_id, run_id};
+
 /// The token the world's app presents; any other is refused with a 401. A world starts signed
 /// in with it, kept as a sign-in keeps it; a sign-in through the hub hands it out again.
 pub const TOKEN: &str = "gxm-world-token";
@@ -62,6 +64,7 @@ pub struct PullData {
     pub draft: bool,
     pub author: Person,
     pub head_ref: String,
+    pub fork_owner: Option<&'static str>,
     pub head_sha: String,
     pub base_ref: String,
     pub merge_commit: Option<String>,
@@ -84,6 +87,7 @@ pub struct Request {
 
 #[derive(Clone, Debug)]
 pub struct ReviewData {
+    pub commit: Option<String>,
     pub id: String,
     pub author: Person,
     /// None while the review is pending (being written, not yet submitted).
@@ -129,6 +133,27 @@ pub struct CheckData {
     pub seconds: i64,
     /// Asked to run again and not finished yet: GitHub shows it queued.
     pub queued: bool,
+    /// Which of the pull request's workflow runs it's a job of, counting from 0.
+    pub workflow: u32,
+    /// That run's workflow, `CI`, and what started it, `pull_request`, as GitHub names them.
+    pub workflow_name: &'static str,
+    pub event: &'static str,
+    /// What reports it. The workflow fields above mean something only for a GitHub Actions job.
+    pub reporter: Reporter,
+}
+
+/// What reports a check, which decides how GitHub's answer describes it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Reporter {
+    /// A job of the pull request's GitHub Actions run `workflow`, with its id ([`job_id`]).
+    Actions,
+    /// The same, but GitHub's answer leaves the job's id out.
+    ActionsUnnumbered,
+    /// Another app's check run. It has an id of its own and no workflow run, and its id names no
+    /// GitHub Actions job.
+    App,
+    /// A commit status, as older integrations report.
+    Status,
 }
 
 /// A comment a review carried: a new thread on a line, or a reply to `thread`.
@@ -174,6 +199,11 @@ struct State {
     url: String,
     /// The checks asked to run again, in order: `owner/name`, the pull request, the check.
     reruns: Vec<(String, u64, String)>,
+    /// Every ask that reached GitHub Actions, refused ones too: `owner/name`, `jobs/<id>`.
+    asked: Vec<(String, String)>,
+    /// Pull requests whose checks answer each next page with the same cursor: `owner/name`, the
+    /// number, and how many such pages it has answered.
+    looping: Vec<(String, u64, u32)>,
 }
 
 /// The world's GitHub. Stops when the world is dropped.
@@ -200,6 +230,8 @@ impl Hub {
             damaged: 0,
             url: String::new(),
             reruns: Vec::new(),
+            asked: Vec::new(),
+            looping: Vec::new(),
         }));
         let shared = Arc::clone(&state);
         let server = server::Server::start(move |req| {
@@ -323,6 +355,20 @@ impl Hub {
     pub fn reruns(&self, owner: &str, name: &str, number: u64) -> Vec<String> {
         let repo = format!("{owner}/{name}");
         self.lock().reruns.iter().filter(|(r, n, _)| *r == repo && *n == number).map(|(_, _, c)| c.clone()).collect()
+    }
+
+    /// What reached GitHub Actions on `owner/name`, in order, refused asks too: `jobs/<id>` for
+    /// one job, `runs/<id>` for a workflow run's failed jobs.
+    pub fn actions_asked(&self, owner: &str, name: &str) -> Vec<String> {
+        let repo = format!("{owner}/{name}");
+        self.lock().asked.iter().filter(|(r, _)| *r == repo).map(|(_, a)| a.clone()).collect()
+    }
+
+    /// From now on, a pull request's checks answer every next page with the cursor they were
+    /// asked with, as a broken GitHub might. A client that trusts it would never finish; past a
+    /// hundred pages the fake gives up with an error instead of answering it forever.
+    pub fn loop_check_pages(&self, owner: &str, name: &str, number: u64) {
+        self.lock().looping.push((format!("{owner}/{name}"), number, 0));
     }
 
     /// The reviews submitted on a pull request, oldest first.

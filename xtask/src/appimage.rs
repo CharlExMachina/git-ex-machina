@@ -150,6 +150,8 @@ fn try_it(file: &Path, dir: &Path) -> Result<(), String> {
             return Err(format!("the AppImage's desktop entry has {key}={:?}, not {ID}", desktop_key(&entry, key)));
         }
     }
+    release::try_cli(&mut Command::new(root.join("AppRun")))?;
+    release::try_cli(Command::new(file).env("APPIMAGE_EXTRACT_AND_RUN", "1"))?;
     let mut child = Command::new(file)
         .env_remove("WAYLAND_DISPLAY")
         .env_remove("WAYLAND_SOCKET")

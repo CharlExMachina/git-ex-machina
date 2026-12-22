@@ -6,8 +6,8 @@ use std::path::PathBuf;
 
 use jiff::Timestamp;
 
+use super::Local;
 use super::conflicts::Conflict;
-use super::worktree::Worktree;
 use crate::forge::model::{Check, CheckState, Event, Mergeable, Pull, PullState, ReviewStatus, Thread, User};
 
 /// The work list's sections, in the order they're listed.
@@ -19,21 +19,24 @@ pub enum Section {
     Yours,
     /// Worktrees whose branch has no pull request yet.
     Unproposed,
+    /// Worktrees whose pull requests we couldn't check.
+    Local,
 }
 
 impl Section {
-    pub const ALL: [Section; 3] = [Section::Review, Section::Yours, Section::Unproposed];
+    pub const ALL: [Section; 4] = [Section::Review, Section::Yours, Section::Unproposed, Section::Local];
 
     pub fn title(self) -> &'static str {
         match self {
             Section::Review => "Needs your review",
             Section::Yours => "Your open pull requests",
             Section::Unproposed => "Worktrees with no PR yet",
+            Section::Local => "Local worktrees",
         }
     }
 }
 
-/// A piece of work: a pull request, or a worktree with no pull request.
+/// A piece of work: a pull request, or a worktree without a known pull request.
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub enum Item {
     Pull(u64),
@@ -113,23 +116,18 @@ pub fn first_name(u: &User) -> &str {
 }
 
 /// When the viewer was asked to review `pull`, if it's waiting on them: they're asked, it isn't
-/// theirs or a draft, and they haven't reviewed it since its branch last moved. A request made
+/// theirs or a draft, and they haven't reviewed its current commit. A request made
 /// again after new commits brings it back.
 pub fn asked_since(pull: &Pull, viewer: &str) -> Option<Timestamp> {
     if pull.summary.author.login == viewer || pull.summary.state != PullState::Open {
         return None;
     }
     let asked = pull.reviewers.iter().find(|r| r.user.login == viewer && r.status == ReviewStatus::Requested)?;
-    let reviewed = pull
-        .conversation
-        .iter()
-        .filter_map(|e| match e {
-            Event::Review { author, at, .. } if author.login == viewer => Some(*at),
-            _ => None,
+    if asked.reviewed_commit.as_ref() == Some(&pull.summary.head_sha)
+        || pull.conversation.iter().any(|event| {
+            matches!(event, Event::Review {author, commit: Some(sha), ..}
+            if author.login == viewer && *sha == pull.summary.head_sha)
         })
-        .max();
-    if let (Some(reviewed), Some(pushed)) = (reviewed, pull.pushed)
-        && reviewed >= pushed
     {
         return None;
     }
@@ -144,12 +142,7 @@ pub fn is_yours(pull: &Pull, viewer: &str) -> bool {
 /// The work list's rows, in order: each section oldest first. `branches_with_pulls` are the
 /// branches any pull request (open, merged or closed) came from: a worktree on one of those
 /// isn't waiting for a pull request.
-pub fn entries(
-    viewer: Option<&str>,
-    pulls: &[Pull],
-    branches_with_pulls: &[&str],
-    worktrees: &[Worktree],
-) -> Vec<Entry> {
+pub fn entries(viewer: Option<&str>, pulls: &[Pull], branches_with_pulls: &[&str], local: &Local) -> Vec<Entry> {
     let mut out = Vec::new();
     if let Some(viewer) = viewer {
         for p in pulls {
@@ -161,11 +154,14 @@ pub fn entries(
             }
         }
     }
-    for w in worktrees.iter().filter(|w| !w.main) {
-        let (Some(branch), Some(since)) = (w.branch.as_deref(), w.edited) else { continue };
-        let proposed = pulls.iter().any(|p| p.summary.head_ref == branch) || branches_with_pulls.contains(&branch);
+    for w in local.worktrees.iter().filter(|w| !w.main) {
+        let (Some(_), Some(since)) = (&w.branch, w.edited) else { continue };
+        let origin = local.on_origin(w, pulls);
+        let proposed = pulls.iter().any(|p| local.tracks(w, &p.summary, pulls))
+            || origin.is_some_and(|b| branches_with_pulls.contains(&b));
         if !proposed {
-            out.push(Entry { section: Section::Unproposed, item: Item::Worktree(w.path.clone()), since });
+            let section = if viewer.is_some() && origin.is_some() { Section::Unproposed } else { Section::Local };
+            out.push(Entry { section, item: Item::Worktree(w.path.clone()), since });
         }
     }
     out.sort_by_key(|e| (e.section, e.since));
@@ -192,6 +188,8 @@ pub fn next(pull: &Pull) -> Next {
         Next::Wait("Draft")
     } else if reviewed(ReviewStatus::ChangesRequested) {
         Next::Wait("Changes asked")
+    } else if pull.checks_error.is_some() {
+        Next::Wait("Checks unavailable")
     } else if pull.failing().next().is_some() {
         Next::Wait("Checks failing")
     } else if pull.checks.iter().any(|c| c.state == CheckState::Pending) {
@@ -288,7 +286,8 @@ pub struct Checks<'a> {
     pub passed: usize,
     pub failed: usize,
     pub running: usize,
-    /// Failed first, then running, then the rest, each in the provider's order.
+    /// Failed and running first, then the rest, each in the provider's order: a failed check
+    /// run again keeps its row.
     pub rows: Vec<&'a Check>,
 }
 
@@ -296,6 +295,35 @@ impl Checks<'_> {
     /// Everything passed (or was skipped): one summary line says it all.
     pub fn all_passed(&self) -> bool {
         self.failed == 0 && self.running == 0
+    }
+}
+
+/// What a person calls `check` among `all`, the pull request's checks: its name, unless another
+/// check has it too. Then, as GitHub writes them, its workflow before it, `CI / build`, then
+/// what started that workflow after it, `CI / build (push)`, until it's the only one; failing
+/// that, its job too: `CI / build (push) · job 4012`.
+pub fn check_label(check: &Check, all: &[Check]) -> String {
+    let twins: Vec<&Check> = all.iter().filter(|c| c.name == check.name).collect();
+    if twins.len() < 2 {
+        return check.name.clone();
+    }
+    let in_workflow = |c: &Check| match &c.workflow {
+        Some(w) => format!("{w} / {}", c.name),
+        None => c.name.clone(),
+    };
+    let with_event = |c: &Check| match &c.event {
+        Some(e) => format!("{} ({e})", in_workflow(c)),
+        None => in_workflow(c),
+    };
+    for label in [&in_workflow as &dyn Fn(&Check) -> String, &with_event] {
+        let mine = label(check);
+        if twins.iter().filter(|c| label(c) == mine).count() == 1 {
+            return mine;
+        }
+    }
+    match &check.job {
+        Some(job) => format!("{} · job {job}", with_event(check)),
+        None => with_event(check),
     }
 }
 
@@ -307,9 +335,8 @@ pub fn checks(pull: &Pull) -> Option<Checks<'_>> {
     let count = |s| pull.checks.iter().filter(|c| c.state == s).count();
     let mut rows: Vec<&Check> = pull.checks.iter().collect();
     rows.sort_by_key(|c| match c.state {
-        CheckState::Failed => 0,
-        CheckState::Pending => 1,
-        CheckState::Passed | CheckState::Skipped => 2,
+        CheckState::Failed | CheckState::Pending => 0,
+        CheckState::Passed | CheckState::Skipped => 1,
     });
     Some(Checks {
         passed: count(CheckState::Passed),
@@ -324,6 +351,7 @@ pub fn checks(pull: &Pull) -> Option<Checks<'_>> {
 pub enum Reason {
     Conflicts(Conflict),
     Failing(usize),
+    ChecksUnavailable,
     /// Threads that need the viewer: how many, whose (when one person's), and since when.
     Unanswered {
         count: usize,
@@ -348,7 +376,7 @@ pub enum Reason {
 impl Reason {
     pub fn tone(&self) -> Tone {
         match self {
-            Reason::Conflicts(_) | Reason::Failing(_) => Tone::Bad,
+            Reason::Conflicts(_) | Reason::Failing(_) | Reason::ChecksUnavailable => Tone::Bad,
             Reason::Unanswered { .. } | Reason::ChangesAsked(_) | Reason::Asked(_) | Reason::NoReviewers => Tone::Warn,
             Reason::Running(_) | Reason::Draft | Reason::WaitingOn { .. } => Tone::Quiet,
             Reason::Ready => Tone::Good,
@@ -360,6 +388,7 @@ impl Reason {
         match self {
             Reason::Conflicts(c) => c.sentence(),
             Reason::Failing(n) => format!("{} failing", plural(*n, "check is", "checks are")),
+            Reason::ChecksUnavailable => "Some checks unavailable. Refresh to try again.".to_owned(),
             Reason::Running(n) => format!("{} still running", plural(*n, "check is", "checks are")),
             Reason::Unanswered { count, from, since } => {
                 let what = match (count, from) {
@@ -396,6 +425,9 @@ pub fn stuck(pull: &Pull, viewer: &str, conflict: Option<&Conflict>) -> Vec<Reas
     if pull.mergeable == Mergeable::Conflicts {
         let base = pull.summary.base_ref.clone();
         out.push(Reason::Conflicts(conflict.cloned().unwrap_or(Conflict { base, files: Vec::new(), since: None })));
+    }
+    if pull.checks_error.is_some() {
+        out.push(Reason::ChecksUnavailable);
     }
     let failing = pull.failing().count();
     if failing > 0 {
@@ -434,8 +466,10 @@ pub fn stuck(pull: &Pull, viewer: &str, conflict: Option<&Conflict>) -> Vec<Reas
             }
         }
     }
+    // Running checks matter once none fails. Said only then, re-running a failed check doesn't
+    // add a line, which would move what's below it under the pointer.
     let running = pull.checks.iter().filter(|c| c.state == CheckState::Pending).count();
-    if running > 0 {
+    if running > 0 && failing == 0 {
         out.push(Reason::Running(running));
     }
     if out.is_empty() && next(pull) == Next::Merge {

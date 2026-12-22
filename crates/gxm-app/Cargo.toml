@@ -19,10 +19,16 @@ path = "src/main.rs"
 tooling = ["rune/keys-overlay"]
 
 [dependencies]
+async-signal.workspace = true
+futures-lite.workspace = true
+gxm-cli = { path = "../gxm-cli" }
 gxm-core.workspace = true
 rune = { workspace = true, features = ["native-file-dialog"] }
-rune-kit.workspace = true
+rune-kit = { workspace = true, features = ["markdown"] }
 serde.workspace = true
+
+[dev-dependencies]
+gxm-world.workspace = true
 
 [lints]
 workspace = true

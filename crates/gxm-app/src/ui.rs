@@ -140,6 +140,7 @@ pub fn search_field<S: 'static>(
 ) -> El {
     let field = handlers(text_input(edit, ty::BODY))
         .key(key)
+        .label(placeholder.to_owned())
         .on_edit(access)
         .single_line()
         .placeholder(placeholder.to_owned(), t.ink_faint)

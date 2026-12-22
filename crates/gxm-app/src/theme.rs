@@ -286,6 +286,25 @@ impl Theme {
         }
     }
 
+    pub fn chat_markdown(&self) -> rune_kit::markdown::MarkdownStyle {
+        rune_kit::markdown::MarkdownStyle::neutral(self.dark)
+            .text(self.ink)
+            .muted(self.ink_muted)
+            .link(self.accent)
+            .quote_rule(self.edge)
+            .rule(self.line)
+            .body_font(ty::CONVERSATION)
+            .code_block_font(ty::MONO)
+            .heading_font(1, ty::NOTES_H2)
+            .heading_font(2, ty::NOTES_H3)
+            .heading_font(3, ty::TITLE)
+            .heading_font(4, ty::BODY_SEMI)
+            .code_block(self.well, self.line)
+            .inline_code_bg(self.control)
+            .diff(self.added_soft, self.removed_soft)
+            .diff_text(self.added, self.removed)
+    }
+
     pub fn shadow_well(&self) -> [Shadow; 2] {
         let [shade, ring] = self.shadows.well;
         [inset(0.0, 0.0, 0.0, 1.0, ring), inset(0.0, 1.0, 2.0, 0.0, shade)]
@@ -406,6 +425,7 @@ pub mod ty {
         TextStyle::new(size, weight).mono().lh(lh)
     }
 
+    pub const CONVERSATION: TextStyle = sans(14.0, 400.0, 21.0);
     /// `body`: 400 13px/18px.
     pub const BODY: TextStyle = sans(13.0, 400.0, 18.0);
     /// `--text-body-strong`: 500 13px/18px.
