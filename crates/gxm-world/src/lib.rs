@@ -142,6 +142,22 @@ impl World {
         path
     }
 
+    /// This world's environment with a git from before 2.36 (Ubuntu 22.04 ships 2.34), which refuses
+    /// `git worktree list -z`. Everything else is the real git.
+    pub fn with_git_before_2_36(&self) -> Env {
+        let old = self.install_tool(
+            "git",
+            "#!/bin/sh\nPATH=\"${PATH#*:}\"\ncase \" $* \" in *\" worktree list \"*\" -z \"*)\n\
+             echo \"error: unknown switch \\`z'\" >&2\nexit 129;;\nesac\nexec git \"$@\"\n",
+        );
+        #[expect(clippy::disallowed_methods, reason = "the shim runs the test machine's own git")]
+        let path = std::env::var("PATH").unwrap_or_else(|e| fail("read PATH", e));
+        let bin = old.parent().map(|p| p.display().to_string()).unwrap_or_default();
+        let mut env = self.env.clone();
+        env.git_vars.push(("PATH".into(), format!("{bin}:{path}").into()));
+        env
+    }
+
     /// What the world's app runs from, which an update replaces: `~/Applications/`[`INSTALLED`].
     pub fn installed(&self) -> PathBuf {
         self.env.home.join("Applications").join(INSTALLED)

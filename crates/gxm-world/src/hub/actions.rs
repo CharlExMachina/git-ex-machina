@@ -44,6 +44,9 @@ pub(super) fn answer(s: &mut State, method: &str, path: &str) -> Option<Answer> 
     if method != "POST" {
         return Some(not_found());
     }
+    if let Some((status, message)) = s.refuse_reruns {
+        return Some((status, json!({ "message": message }).to_string()));
+    }
     let Ok(id) = id.parse::<u64>() else { return Some(not_found()) };
     let Some((_, _, pulls)) = s.repos.iter_mut().find(|(o, n, _)| o == owner && n == name) else {
         return Some(not_found());

@@ -92,6 +92,16 @@ pub fn post_form(url: &str, fields: &[(&str, &str)]) -> Result<Value, ForgeError
 /// A `204 No Content` reads as `Value::Null`. A refusal keeps its status for 401, 403 and 404
 /// (what the caller acts on) and GitHub's own words for the rest (`Validation Failed: …`).
 pub fn rest(method: &str, url: &str, token: &str, body: Option<&Value>) -> Result<Value, ForgeError> {
+    match answer(method, url, token, body)? {
+        (200..=299, answer) => Ok(answer),
+        (status @ (401 | 403 | 404), _) => Err(ForgeError::Status(status)),
+        (status, answer) => Err(ForgeError::Api(said(&answer).unwrap_or_else(|| format!("it answered {status}")))),
+    }
+}
+
+/// [`rest`]'s call, with the status and the JSON answer whatever they are. A refusal that isn't
+/// JSON, as a proxy in between might send, reads as `Value::Null`.
+pub fn answer(method: &str, url: &str, token: &str, body: Option<&Value>) -> Result<(u16, Value), ForgeError> {
     let auth = format!("bearer {token}");
     let headers = |b: ureq::RequestBuilder<ureq::typestate::WithoutBody>| {
         b.header("Authorization", &auth)
@@ -122,21 +132,19 @@ pub fn rest(method: &str, url: &str, token: &str, body: Option<&Value>) -> Resul
     let mut response = response.map_err(|e| ForgeError::Network(e.to_string()))?;
     let status = response.status().as_u16();
     let text = response.body_mut().read_to_string().map_err(|e| ForgeError::Network(e.to_string()))?;
-    let answer = if text.trim().is_empty() {
-        Value::Null
-    } else {
-        serde_json::from_str(&text).map_err(|e| ForgeError::Parse(e.to_string()))?
-    };
-    match status {
-        200..=299 => Ok(answer),
-        401 | 403 | 404 => Err(ForgeError::Status(status)),
-        _ => Err(ForgeError::Api(said(&answer).unwrap_or_else(|| format!("it answered {status}")))),
+    if text.trim().is_empty() {
+        return Ok((status, Value::Null));
+    }
+    match serde_json::from_str(&text) {
+        Ok(answer) => Ok((status, answer)),
+        Err(e) if (200..=299).contains(&status) => Err(ForgeError::Parse(e.to_string())),
+        Err(_) => Ok((status, Value::Null)),
     }
 }
 
 /// GitHub's reason for a refusal: its `message`, with the first of its `errors` when it gives
 /// one (`Validation Failed: name already exists on this account`).
-fn said(answer: &Value) -> Option<String> {
+pub fn said(answer: &Value) -> Option<String> {
     let message = answer["message"].as_str()?;
     let detail = answer["errors"].as_array().and_then(|e| e.first()).and_then(|e| {
         e["message"].as_str().map(str::to_owned).or_else(|| {

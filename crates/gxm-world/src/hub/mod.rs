@@ -10,6 +10,7 @@ mod actions;
 pub mod admin;
 mod graphql;
 mod notes;
+mod pull;
 mod releases;
 mod rest;
 mod rest_more;
@@ -78,6 +79,46 @@ pub struct PullData {
     pub checks: Vec<CheckData>,
 }
 
+impl PullData {
+    /// An open pull request from `head`, at `head_sha`, into main, with nothing said on it yet and
+    /// no checks.
+    pub fn new(number: u64, author: Person, head: &str, head_sha: &str, created: Timestamp) -> PullData {
+        PullData {
+            number,
+            title: format!("Pull {number}"),
+            body: String::new(),
+            merged: false,
+            draft: false,
+            author,
+            head_ref: head.to_owned(),
+            fork_owner: None,
+            head_sha: head_sha.to_owned(),
+            base_ref: "main".to_owned(),
+            merge_commit: None,
+            created,
+            commits: 1,
+            requested: Vec::new(),
+            reviews: Vec::new(),
+            comments: Vec::new(),
+            threads: Vec::new(),
+            checks: Vec::new(),
+        }
+    }
+
+    /// `author` submits `verdict` on its current commit at `at`.
+    pub fn review(&mut self, author: Person, verdict: Verdict, at: Timestamp) {
+        self.reviews.push(ReviewData {
+            commit: Some(self.head_sha.clone()),
+            id: format!("PRR_{}_{}", self.number, self.reviews.len()),
+            author,
+            verdict: Some(verdict),
+            body: String::new(),
+            at,
+            sent: Vec::new(),
+        });
+    }
+}
+
 /// A review asked of someone.
 #[derive(Clone, Debug)]
 pub struct Request {
@@ -142,6 +183,23 @@ pub struct CheckData {
     pub reporter: Reporter,
 }
 
+impl CheckData {
+    /// A finished job of the pull request's CI.
+    pub fn new(name: &str, passed: bool) -> CheckData {
+        CheckData {
+            name: name.to_owned(),
+            passed,
+            title: String::new(),
+            seconds: 60,
+            queued: false,
+            workflow: 0,
+            workflow_name: "CI",
+            event: "pull_request",
+            reporter: Reporter::Actions,
+        }
+    }
+}
+
 /// What reports a check, which decides how GitHub's answer describes it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Reporter {
@@ -204,6 +262,27 @@ struct State {
     /// Pull requests whose checks answer each next page with the same cursor: `owner/name`, the
     /// number, and how many such pages it has answered.
     looping: Vec<(String, u64, u32)>,
+    /// Reviews asked of teams.
+    team_requests: Vec<TeamRequest>,
+    /// Pull requests GitHub is still working out whether it can merge: `owner/name`, the number.
+    computing: Vec<(String, u64)>,
+    /// Forks: their owner and name, and who owns the repository of that name they came from.
+    parents: Vec<((String, String), String)>,
+    /// The token may not read the organisation, so any question about a team fails.
+    no_org_access: bool,
+    /// Operations answered with a fixed body, whatever is asked: the operation (empty for every
+    /// one) and the body.
+    scripted: Vec<(String, String)>,
+    /// Every ask to run a check again is refused with this status and message.
+    refuse_reruns: Option<(u16, &'static str)>,
+}
+
+/// A review asked of a team.
+struct TeamRequest {
+    repo: String,
+    number: u64,
+    team: &'static str,
+    at: Timestamp,
 }
 
 /// The world's GitHub. Stops when the world is dropped.
@@ -232,6 +311,12 @@ impl Hub {
             reruns: Vec::new(),
             asked: Vec::new(),
             looping: Vec::new(),
+            team_requests: Vec::new(),
+            computing: Vec::new(),
+            parents: Vec::new(),
+            no_org_access: false,
+            scripted: Vec::new(),
+            refuse_reruns: None,
         }));
         let shared = Arc::clone(&state);
         let server = server::Server::start(move |req| {
@@ -251,6 +336,13 @@ impl Hub {
             }
             let mut s = shared.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
             if req.method == "POST" && req.path == "/graphql" {
+                let scripted = s
+                    .scripted
+                    .iter()
+                    .find(|(op, _)| op.is_empty() || req.body.contains(&format!("\"operationName\":\"{op}\"")));
+                if let Some((_, body)) = scripted {
+                    return (200, body.clone()).into();
+                }
                 return (200, graphql::answer(&mut s, &req.body).to_string()).into();
             }
             if let Some(answer) = actions::answer(&mut s, &req.method, &req.path) {
@@ -336,19 +428,63 @@ impl Hub {
 
     /// Asks `person` to review a pull request at `at`, again if they were asked before.
     pub fn request_review(&self, owner: &str, name: &str, number: u64, person: Person, at: Timestamp) {
+        self.edit_pull(owner, name, number, |p| {
+            p.requested.retain(|r| r.person != person);
+            p.requested.push(Request { person, at });
+        });
+    }
+
+    /// Asks `team` of the owning organisation to review a pull request at `at`.
+    pub fn request_team(&self, owner: &str, name: &str, number: u64, team: &'static str, at: Timestamp) {
+        self.lock().team_requests.push(TeamRequest { repo: format!("{owner}/{name}"), number, team, at });
+    }
+
+    /// The token may not read the organisation from now on, as one made without `read:org`:
+    /// GitHub then refuses any query that asks about a team.
+    pub fn deny_org_access(&self) {
+        self.lock().no_org_access = true;
+    }
+
+    /// Whether GitHub is still working out if a pull request can merge, as it is for a while after
+    /// every push.
+    pub fn set_computing(&self, owner: &str, name: &str, number: u64, computing: bool) {
+        let mut s = self.lock();
+        let which = (format!("{owner}/{name}"), number);
+        s.computing.retain(|c| *c != which);
+        if computing {
+            s.computing.push(which);
+        }
+    }
+
+    /// Makes `owner/name` a fork of `parent`'s repository of the same name.
+    pub fn fork(&self, owner: &str, name: &str, parent: &str) {
+        self.lock().parents.push(((owner.to_owned(), name.to_owned()), parent.to_owned()));
+    }
+
+    /// Answers the GraphQL `operation` (every one, when it's empty) with exactly `body` from now
+    /// on, as a broken GitHub or a proxy in between might. None goes back to real answers.
+    pub fn script(&self, operation: &str, body: Option<&str>) {
+        let mut s = self.lock();
+        s.scripted.retain(|(op, _)| op != operation);
+        s.scripted.extend(body.map(|b| (operation.to_owned(), b.to_owned())));
+    }
+
+    /// Refuses every ask to run a check again with `status` and GitHub's `message`, from now on.
+    pub fn refuse_reruns(&self, status: u16, message: &'static str) {
+        self.lock().refuse_reruns = Some((status, message));
+    }
+
+    /// Changes a pull request as someone on github.com does.
+    pub fn edit_pull(&self, owner: &str, name: &str, number: u64, edit: impl FnOnce(&mut PullData)) {
         let mut s = self.lock();
         let p = graphql::find_mut(&mut s, owner, name, number)
             .unwrap_or_else(|| panic!("the world's GitHub has no {owner}/{name}#{number}"));
-        p.requested.retain(|r| r.person != person);
-        p.requested.push(Request { person, at });
+        edit(p);
     }
 
     /// Points a pull request at a new head commit, as a push to its branch does.
     pub fn moved(&self, owner: &str, name: &str, number: u64, head_sha: &str) {
-        let mut s = self.lock();
-        let p = graphql::find_mut(&mut s, owner, name, number)
-            .unwrap_or_else(|| panic!("the world's GitHub has no {owner}/{name}#{number}"));
-        head_sha.clone_into(&mut p.head_sha);
+        self.edit_pull(owner, name, number, |p| head_sha.clone_into(&mut p.head_sha));
     }
 
     /// The checks asked to run again on a pull request, in order, by name.

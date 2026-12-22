@@ -5,8 +5,11 @@
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 
+use jiff::Timestamp;
+
 use super::conflicts::{self, Conflict};
 use super::rules::{self, Entry};
+use super::tracking::Tracking;
 use super::worktree::{self, Worktree};
 use crate::env::Env;
 use crate::forge::model::{Mergeable, Pull, PullSummary, User};
@@ -49,8 +52,9 @@ pub struct Open {
     pub viewer: User,
     /// Open pull requests in full, drafts included.
     pub pulls: Vec<Pull>,
-    /// The worktrees' branches that a merged or closed pull request came from.
-    pub branches: Vec<String>,
+    /// The worktrees' branches that a merged or closed pull request came from, or why that
+    /// couldn't be asked.
+    pub branches: Result<Vec<String>, String>,
     /// For each pull request that conflicts with its base: in what, and since which merge.
     pub conflicts: HashMap<u64, Conflict>,
     /// Lines added and removed since it forked from its base, when git here has both.
@@ -88,6 +92,13 @@ impl Local {
         let worktrees = worktree::list(env, repo, &base_ref)?;
         Ok(Local { repo: repo.to_path_buf(), base, base_ref, worktrees })
     }
+
+    /// The worktrees that can be waiting for a pull request, with when each was last edited: not
+    /// the main checkout, one on the default branch, or one that can't be read.
+    pub(super) fn proposable(&self) -> impl Iterator<Item = (&Worktree, Timestamp)> {
+        let own_branch = |w: &&Worktree| w.branch.as_ref().is_some_and(|b| *b != self.base);
+        self.worktrees.iter().filter(|w| !w.main).filter(own_branch).filter_map(|w| Some((w, w.edited?)))
+    }
 }
 
 impl Open {
@@ -99,14 +110,14 @@ impl Open {
         let viewer = forge.viewer()?;
         let pulls = forge.open_pulls()?;
         let open: Vec<&str> = pulls.iter().filter_map(|p| p.summary.local_branch()).collect();
-        let unopened: Vec<&str> = local
-            .worktrees
-            .iter()
-            .filter(|w| !w.main)
-            .filter_map(|w| local.on_origin(w, &pulls))
-            .filter(|b| !open.contains(b))
-            .collect();
-        let branches = if unopened.is_empty() { Vec::new() } else { forge.proposed(&unopened)? };
+        let own = local.proposable().filter_map(|(w, _)| local.on_origin(w, &pulls));
+        let unopened: Vec<&str> = own.filter(|b| !open.contains(b)).collect();
+        let branches = match unopened.as_slice() {
+            [] => Ok(Vec::new()),
+            // A fork's are asked of another repository, which may be closed to this token. That
+            // doesn't take the rest away.
+            unopened => forge.proposed(unopened).map_err(|e| e.to_string()),
+        };
         let repo = &local.repo;
         let mut conflicts = HashMap::new();
         let mut suspects: HashMap<u64, Vec<String>> = HashMap::new();
@@ -123,8 +134,9 @@ impl Open {
             if let Ok(out) = git::run(env, repo, &["diff", "--shortstat", &format!("{here}...{head}")]) {
                 stats.insert(n, shortstat(&out));
             }
-            if let Some(w) = local.tracking(&p.summary, &pulls)
-                && let Ok(out) = git::run(env, &w.path, &["rev-list", "--count", &format!("HEAD..{here}")])
+            // Asked here, not in the checkout, whose folder may not be.
+            if let Some(at) = local.tracking(&p.summary, &pulls).and_then(|w| w.head.as_ref())
+                && let Ok(out) = git::run(env, repo, &["rev-list", "--count", &format!("{at}..{here}")])
                 && let Ok(count) = out.trim().parse()
             {
                 behind.insert(n, count);
@@ -166,10 +178,9 @@ impl Work {
                         local.worktrees[i].unpushed = 0;
                     }
                 }
-                let branches: Vec<&str> = o.branches.iter().map(String::as_str).collect();
-                rules::entries(Some(&o.viewer.login), &o.pulls, &branches, &local)
+                rules::entries(Some(&o.viewer.login), &o.pulls, o.branches.as_deref().ok(), &local)
             }
-            None => rules::entries(None, &[], &[], &local),
+            None => rules::entries(None, &[], None, &local),
         };
         Work { local, open, entries }
     }
@@ -214,8 +225,18 @@ impl Work {
             .local
             .tracking(&pull.summary, &open.pulls)
             .ok_or("Open a single checkout of this pull request first.")?;
-        if matches!(checkout.upstream, Some(super::Tracking::Pull(_))) || self.for_checkout(checkout).is_none() {
+        if checkout.unavailable.is_some() {
+            return Err("This pull request's checkout isn't available here.");
+        }
+        if checkout.midway.is_some() {
+            return Err("Finish the rebase or the bisect in this pull request's checkout first.");
+        }
+        if matches!(checkout.upstream, Some(Tracking::Pull(_))) || self.for_checkout(checkout).is_none() {
             return Err("This checkout doesn't identify a unique branch on origin.");
+        }
+        // Where git says nothing, the branch it follows stands.
+        if checkout.push.as_ref().is_some_and(|to| *to != Tracking::Origin(remote_branch.to_owned())) {
+            return Err("Git is set to push this checkout's branch somewhere else.");
         }
         let local_branch = checkout.branch.as_deref().ok_or("Check out the branch first.")?;
         let head = pull.summary.head_sha.as_str();

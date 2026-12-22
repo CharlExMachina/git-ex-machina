@@ -3,7 +3,8 @@
 
 use serde_json::{Value, json};
 
-use super::{CheckData, CommentData, Person, PullData, Reporter, ReviewData, SentComment, State, ThreadData, Verdict};
+use super::pull::{contexts, merge_state, node_id, person, pull, rollup_id, summary, threads, verdict_state};
+use super::{CommentData, PullData, ReviewData, SentComment, State, ThreadData, Verdict};
 
 pub(super) fn find<'a>(s: &'a State, owner: &str, name: &str, number: u64) -> Option<&'a PullData> {
     s.repos.iter().find(|(o, n, _)| o == owner && n == name)?.2.iter().find(|p| p.number == number)
@@ -21,7 +22,19 @@ pub(super) fn answer(s: &mut State, body: &str) -> Value {
     let Ok(req) = serde_json::from_str::<Value>(body) else { return error("Problems parsing JSON") };
     let vars = &req["variables"];
     let str_var = |k: &str| vars[k].as_str().unwrap_or_default().to_owned();
-    match req["operationName"].as_str().unwrap_or_default() {
+    let operation = req["operationName"].as_str().unwrap_or_default();
+    // A repository exists before its first pull request.
+    let (owner, name) = (str_var("owner"), str_var("name"));
+    let bare = s.remotes.join("github.com").join(&owner).join(format!("{name}.git"));
+    if !name.is_empty() && bare.exists() && !s.repos.iter().any(|(o, n, _)| *o == owner && *n == name) {
+        s.repos.push((owner, name, Vec::new()));
+    }
+    if s.no_org_access && req["query"].as_str().is_some_and(|q| q.contains("... on Team")) {
+        return json!({ "errors": [{ "type": "INSUFFICIENT_SCOPES", "message": "Your token has not been granted the \
+            required scopes to execute this query. The 'name' field requires one of the following scopes: \
+            ['read:org'], but your token has only been granted the: ['repo'] scopes." }] });
+    }
+    match operation {
         "Viewer" => json!({ "data": { "viewer": person(&s.viewer) } }),
         "Pulls" => {
             let Some((_, _, pulls)) = s.repos.iter().find(|(o, n, _)| *o == str_var("owner") && *n == str_var("name"))
@@ -59,13 +72,23 @@ pub(super) fn answer(s: &mut State, body: &str) -> Value {
                     .iter()
                     .skip(skip)
                     .take(bound)
-                    .map(|p| json!({ "isCrossRepository": p.fork_owner.is_some() }))
+                    .map(|p| {
+                        let from = format!("{}/{name}", p.fork_owner.unwrap_or(&owner));
+                        json!({ "isCrossRepository": p.fork_owner.is_some(), "headRepository": { "nameWithOwner": from },
+                                "viewerDidAuthor": p.author == s.viewer })
+                    })
                     .collect();
                 let end = skip + nodes.len();
                 let page = json!({ "hasNextPage": end < proposals.len(), "endCursor": end.to_string() });
                 repo.insert(alias, json!({ "nodes": nodes, "pageInfo": page }));
             }
             json!({ "data": { "repository": repo } })
+        }
+        "Parent" => {
+            let of = (str_var("owner"), str_var("name"));
+            let parent = s.parents.iter().find(|(fork, _)| *fork == of).map(|(_, parent)| parent);
+            let parent = parent.map(|p| json!({ "owner": { "login": p }, "name": of.1 }));
+            json!({ "data": { "repository": { "nameWithOwner": format!("{}/{}", of.0, of.1), "parent": parent } } })
         }
         "LandedBy" => {
             let (owner, name) = (str_var("owner"), str_var("name"));
@@ -77,9 +100,9 @@ pub(super) fn answer(s: &mut State, body: &str) -> Value {
         }
         "Pull" => {
             let (owner, name) = (str_var("owner"), str_var("name"));
-            let checks = bound(req["query"].as_str().unwrap_or_default(), "contexts(");
+            let query = req["query"].as_str().unwrap_or_default();
             match find(s, &owner, &name, vars["number"].as_u64().unwrap_or(0)) {
-                Some(p) => json!({ "data": { "repository": { "pullRequest": pull(s, &owner, &name, p, checks) } } }),
+                Some(p) => json!({ "data": { "repository": { "pullRequest": pull(s, &owner, &name, p, query) } } }),
                 None => json!({ "data": { "repository": { "pullRequest": null } } }),
             }
         }
@@ -99,9 +122,9 @@ pub(super) fn answer(s: &mut State, body: &str) -> Value {
                 Some(Ok(n)) => n,
                 Some(Err(_)) => return error("`after` does not appear to be a valid cursor."),
             };
-            let checks = bound(req["query"].as_str().unwrap_or_default(), "contexts(");
+            let query = req["query"].as_str().unwrap_or_default();
             let nodes: Vec<Value> =
-                open.iter().skip(from).take(first).map(|p| pull(s, &owner, &name, p, checks)).collect();
+                open.iter().skip(from).take(first).map(|p| pull(s, &owner, &name, p, query)).collect();
             let end = from + nodes.len();
             let page =
                 json!({ "hasNextPage": end < open.len(), "endCursor": (!nodes.is_empty()).then(|| end.to_string()) });
@@ -127,6 +150,15 @@ pub(super) fn answer(s: &mut State, body: &str) -> Value {
             let first = bound(req["query"].as_str().unwrap_or_default(), "contexts(");
             json!({ "data": { "node": { "contexts": contexts(s, owner, name, p, from, first) } } })
         }
+        "ThreadPage" => {
+            let id = str_var("id");
+            let Ok(from) = str_var("after").parse::<usize>() else {
+                return error("`after` does not appear to be a valid cursor.");
+            };
+            let first = bound(req["query"].as_str().unwrap_or_default(), "reviewThreads(");
+            let page = pull_mut(s, &id).map(|p| json!({ "reviewThreads": threads(p, from, first) }));
+            json!({ "data": { "node": page } })
+        }
         "AddReview" => add_review(s, vars),
         "ReplyToThread" => reply(s, vars),
         "SubmitReview" => submit(s, vars),
@@ -143,7 +175,7 @@ fn first(query: &str, alias: &str) -> usize {
 
 /// How many nodes the query asks of the first connection written `pattern`, `contexts(`, by its
 /// `first:`; 0 when it doesn't say.
-fn bound(query: &str, pattern: &str) -> usize {
+pub(super) fn bound(query: &str, pattern: &str) -> usize {
     let Some(at) = query.find(pattern) else { return 0 };
     let rest = &query[at..];
     let args = &rest[..rest.find(')').unwrap_or(rest.len())];
@@ -193,169 +225,11 @@ fn associated(s: &State, owner: &str, name: &str, oid: &str) -> Value {
     json!({ "associatedPullRequests": { "nodes": nodes } })
 }
 
-fn person(p: &Person) -> Value {
-    json!({ "login": p.login, "name": p.name })
-}
-
-/// A pull request's id: `PR_<owner>_<name>_<number>`.
-fn node_id(owner: &str, name: &str, number: u64) -> String {
-    format!("PR_{owner}_{name}_{number}")
-}
-
 fn pull_mut<'a>(s: &'a mut State, id: &str) -> Option<&'a mut PullData> {
     s.repos
         .iter_mut()
         .flat_map(|(o, n, pulls)| pulls.iter_mut().map(move |p| (o.clone(), n.clone(), p)))
         .find_map(|(o, n, p)| (node_id(&o, &n, p.number) == id).then_some(p))
-}
-
-fn summary(owner: &str, name: &str, p: &PullData) -> Value {
-    json!({
-        "number": p.number,
-        "title": p.title,
-        "state": if p.merged { "MERGED" } else { "OPEN" },
-        "isDraft": p.draft && !p.merged,
-        "url": format!("https://github.com/{owner}/{name}/pull/{}", p.number),
-        "headRefName": p.head_ref,
-        "isCrossRepository": p.fork_owner.is_some(),
-        "headRepository": { "nameWithOwner": format!("{}/{name}", p.fork_owner.unwrap_or(owner)) },
-        "headRefOid": p.head_sha,
-        "baseRefName": p.base_ref,
-        "mergeCommit": p.merge_commit.as_ref().map(|oid| json!({ "oid": oid })),
-        "author": person(&p.author),
-    })
-}
-
-fn verdict_state(v: Verdict) -> &'static str {
-    match v {
-        Verdict::Comment => "COMMENTED",
-        Verdict::Approve => "APPROVED",
-        Verdict::RequestChanges => "CHANGES_REQUESTED",
-    }
-}
-
-/// A comment is public once it isn't part of a pending review.
-fn public(p: &PullData, c: &CommentData) -> bool {
-    c.review.as_ref().is_none_or(|id| p.reviews.iter().any(|r| r.id == *id && r.verdict.is_some()))
-}
-
-/// What merging `p` into its base would do, by real git in the world's bare repository, as
-/// GitHub works it out on its own copy.
-fn mergeable(s: &State, owner: &str, name: &str, p: &PullData) -> &'static str {
-    if p.merged {
-        return "UNKNOWN";
-    }
-    let bare = s.remotes.join("github.com").join(owner).join(format!("{name}.git"));
-    let base = format!("refs/heads/{}", p.base_ref);
-    // A fixture's pull request whose branch was never pushed: as if GitHub had it, cleanly.
-    if gxm_core::git::run(&s.env, &bare, &["cat-file", "-e", &format!("{}^{{commit}}", p.head_sha)]).is_err() {
-        return "MERGEABLE";
-    }
-    match gxm_core::git::run(&s.env, &bare, &["merge-tree", "--write-tree", "--no-messages", &base, &p.head_sha]) {
-        Ok(_) => "MERGEABLE",
-        Err(gxm_core::git::GitError::Failed { code: Some(1), .. }) => "CONFLICTING",
-        Err(_) => "UNKNOWN",
-    }
-}
-
-/// The id of `p`'s check rollup: that of its head commit, so a push makes it another one.
-fn rollup_id(owner: &str, name: &str, p: &PullData) -> String {
-    format!("SCR_{owner}_{name}_{}_{}", p.number, p.head_sha)
-}
-
-/// A page of `p`'s checks as `statusCheckRollup.contexts` answers it: `first` after position
-/// `from`, the position after the last being the cursor.
-fn contexts(s: &State, owner: &str, name: &str, p: &PullData, from: usize, first: usize) -> Value {
-    let nodes: Vec<Value> = p.checks.iter().enumerate().skip(from).take(first).map(|(i, c)| context(p, i, c)).collect();
-    let end = from + nodes.len();
-    let looping = s.looping.iter().any(|(r, n, _)| *r == format!("{owner}/{name}") && *n == p.number);
-    let (more, cursor) = if looping { (true, "1".to_owned()) } else { (end < p.checks.len(), end.to_string()) };
-    let page = json!({ "hasNextPage": more, "endCursor": (!nodes.is_empty()).then_some(cursor) });
-    json!({ "nodes": nodes, "pageInfo": page })
-}
-
-/// Check `i` of `p` as the rollup lists it: a check run, a GitHub Actions job's or another
-/// app's, or a commit status.
-fn context(p: &PullData, i: usize, c: &CheckData) -> Value {
-    if c.reporter == Reporter::Status {
-        let state = match (c.queued, c.passed) {
-            (true, _) => "PENDING",
-            (false, true) => "SUCCESS",
-            (false, false) => "FAILURE",
-        };
-        return json!({ "__typename": "StatusContext", "context": c.name, "state": state, "description": c.title });
-    }
-    let started = p.created;
-    let done = started.checked_add(jiff::SignedDuration::from_secs(c.seconds)).unwrap_or(started);
-    let (status, conclusion, done) = if c.queued {
-        ("QUEUED", Value::Null, Value::Null)
-    } else {
-        ("COMPLETED", json!(if c.passed { "SUCCESS" } else { "FAILURE" }), json!(done.to_string()))
-    };
-    let run = json!({ "databaseId": super::actions::run_id(p.number, c.workflow), "event": c.event,
-                      "workflow": { "name": c.workflow_name } });
-    let (id, run) = match c.reporter {
-        Reporter::Actions => (json!(super::actions::job_id(p.number, i)), run),
-        Reporter::ActionsUnnumbered => (Value::Null, run),
-        Reporter::App | Reporter::Status => (json!(super::actions::app_check_id(p.number, i)), Value::Null),
-    };
-    json!({ "__typename": "CheckRun", "name": c.name, "status": status, "conclusion": conclusion,
-            "title": c.title, "startedAt": started.to_string(), "completedAt": done, "databaseId": id,
-            "checkSuite": { "workflowRun": run } })
-}
-
-/// `p` in full, its checks' first page `checks` long.
-fn pull(s: &State, owner: &str, name: &str, p: &PullData, checks: usize) -> Value {
-    let mut v = summary(owner, name, p);
-    let submitted: Vec<&ReviewData> = p.reviews.iter().filter(|r| r.verdict.is_some()).collect();
-    // Each reviewer's standing is their latest review, except that a comment-only review
-    // doesn't replace an approval or a request for changes, as on GitHub.
-    let mut latest: Vec<&ReviewData> = Vec::new();
-    for r in &submitted {
-        let decided = |l: &&ReviewData| l.author == r.author && l.verdict != Some(Verdict::Comment);
-        if r.verdict == Some(Verdict::Comment) && latest.iter().any(decided) {
-            continue;
-        }
-        latest.retain(|l| l.author != r.author);
-        latest.push(r);
-    }
-    let review_json = |r: &ReviewData| {
-        json!({
-            "author": person(&r.author),
-            "state": r.verdict.map_or("PENDING", verdict_state),
-            "body": r.body,
-            "submittedAt": r.at.to_string(),
-            "commit": r.commit.as_ref().map(|oid| json!({ "oid": oid })),
-        })
-    };
-    let comment_json =
-        |c: &CommentData| json!({ "author": person(&c.author), "body": c.body, "createdAt": c.at.to_string() });
-    let threads: Vec<Value> = p
-        .threads
-        .iter()
-        .filter(|t| t.comments.first().is_some_and(|c| public(p, c)))
-        .map(|t| {
-            let comments: Vec<Value> = t.comments.iter().filter(|c| public(p, c)).map(comment_json).collect();
-            json!({ "id": t.id, "isResolved": t.resolved, "path": t.path, "line": t.line, "diffSide": t.side,
-                    "comments": { "nodes": comments } })
-        })
-        .collect();
-    v["id"] = json!(node_id(owner, name, p.number));
-    v["body"] = json!(p.body);
-    v["createdAt"] = json!(p.created.to_string());
-    v["mergeable"] = json!(mergeable(s, owner, name, p));
-    v["commits"] = json!({ "totalCount": p.commits });
-    v["reviewRequests"] = json!({ "nodes": p.requested.iter().map(|r| json!({ "requestedReviewer": person(&r.person) })).collect::<Vec<_>>() });
-    v["timelineItems"] = json!({ "nodes": p.requested.iter().map(|r| json!({ "createdAt": r.at.to_string(), "requestedReviewer": { "login": r.person.login } })).collect::<Vec<_>>() });
-    v["latestReviews"] = json!({ "nodes": latest.into_iter().map(review_json).collect::<Vec<_>>() });
-    v["reviews"] = json!({ "nodes": submitted.into_iter().take(100).map(review_json).collect::<Vec<_>>() });
-    v["comments"] = json!({ "nodes": p.comments.iter().map(comment_json).collect::<Vec<_>>() });
-    v["reviewThreads"] = json!({ "nodes": threads });
-    // GitHub has no rollup for a commit nothing reported on.
-    let rollup = (!p.checks.is_empty())
-        .then(|| json!({ "id": rollup_id(owner, name, p), "contexts": contexts(s, owner, name, p, 0, checks) }));
-    v["lastCommit"] = json!({ "nodes": [{ "commit": { "statusCheckRollup": rollup } }] });
-    v
 }
 
 /// `addPullRequestReview`: a pending review by the viewer, with new threads on lines.
@@ -461,6 +335,9 @@ fn merge(s: &mut State, vars: &Value) -> Value {
     else {
         return error("Could not resolve to a PullRequest");
     };
+    // Only the repository's own rules stop a merge: a failing check none of them requires doesn't.
+    let state = s.repos.iter().flat_map(|(_, _, pulls)| pulls).find(|p| node_id(&owner, &name, p.number) == id);
+    let state = state.map_or("UNKNOWN", |p| merge_state(s, &owner, &name, p));
     let Some(p) = pull_mut(s, &id) else { return error("Could not resolve to a PullRequest") };
     if p.merged {
         return error("Pull request is already merged");
@@ -468,8 +345,11 @@ fn merge(s: &mut State, vars: &Value) -> Value {
     if vars["expectedHeadOid"].as_str() != Some(&p.head_sha) {
         return error("Head branch was modified. Review and try the merge again.");
     }
-    if !p.checks.iter().all(|c| c.passed && !c.queued) {
-        return error("Required status checks have not passed");
+    match state {
+        "BLOCKED" => return error("Repository rule violations found"),
+        "BEHIND" => return error("Head branch is out of date with the base branch"),
+        "DRAFT" => return error("Pull Request is still a draft"),
+        _ => {}
     }
     let bare = remotes.join("github.com").join(&owner).join(format!("{name}.git"));
     let git = |args: &[&str]| gxm_core::git::run(&env, &bare, args).map(|o| o.trim().to_owned());

@@ -84,13 +84,25 @@ pub struct Pull {
     pub created: Timestamp,
     pub commits: u32,
     pub mergeable: Mergeable,
+    /// What the repository's rules make of its reviews. None where they ask for none, which isn't
+    /// an approval.
+    #[serde(default)]
+    pub decision: Option<Decision>,
+    #[serde(default)]
+    pub merge_state: MergeState,
     /// Who reviewed it, in the order they did, then who's still asked to.
     pub reviewers: Vec<Reviewer>,
+    /// The teams asked to review it.
+    #[serde(default)]
+    pub teams: Vec<AskedTeam>,
     /// All checks on this head. A failed page leaves this empty and records the error.
     pub checks: Vec<Check>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub checks_error: Option<String>,
     pub threads: Vec<Thread>,
+    /// Why `threads` isn't all of them, when a page of them couldn't be read.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub threads_error: Option<String>,
     /// Reviews and comments, oldest first: what the Conversation tab lists and counts.
     pub conversation: Vec<Event>,
 }
@@ -102,10 +114,55 @@ pub enum Mergeable {
     Unknown,
 }
 
+/// What a repository that requires reviews concludes from the ones a pull request has.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum Decision {
+    Approved,
+    ChangesRequested,
+    /// It doesn't have every approving review it needs yet.
+    ReviewRequired,
+}
+
+/// Whether the provider would merge it now, by the repository's rules.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub enum MergeState {
+    /// It would.
+    Ready,
+    /// It would, though a check no rule requires hasn't passed.
+    Unstable,
+    /// Not until its branch takes in what its base got since.
+    Behind,
+    /// Not until a rule is met: a review, a check, or another.
+    Blocked,
+    /// The provider hasn't said: it works it out again after every push.
+    #[default]
+    Unknown,
+}
+
+/// A team asked to review.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AskedTeam {
+    /// None when the token may not read it.
+    pub name: Option<String>,
+    pub requested_at: Option<Timestamp>,
+}
+
+impl AskedTeam {
+    /// What it's called in a sentence: `the design team`.
+    pub fn label(&self) -> String {
+        self.name.as_ref().map_or_else(|| "a team".to_owned(), |n| format!("the {n} team"))
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Reviewer {
     pub user: User,
+    /// Where they are now: asked, or else their verdict, or else that they commented.
     pub status: ReviewStatus,
+    /// Their approval or request for changes, while it stands. Being asked again or commenting
+    /// leaves it standing.
+    #[serde(default)]
+    pub verdict: Option<Verdict>,
     /// When they were last asked to review it, while they're still asked.
     #[serde(default)]
     pub requested_at: Option<Timestamp>,
@@ -122,6 +179,18 @@ pub enum ReviewStatus {
     Commented,
 }
 
+/// The provider's id for one job. Only the provider's answers make one, so a check runs again by
+/// its own id, never by a name another workflow's job may share.
+#[derive(Clone, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(transparent)]
+pub struct JobId(pub(crate) String);
+
+impl std::fmt::Display for JobId {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Check {
     pub name: String,
@@ -132,7 +201,7 @@ pub struct Check {
     pub seconds: Option<u32>,
     /// The provider's id for the job, when it can be run again from here (a GitHub Actions job).
     #[serde(default)]
-    pub job: Option<String>,
+    pub job: Option<JobId>,
     /// The workflow run it belongs to, whose failed jobs can be run again together.
     #[serde(default)]
     pub run: Option<String>,
@@ -142,6 +211,14 @@ pub struct Check {
     /// What started that run, `push` or `pull_request`: what tells apart one workflow's two runs.
     #[serde(default)]
     pub event: Option<String>,
+}
+
+impl Check {
+    /// The job to run again, when that's what this check can do from here: it failed, and it's one
+    /// the provider runs itself.
+    pub fn rerunnable(&self) -> Option<&JobId> {
+        self.job.as_ref().filter(|_| self.state == CheckState::Failed)
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]

@@ -85,7 +85,7 @@ fn ana_reads_her_work_reruns_failed_checks_and_merges_what_is_ready() {
 
     // One failed check runs again: GitHub queues it, and the pull request shows it running.
     let safari = p118.checks.iter().find(|c| c.name == "e2e / safari").unwrap_or_else(|| panic!("safari"));
-    gh.rerun_check(safari).unwrap_or_else(|e| panic!("rerun safari: {e}"));
+    gh.rerun_check(safari.rerunnable().unwrap()).unwrap_or_else(|e| panic!("rerun safari: {e}"));
     assert_eq!(Hub::of(&w).reruns("studio", "atlas-web", 118), ["e2e / safari"]);
     let p118 = gh.pull(118).unwrap_or_else(|e| panic!("read #118: {e}"));
     let state = |name: &str| p118.checks.iter().find(|c| c.name == name).map(|c| c.state);
@@ -381,22 +381,23 @@ fn ana_reads_stacked_pull_requests_against_their_own_bases_past_githubs_first_pa
     );
 
     // The late build runs again by its own id, not by its namesake's on the first page. A job
-    // GitHub gives no id, an app's check and a commit status can't run alone: nothing is asked.
+    // GitHub gives no id, an app's check and a commit status can't run alone, so there's nothing
+    // to ask for.
     let labelled = |p: &'_ Pull, label: &str| -> Check {
         let found = p.checks.iter().find(|c| rules::check_label(c, &p.checks) == label);
         found.cloned().unwrap_or_else(|| panic!("#{} has no check {label}", p.summary.number))
     };
     let p202 = gh.pull(202).unwrap_or_else(|e| panic!("read #202: {e}"));
     for label in ["flaky", "deploy", "ci/legacy"] {
-        let refused = gh.rerun_check(&labelled(&p202, label));
-        assert!(matches!(refused, Err(ForgeError::Api(_))), "{label} isn't a job it can run alone: {refused:?}");
+        assert_eq!(labelled(&p202, label).rerunnable(), None, "{label} isn't a job it can run alone");
     }
-    gh.rerun_check(&labelled(&p202, &late_label)).unwrap_or_else(|e| panic!("rerun the late build: {e}"));
+    let late = labelled(&p202, &late_label);
+    gh.rerun_check(late.rerunnable().unwrap()).unwrap_or_else(|e| panic!("rerun the late build: {e}"));
     let p202 = gh.pull(202).unwrap_or_else(|e| panic!("read #202: {e}"));
     let state = |label: &str| labelled(&p202, label).state;
     assert_eq!((state(&late_label), state(&first_label)), (CheckState::Pending, CheckState::Failed));
 
-    assert!(gh.rerun_check(&labelled(&p202, &late_label)).is_err(), "already running");
+    assert_eq!(labelled(&p202, &late_label).rerunnable(), None, "already running");
     let mut partial = p202.clone();
     partial.checks_error = Some("unavailable".into());
     let error = gh.rerun_failed(&partial).unwrap_err().to_string();

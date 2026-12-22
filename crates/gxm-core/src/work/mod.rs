@@ -19,4 +19,4 @@ pub use conflicts::Conflict;
 pub use read::{Local, Open, PushTarget, Work};
 pub use rules::{Entry, Item, Next, Reason, Section, Staleness, ThreadState, Tone};
 pub use tracking::Tracking;
-pub use worktree::Worktree;
+pub use worktree::{Midway, Worktree};
