@@ -70,6 +70,11 @@ pub trait Protocol: Send {
     fn alarm(&mut self, _key: &str) -> Vec<Said> {
         Vec::new()
     }
+    /// Whether an open request can still be answered once its turn is over: a background
+    /// agent goes on waiting for it.
+    fn keeps(&self, _id: AskId) -> bool {
+        false
+    }
 }
 
 pub struct Machine {
@@ -95,25 +100,51 @@ impl Machine {
         }
     }
 
+    /// The agent may have tools running: a turn is on, or work it left in the background.
+    pub fn working(&self) -> bool {
+        matches!(self.state, State::Working | State::Stopping { .. }) || !self.background.is_empty()
+    }
+
     fn resolve(&mut self, id: AskId, out: &mut Vec<Effect>) {
         if self.pending.remove(&id).is_some() {
             out.push(Effect::Emit(Event::Resolved(id)));
         }
     }
 
-    fn resolve_all(&mut self, out: &mut Vec<Effect>) {
-        out.extend(std::mem::take(&mut self.pending).into_keys().map(|id| Effect::Emit(Event::Resolved(id))));
+    /// Closes open requests. Each is declined, so no agent or subagent waits on an answer that
+    /// won't come. `ended`: a turn is over, which a background agent's request outlives.
+    fn decline(&mut self, ended: bool, out: &mut Vec<Effect>) {
+        for (id, ask) in std::mem::take(&mut self.pending) {
+            if ended && self.protocol.keeps(id) {
+                self.pending.insert(id, ask);
+                continue;
+            }
+            out.push(Effect::Emit(Event::Resolved(id)));
+            self.dismiss(&ask, out);
+        }
+    }
+
+    fn dismiss(&mut self, ask: &Ask, out: &mut Vec<Effect>) {
+        self.write(Command::Answer(ask.id, ask.dismissal()), out);
+    }
+
+    /// What a command sends, without what the protocol says about it.
+    fn write(&mut self, command: Command, out: &mut Vec<Effect>) {
+        let said = self.protocol.command(command);
+        out.extend(
+            said.into_iter().filter_map(|s| if let Said::Reply(line) = s { Some(Effect::Write(line)) } else { None }),
+        );
     }
 
     fn end(&mut self, ending: Ending, out: &mut Vec<Effect>) {
-        self.resolve_all(out);
+        out.extend(std::mem::take(&mut self.pending).into_keys().map(|id| Effect::Emit(Event::Resolved(id))));
         let ending = if matches!(self.state, State::Stopping { .. }) { Ending::Stopped } else { ending };
         self.state = State::Ended(ending.clone());
         out.push(Effect::Finish(ending));
     }
 
     fn interrupt(&mut self, out: &mut Vec<Effect>) {
-        self.resolve_all(out);
+        self.decline(false, out);
         for said in self.protocol.interrupt() {
             if let Said::Reply(line) = said {
                 out.push(Effect::Write(line));
@@ -241,12 +272,9 @@ impl Machine {
                         *sent = true;
                         self.interrupt(out);
                     }
-                    State::Waiting => {
-                        self.end(Ending::Failed("The provider started a turn during a control request.".into()), out);
-                        break;
-                    }
-                    State::Starting | State::Idle => {
-                        if self.state == State::Idle {
+                    // The agent can carry on by itself, even while it answers a control request.
+                    State::Starting | State::Idle | State::Waiting => {
+                        if self.state != State::Starting {
                             out.push(Effect::Emit(Event::Continuation));
                         }
                         self.state = State::Working;
@@ -258,7 +286,7 @@ impl Machine {
                 },
                 Said::TurnEnded(ending) => {
                     self.reject_steers(out);
-                    self.resolve_all(out);
+                    self.decline(true, out);
                     let interrupted = matches!(self.state, State::Stopping { .. });
                     if !interrupted
                         && ending == Ending::Completed
@@ -279,10 +307,11 @@ impl Machine {
                     }
                     break;
                 }
+                Said::Event(Event::Ask(ask)) if matches!(self.state, State::Stopping { .. }) => self.dismiss(&ask, out),
                 // A late handshake must not send the first prompt after Stop.
                 _ if matches!(self.state, State::Stopping { .. }) => {}
                 Said::AwaitTurn => {
-                    self.resolve_all(out);
+                    self.decline(true, out);
                     self.state = State::Starting;
                 }
                 Said::Reply(line) => out.push(Effect::Write(line)),
@@ -377,8 +406,13 @@ mod tests {
     use super::*;
     use crate::harness::{Answer, ApprovalKind, Grants, Request};
 
-    struct Echo;
+    /// Says back what it's told. Its background requests outlive a turn.
+    #[derive(Default)]
+    struct Echo(Vec<AskId>);
     impl Protocol for Echo {
+        fn keeps(&self, id: AskId) -> bool {
+            self.0.contains(&id)
+        }
         fn open(&mut self) -> Vec<Said> {
             vec![Said::Reply("hello".into()), Said::Event(Event::Started { session: "s1".into() })]
         }
@@ -387,14 +421,20 @@ mod tests {
                 "go" => vec![Said::TurnStarted],
                 "done" => vec![Said::TurnEnded(Ending::Completed)],
                 "slow" => vec![Said::Alarm(Duration::from_secs(3), "tool".into())],
-                "ask" => vec![Said::Event(Event::Ask(Ask {
-                    id: AskId::fresh(),
-                    request: Request::Approval {
-                        kind: ApprovalKind::Command,
-                        detail: "git status".into(),
-                        grants: Grants::Once,
-                    },
-                }))],
+                "ask" | "background" => {
+                    let id = AskId::fresh();
+                    if line == "background" {
+                        self.0.push(id);
+                    }
+                    vec![Said::Event(Event::Ask(Ask {
+                        id,
+                        request: Request::Approval {
+                            kind: ApprovalKind::Command,
+                            detail: "git status".into(),
+                            grants: Grants::Once,
+                        },
+                    }))]
+                }
                 _ => vec![Said::Event(Event::Text(line.to_owned()))],
             }
         }
@@ -413,7 +453,7 @@ mod tests {
     }
 
     fn begin(ongoing: bool) -> Machine {
-        let mut m = Machine::new(Box::new(Echo), ongoing);
+        let mut m = Machine::new(Box::new(Echo::default()), ongoing);
         assert_eq!(step(&mut m, Input::Spawned)[0], Effect::Write("hello".into()));
         m
     }
@@ -519,6 +559,58 @@ mod tests {
         assert!(step(&mut m, answer(Answer::Allow)).is_empty());
         assert_eq!(step(&mut m, Input::Line("done".into())), [Effect::Emit(Event::TurnEnded(Ending::Completed))]);
         assert_eq!(step(&mut m, Input::Close), [Effect::Finish(Ending::Completed)]);
+    }
+
+    fn ask(m: &mut Machine, line: &str) -> Ask {
+        let said = step(m, Input::Line(line.into()));
+        let [Effect::Emit(Event::Ask(a))] = &said[..] else { panic!("{said:?}") };
+        a.clone()
+    }
+
+    #[test]
+    fn a_turn_that_ends_declines_its_own_requests_and_keeps_a_background_agents() {
+        let mut m = begin(true);
+        step(&mut m, Input::Line("go".into()));
+        let own = ask(&mut m, "ask");
+        let background = ask(&mut m, "background");
+        let end = step(&mut m, Input::Line("done".into()));
+        assert_eq!(
+            end,
+            [
+                Effect::Emit(Event::Resolved(own.id)),
+                Effect::Write(format!("{:?}", Command::Answer(own.id, Answer::Deny))),
+                Effect::Emit(Event::TurnEnded(Ending::Completed)),
+            ],
+            "nothing waits on an answer that can't come"
+        );
+        let answer = step(&mut m, Input::Command(Command::Answer(background.id, Answer::Allow)));
+        assert!(matches!(&answer[..], [Effect::Emit(Event::Resolved(_)), Effect::Write(_)]), "{answer:?}");
+    }
+
+    #[test]
+    fn stopping_a_turn_declines_what_is_asked_before_and_after_it() {
+        let mut m = begin(true);
+        step(&mut m, Input::Line("go".into()));
+        let before = ask(&mut m, "background");
+        let deny = |id| Effect::Write(format!("{:?}", Command::Answer(id, Answer::Deny)));
+        assert_eq!(
+            step(&mut m, Input::Interrupt),
+            [Effect::Emit(Event::Resolved(before.id)), deny(before.id), Effect::Write("interrupt".into())]
+        );
+        let late = step(&mut m, Input::Line("ask".into()));
+        assert!(matches!(&late[..], [Effect::Write(line)] if line.contains("Deny")), "{late:?}");
+    }
+
+    #[test]
+    fn a_follow_up_turn_can_begin_while_the_agent_answers_a_question_about_itself() {
+        let mut m = begin(true);
+        step(&mut m, Input::Line("go".into()));
+        step(&mut m, Input::Line("done".into()));
+        step(&mut m, Input::Command(Command::Inspect(crate::harness::Inspection::Usage)));
+        assert_eq!(m.state, State::Waiting);
+        assert_eq!(step(&mut m, Input::Line("go".into())), [Effect::Emit(Event::Continuation)]);
+        assert_eq!(m.state, State::Working);
+        assert_eq!(step(&mut m, Input::Line("done".into())), [Effect::Emit(Event::TurnEnded(Ending::Completed))]);
     }
 
     #[test]

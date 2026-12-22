@@ -114,7 +114,11 @@ pub(super) fn read(kind: Kind, p: &Value, cwd: &Path, changes: &HashMap<String, 
         Kind::Command => command(p, cwd)?,
         Kind::LegacyCommand => (legacy::command(p, cwd).ok_or_else(|| unreadable("its arguments"))?, Reply::Legacy),
         Kind::LegacyPatch => (legacy::patch(p, cwd).ok_or_else(|| unreadable("its patch"))?, Reply::Legacy),
-        Kind::FileChange => (file_change(p, cwd, changes), Reply::Decision(Refusal::Either)),
+        Kind::FileChange => {
+            let request = file_change(p, cwd, changes)
+                .ok_or("Declined a file change: Codex didn't say which files it would touch")?;
+            (request, Reply::Decision(Refusal::Either))
+        }
         Kind::Permissions => {
             let profile: Profile = serde_json::from_value(p["permissions"].clone())
                 .map_err(|e| format!("Declined permissions git-ex-machina can't read ({e})"))?;
@@ -232,14 +236,9 @@ fn command(p: &Value, cwd: &Path) -> Result<(Request, Reply), String> {
 }
 
 /// A file change names only its item, so the files are the ones that item said it changes.
-fn file_change(p: &Value, cwd: &Path, changes: &HashMap<String, String>) -> Request {
-    let detail = p["itemId"]
-        .as_str()
-        .and_then(|item| changes.get(item))
-        .filter(|detail| !detail.is_empty())
-        .cloned()
-        .unwrap_or_else(|| "Change files".to_owned());
-    edit(p, cwd, detail)
+fn file_change(p: &Value, cwd: &Path, changes: &HashMap<String, String>) -> Option<Request> {
+    let detail = changes.get(p["itemId"].as_str()?).filter(|detail| !detail.is_empty())?;
+    Some(edit(p, cwd, detail.clone()))
 }
 
 fn edit(p: &Value, cwd: &Path, mut detail: String) -> Request {
@@ -312,15 +311,30 @@ fn elicitation(p: &Value) -> Result<(Request, Reply), String> {
                 };
                 let tool = meta["codex_approval_kind"] == "mcp_tool_call";
                 let kind = if tool { ApprovalKind::Tool } else { ApprovalKind::Elicitation };
-                let detail = match meta["tool_name"].as_str().filter(|name| tool && !name.is_empty()) {
-                    Some(name) => format!("{head}\nTool: {name}"),
-                    None => head,
-                };
+                let mut detail = head;
+                if tool {
+                    if let Some(name) = meta["tool_name"].as_str().filter(|name| !name.is_empty()) {
+                        detail.push_str(&format!("\nTool: {name}"));
+                    }
+                    detail.push_str(&arguments(meta));
+                }
                 return Ok((Request::Approval { kind, detail, grants }, Reply::Consent(grants)));
             }
             Ok((Request::Questions(questions), Reply::Form(form)))
         }
         _ => Err("a kind of MCP request it doesn't know".to_owned()),
+    }
+}
+
+/// What an MCP tool would run with. The message names only the tool, so without these a yes
+/// could be to anything. Codex's display list renames and shortens, so the arguments themselves win.
+fn arguments(meta: &Value) -> String {
+    let given = [&meta["tool_params"], &meta["tool_params_display"]].into_iter().find(|v| {
+        !(v.is_null() || v.as_object().is_some_and(Map::is_empty) || v.as_array().is_some_and(Vec::is_empty))
+    });
+    match given {
+        Some(given) => format!("\nArguments: {given:#}"),
+        None => "\nCodex listed no arguments.".to_owned(),
     }
 }
 
@@ -507,31 +521,29 @@ pub(super) struct Asks {
 
 struct Open {
     rpc: Value,
-    thread: String,
     turn: String,
-    ask: Ask,
-    reply: Reply,
+    asked: Asked,
 }
 
 impl Asks {
     /// Puts `asked`, from `turn`, to the person.
     pub(super) fn open(&mut self, rpc: &Value, turn: String, asked: Asked) -> Said {
         let event = Said::Event(Event::Ask(asked.ask.clone()));
-        self.open.push(Open { rpc: rpc.clone(), thread: asked.thread, turn, ask: asked.ask, reply: asked.reply });
+        self.open.push(Open { rpc: rpc.clone(), turn, asked });
         event
     }
 
     /// The person's answer, back to Codex as its request asked. An answer that doesn't fit stays
     /// unsent, and the ask stays open for another.
     pub(super) fn answer(&mut self, id: AskId, answer: &Answer) -> Vec<Said> {
-        let Some(at) = self.open.iter().position(|o| o.ask.id == id) else {
+        let Some(at) = self.open.iter().position(|o| o.asked.ask.id == id) else {
             return vec![warn("That request is no longer open.")];
         };
-        let open = &self.open[at];
-        if !open.ask.accepts(answer) {
+        let asked = &self.open[at].asked;
+        if !asked.ask.accepts(answer) {
             return vec![warn("That answer doesn't fit what Codex asked.")];
         }
-        match open.reply.respond(answer) {
+        match asked.reply.respond(answer) {
             Ok(result) => {
                 let open = self.open.remove(at);
                 vec![reply(&open.rpc, result)]
@@ -542,21 +554,32 @@ impl Asks {
 
     /// Codex settled a request itself (`serverRequest/resolved`).
     pub(super) fn resolved(&mut self, thread: &str, rpc: &Value) -> Vec<Said> {
-        self.close(|o| o.thread == thread && o.rpc == *rpc)
+        resolve(&self.close(|o| o.asked.thread == thread && o.rpc == *rpc))
     }
 
     pub(super) fn close_thread(&mut self, thread: &str) -> Vec<Said> {
-        self.close(|o| o.thread == thread)
+        resolve(&self.close(|o| o.asked.thread == thread))
     }
 
-    /// A turn ended: what it asked can't be answered any more.
-    pub(super) fn end(&mut self, turn: &str) -> Vec<Said> {
-        self.close(|o| o.turn == turn)
+    /// `thread`'s turn ended: what it asked can't be answered any more. Codex settles its own
+    /// requests, and a subagent's, which can still be working, is declined.
+    pub(super) fn end(&mut self, thread: &str, turn: &str) -> Vec<Said> {
+        let closed = self.close(|o| o.turn == turn);
+        let children = closed.iter().filter(|o| o.asked.thread != thread);
+        let mut out: Vec<Said> = children
+            .flat_map(|o| o.asked.refuse(&o.rpc, "Declined a subagent's request because the turn ended"))
+            .collect();
+        out.extend(resolve(&closed));
+        out
     }
 
-    fn close(&mut self, gone: impl Fn(&Open) -> bool) -> Vec<Said> {
+    fn close(&mut self, gone: impl Fn(&Open) -> bool) -> Vec<Open> {
         let (closed, open): (Vec<Open>, Vec<Open>) = std::mem::take(&mut self.open).into_iter().partition(|o| gone(o));
         self.open = open;
-        closed.into_iter().map(|o| Said::Event(Event::Resolved(o.ask.id))).collect()
+        closed
     }
+}
+
+fn resolve(closed: &[Open]) -> Vec<Said> {
+    closed.iter().map(|o| Said::Event(Event::Resolved(o.asked.ask.id))).collect()
 }

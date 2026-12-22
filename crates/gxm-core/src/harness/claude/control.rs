@@ -12,6 +12,8 @@ pub(super) struct Controls(HashMap<AskId, Pending>);
 struct Pending {
     native: String,
     reply: Reply,
+    /// A subagent asked, so the request outlives the turn that started the subagent.
+    background: bool,
 }
 
 enum Reply {
@@ -21,11 +23,11 @@ enum Reply {
 }
 
 impl Controls {
-    pub fn clear(&mut self) {
-        self.0.clear();
+    pub fn keeps(&self, id: AskId) -> bool {
+        self.0.get(&id).is_some_and(|p| p.background)
     }
 
-    pub fn receive(&mut self, frame: &Value) -> Vec<Said> {
+    pub fn receive(&mut self, frame: &Value, background: bool) -> Vec<Said> {
         let id = &frame["request_id"];
         let Some(native) = id.as_str().filter(|s| !s.is_empty()) else {
             return vec![error(id, "Missing request id")];
@@ -67,7 +69,7 @@ impl Controls {
             ];
         };
         let id = AskId::fresh();
-        self.0.insert(id, Pending { native: native.to_owned(), reply });
+        self.0.insert(id, Pending { native: native.to_owned(), reply, background });
         vec![Said::Event(Event::Ask(Ask { id, request }))]
     }
 
@@ -97,7 +99,7 @@ impl Controls {
             (Reply::Elicitation(form), Answer::Submit(values)) => match form.content(&values) {
                 Ok(content) => json!({"action":"accept","content":content}),
                 Err(why) => {
-                    self.0.insert(id, Pending { native: pending.native, reply: Reply::Elicitation(form) });
+                    self.0.insert(id, Pending { reply: Reply::Elicitation(form), ..pending });
                     return vec![Said::Event(Event::Warning(why))];
                 }
             },
@@ -169,9 +171,12 @@ fn tool(req: &Value) -> Option<(Request, Reply)> {
         _ => ApprovalKind::Tool,
     };
     let mut detail = match (name, input["command"].as_str()) {
-        ("Bash" | "PowerShell", Some(command)) => format!("{name}\n{command}"),
+        ("Bash" | "PowerShell", Some(command)) => format!("{name}\n{command}{}", options(input)),
         _ => format!("{name}\n{}", serde_json::to_string_pretty(input).ok()?),
     };
+    if req["auto_mode_unchecked"] == true {
+        detail.push_str("\nAuto mode's safety check did not run for this call.");
+    }
     for key in ["blocked_path", "decision_reason"] {
         if let Some(reason) = req[key].as_str().filter(|s| !s.is_empty()) {
             detail.push('\n');
@@ -179,8 +184,11 @@ fn tool(req: &Value) -> Option<(Request, Reply)> {
         }
     }
     // A suggestion may change permission mode or write to user settings. Only offer a single
-    // tool rule, explicitly scoped to this session and displayed in full.
-    let rule = req["permission_suggestions"].as_array().into_iter().flatten().find_map(|suggestion| {
+    // tool rule, explicitly scoped to this session and displayed in full. Claude Code drops the
+    // rule from calls it marks, so an answer for the session would promise what won't happen.
+    let once = req["suppress_always_allow_rule"] == true || req["auto_mode_unchecked"] == true;
+    let suggestions = req["permission_suggestions"].as_array().filter(|_| !once);
+    let rule = suggestions.into_iter().flatten().find_map(|suggestion| {
         let [rule] = suggestion["rules"].as_array()?.as_slice() else { return None };
         if suggestion["type"] != "addRules" || suggestion["behavior"] != "allow" || rule["toolName"] != name {
             return None;
@@ -196,6 +204,29 @@ fn tool(req: &Value) -> Option<(Request, Reply)> {
         Request::Approval { kind, detail, grants: Grants::with_session(rule.is_some()) },
         Reply::Tool { input: input.clone(), rule },
     ))
+}
+
+/// Everything a command was given besides its text, a line each: where and how it runs first,
+/// then the rest as Claude Code sent it. What's off isn't worth a line.
+fn options(input: &Value) -> String {
+    let mut text = String::new();
+    for (key, meaning) in [
+        ("dangerouslyDisableSandbox", "Runs outside the sandbox"),
+        ("run_in_background", "Keeps running in the background"),
+    ] {
+        if input[key] == true {
+            text.push_str(&format!("\n{meaning}"));
+        }
+    }
+    for (key, value) in input.as_object().into_iter().flatten() {
+        match (key.as_str(), value) {
+            ("command", _) | (_, Value::Null) => {}
+            ("dangerouslyDisableSandbox" | "run_in_background", Value::Bool(_)) => {}
+            (_, Value::String(value)) => text.push_str(&format!("\n{key}: {value}")),
+            _ => text.push_str(&format!("\n{key}: {value}")),
+        }
+    }
+    text
 }
 
 fn elicitation(req: &Value) -> Option<(Request, Reply)> {

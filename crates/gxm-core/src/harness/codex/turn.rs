@@ -90,7 +90,7 @@ impl Turn {
 
 /// A file change that ended: what it changed, or why auto-review refused it.
 pub(super) fn changed(item: &Value, cwd: &Path, tools: &mut Tools) -> Vec<Said> {
-    let files: Vec<_> = changes(item, cwd).map(|(file, _)| file).collect();
+    let files = changes(item, cwd);
     match item["status"].as_str() {
         Some("completed") if !files.is_empty() => vec![Said::Event(Event::Edit(files))],
         Some("declined") => {

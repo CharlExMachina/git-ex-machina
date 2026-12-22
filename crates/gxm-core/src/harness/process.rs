@@ -90,7 +90,22 @@ fn ps_children() -> impl Fn(Pid) -> Vec<Pid> {
     move |pid| by_parent.get(&pid).cloned().unwrap_or_default()
 }
 
+fn running(tool: Pid, members: &BTreeSet<Pid>) -> bool {
+    members.iter().any(|pid| getpgid(Some(*pid)) == Ok(tool))
+}
+
 impl Group {
+    /// An agent that exits by itself leaves its tools with no parent to find them by, so they're
+    /// noted while it runs. A finished tool is forgotten: its id can become another program's.
+    pub fn track(&self, working: bool) {
+        if let Some(owner) = self.0.lock().unwrap_or_else(|e| e.into_inner()).as_mut() {
+            owner.tools.retain(|tool, members| running(*tool, members));
+            if working {
+                owner.remember_tools();
+            }
+        }
+    }
+
     /// Once interrupted, the provider can exit and leave tools reparented.
     pub fn closing(&self) {
         if let Some(owner) = self.0.lock().unwrap_or_else(|e| e.into_inner()).as_mut() {
@@ -103,7 +118,7 @@ impl Group {
         if let Some(mut owner) = slot.take() {
             owner.remember_tools();
             for (tool, members) in owner.tools {
-                if members.into_iter().any(|pid| getpgid(Some(pid)) == Ok(tool)) {
+                if running(tool, &members) {
                     killpg(tool, Signal::SIGKILL).ok();
                 }
             }
