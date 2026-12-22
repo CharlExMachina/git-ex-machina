@@ -9,6 +9,7 @@ use jiff::Timestamp;
 
 use super::conflicts::{self, Conflict};
 use super::rules::{self, Entry};
+use super::tracking::Tracking;
 use super::worktree::{self, Worktree};
 use crate::env::Env;
 use crate::forge::model::{Mergeable, Pull, PullSummary, User};
@@ -133,8 +134,9 @@ impl Open {
             if let Ok(out) = git::run(env, repo, &["diff", "--shortstat", &format!("{here}...{head}")]) {
                 stats.insert(n, shortstat(&out));
             }
-            if let Some(w) = local.tracking(&p.summary, &pulls)
-                && let Ok(out) = git::run(env, &w.path, &["rev-list", "--count", &format!("HEAD..{here}")])
+            // Asked here, not in the checkout, whose folder may not be.
+            if let Some(at) = local.tracking(&p.summary, &pulls).and_then(|w| w.head.as_ref())
+                && let Ok(out) = git::run(env, repo, &["rev-list", "--count", &format!("{at}..{here}")])
                 && let Ok(count) = out.trim().parse()
             {
                 behind.insert(n, count);
@@ -223,8 +225,18 @@ impl Work {
             .local
             .tracking(&pull.summary, &open.pulls)
             .ok_or("Open a single checkout of this pull request first.")?;
-        if matches!(checkout.upstream, Some(super::Tracking::Pull(_))) || self.for_checkout(checkout).is_none() {
+        if checkout.unavailable.is_some() {
+            return Err("This pull request's checkout isn't available here.");
+        }
+        if checkout.midway.is_some() {
+            return Err("Finish the rebase or the bisect in this pull request's checkout first.");
+        }
+        if matches!(checkout.upstream, Some(Tracking::Pull(_))) || self.for_checkout(checkout).is_none() {
             return Err("This checkout doesn't identify a unique branch on origin.");
+        }
+        // Where git says nothing, the branch it follows stands.
+        if checkout.push.as_ref().is_some_and(|to| *to != Tracking::Origin(remote_branch.to_owned())) {
+            return Err("Git is set to push this checkout's branch somewhere else.");
         }
         let local_branch = checkout.branch.as_deref().ok_or("Check out the branch first.")?;
         let head = pull.summary.head_sha.as_str();
