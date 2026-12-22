@@ -12,7 +12,8 @@ use crate::Journey;
 /// The mockup, except that GitHub no longer has brand-tokens where Ana's copy looks for it.
 fn mockup_world(w: &World) {
     gxm_world::fixtures::mockup(w);
-    std::fs::remove_dir_all(w.root().join("remotes/github.com/studio/brand-tokens.git")).expect("it has a remote");
+    let gone = w.root().join("remotes/github.com/studio/brand-tokens.git");
+    std::fs::remove_dir_all(&gone).unwrap_or_else(|e| panic!("{}: {e}", gone.display()));
 }
 
 const ATLAS: &str = "atlas-web";
@@ -140,6 +141,8 @@ pub fn work_queue() -> Journey {
     .wait_for(keys::TOASTS, "#132 wasn't merged")
     .see_in(keys::WORK_TITLE, "#132")
     .see_in(keys::WORK_ERROR, "Head branch was modified")
+    // Nothing holds it otherwise, so it isn't called stuck.
+    .see_in(keys::WORK_STUCK, "WHERE IT STANDS")
     .mark("not-merged")
     // The list has read it again. #132 is still approved and green: Merge squashes it on GitHub,
     // and it leaves the list.

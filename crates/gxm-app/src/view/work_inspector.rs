@@ -108,7 +108,9 @@ fn pull(s: &App, r: &Row<'_>, p: &Pull, t: &Theme) -> El {
     // Why it's stuck.
     let why = rules::stuck(p, viewer, conflict);
     if !why.is_empty() {
-        let mut box_ = card(t, "Why it's stuck", None).key(keys::WORK_STUCK);
+        let ready = why.iter().all(|r| matches!(r, rules::Reason::Ready { .. }));
+        let label = if ready { "Where it stands" } else { "Why it's stuck" };
+        let mut box_ = card(t, label, None).key(keys::WORK_STUCK);
         for reason in &why {
             box_ = box_.child(
                 row()
