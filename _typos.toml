@@ -1,5 +1,6 @@
 [files]
-extend-exclude = ["target", "*.lock"]
+# VectorCraft appends a binary PDF after the JSON document.
+extend-exclude = ["target", "*.lock", "assets/source files/*.vectorcraft"]
 
 [default.extend-words]
 # Short commit ids and fixture text that look like typos.
