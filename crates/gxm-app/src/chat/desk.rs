@@ -74,9 +74,14 @@ impl Host for App {
 }
 
 impl App {
+    /// The physical folder of the checkout git acts in, where Agent chat works too.
+    fn chat_dir(&self) -> Option<PathBuf> {
+        self.checkout.clone().or_else(|| self.repo().map(|r| r.summary.worktree.clone()))
+    }
+
     pub fn open_chat(&mut self) {
-        if let Some(r) = self.repo() {
-            self.chat_in(r.summary.worktree.clone());
+        if let Some(dir) = self.chat_dir() {
+            self.chat_in(dir);
         }
     }
 
@@ -122,7 +127,8 @@ impl App {
     pub fn land_chats(&mut self, tx: &mut Tx) -> bool {
         let mut changed = false;
         let mut reread = false;
-        let selected = self.repo().map(|r| r.summary.worktree.clone());
+        let mut finished = false;
+        let selected = self.chat_dir();
         for (dir, chat) in &mut self.chats.chats {
             let was_busy = chat.flow.active();
             let waiting = chat.flow.asks.is_empty();
@@ -130,8 +136,9 @@ impl App {
                 continue;
             }
             changed = true;
-            if was_busy && !chat.flow.active() && selected.as_ref() == Some(dir) {
-                reread = true;
+            if was_busy && !chat.flow.active() {
+                finished = true;
+                reread |= selected.as_ref() == Some(dir);
             }
             if self.chats.current.as_ref() != Some(dir) {
                 if waiting && !chat.flow.asks.is_empty() {
@@ -142,6 +149,10 @@ impl App {
         }
         if reread {
             self.reload_repo();
+        }
+        // An agent may have changed any checkout in the work list, whichever one is shown.
+        if finished {
+            self.read_work();
         }
         changed
     }

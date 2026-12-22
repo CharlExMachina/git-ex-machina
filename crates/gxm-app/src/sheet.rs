@@ -407,6 +407,7 @@ impl App {
             Some(i) => i,
             None => {
                 self.repos.push(entry);
+                self.read_work();
                 self.repos.len() - 1
             }
         };

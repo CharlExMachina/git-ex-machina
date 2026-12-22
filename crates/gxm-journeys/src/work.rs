@@ -76,8 +76,8 @@ pub fn work_queue() -> Journey {
     .see_in(action(133), "Draft")
     .see_in(keys::work_tile(&pull(133)), "clean · 2 unpushed")
     // A worktree with no pull request yet, edited minutes ago.
-    .see_in(keys::work_worktree("sidebar-badges"), "4m")
-    .see_in(keys::work_worktree("sidebar-badges"), "Colour the count by the oldest pull request")
+    .see_in(keys::work_worktree(ATLAS, "sidebar-badges"), "4m")
+    .see_in(keys::work_worktree(ATLAS, "sidebar-badges"), "Colour the count by the oldest pull request")
     // The sidebar: every repository's open work at once, and each one's oldest.
     .see_in(keys::ALL_WORK, "All open work")
     .see_in(keys::ALL_WORK, "9")
@@ -126,7 +126,21 @@ pub fn work_queue() -> Journey {
     .not_see("Re-run failed checks")
     .see_in(keys::WORK_THREADS, "This PR hasn't been reviewed yet.")
     .mark("review-asked")
-    // #132 is approved and green: Merge squashes it on GitHub, and it leaves the list.
+    // Ana pushes to #132 from a terminal after the list was read. GitHub refuses to merge a head
+    // the list didn't show, and the inspector opens on #132 to say so.
+    .outside("pushes one more commit to #132 from a terminal", |w| {
+        let r = w.open(&w.env().home.join("worktrees/atlas-web/sync-group"));
+        let pushed = r.commit(gxm_world::fixtures::ANA, w.env().now(), "Name the group", &["src/toolbar/sync.rs"]);
+        r.push("ui/sync-group");
+        Hub::of(w).moved("studio", ATLAS, 132, &pushed);
+    })
+    .tap(action(132))
+    .wait_for(keys::TOASTS, "#132 wasn't merged")
+    .see_in(keys::WORK_TITLE, "#132")
+    .see_in(keys::WORK_ERROR, "Head branch was modified")
+    .mark("not-merged")
+    // The list has read it again. #132 is still approved and green: Merge squashes it on GitHub,
+    // and it leaves the list.
     .tap(action(132))
     .wait_for(keys::TOASTS, "Merged #132")
     .wait_for(keys::WORK_SUMMARY, "3 to review · 3 yours")
@@ -154,16 +168,35 @@ pub fn work_queue() -> Journey {
     .see_in(keys::CHECKOUT_PICKER, "fade-merged")
     .see_in(keys::CHECKOUT_PICKER, "~/worktrees/atlas-web/fade-merged · ±3")
     .mark("picked")
+    // An agent works where git does: in the worktree picked.
+    .tap("agent-chat")
+    .see_in("agent-place", "~/worktrees/atlas-web/fade-merged")
+    .tap("agent-back")
     .tap(keys::VIEW_HISTORY)
     .wait_for(keys::BRANCH_SUMMARY, "graph/fade-merged")
     .see_in(keys::INSPECTOR, "HEAD OF GRAPH/FADE-MERGED")
     .see_in(keys::HISTORY, "3 files changed")
     .gone(keys::WORK_LIST)
     .mark("history")
+    // That worktree is removed in a terminal: git goes back to the main checkout.
+    .outside("removes the fade-merged worktree", |w| {
+        w.open(&w.env().home.join("code/atlas-web")).git(&["worktree", "remove", "--force", "../../worktrees/atlas-web/fade-merged"]);
+    })
+    .tap(keys::FETCH)
+    .wait_for(keys::TOASTS, "fade-merged is gone. Back on the main checkout.")
+    .wait_for(keys::BRANCH_SUMMARY, "main")
     .tap(keys::VIEW_WORK)
+    // A repository whose provider can't be asked says so, rather than that nothing is open.
+    .tap(keys::repo("payments-api"))
+    .see_in(keys::WORK_LIST, "Pull requests on Bitbucket are coming next.")
+    .not_see("Nothing open")
+    .not_see("0 to review")
+    .mark("not-connected")
     // Every repository at once: dotfiles' pull request joins atlas-web's.
     .tap(keys::ALL_WORK)
     .see_in(keys::WORK_SUMMARY, "All open work · 2 repositories")
+    // Bitbucket and GitLab can't be asked yet. GitHub has no copy of three, which is worth saying.
+    .see_in(keys::WORK_NOTICE, "3 repositories: Couldn't read pull requests from GitHub")
     .see_in(keys::work_pull("dotfiles", 12), "Shorter zsh prompt")
     .see_in(keys::work_pull("dotfiles", 12), "dotfiles")
     .see_in(pull(118), "atlas-web")
@@ -173,4 +206,12 @@ pub fn work_queue() -> Journey {
     .wait_for(keys::COCKPIT_BACK, "Pull request #131")
     .see_in(keys::REVIEW_PANEL, "YOUR REVIEW")
     .mark("review")
+    // Once she has approved it, it isn't waiting on her any more.
+    .wait_for(keys::COCKPIT_FILES, "viewed")
+    .tap(keys::VERDICT_APPROVE)
+    .tap(keys::SUBMIT_REVIEW)
+    .wait_for(keys::TOOLBAR, "Reviewed")
+    .tap(keys::VIEW_WORK)
+    .wait_for(keys::WORK_SUMMARY, "2 to review")
+    .gone(pull(131))
 }

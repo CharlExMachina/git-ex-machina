@@ -50,12 +50,16 @@ pub fn pull(pull: &Pull, viewer: &str, conflict: Option<&Conflict>, place: Optio
     out
 }
 
-/// The brief for a worktree with no pull request yet, at `place`, against `base`.
-pub fn worktree(w: &Worktree, base: &str, place: &str) -> String {
+/// The brief for a worktree at `place`, against `base`. `unproposed`: the provider said no pull
+/// request came from it yet.
+pub fn worktree(w: &Worktree, base: &str, place: &str, unproposed: bool) -> String {
     let title = w.subject.clone().or_else(|| w.branch.clone()).unwrap_or_else(|| w.name.clone());
     let mut out = format!("# {title}\n\n");
     match &w.branch {
-        Some(b) => out.push_str(&format!("Branch `{b}`, checked out in `{place}`, with no pull request yet.\n")),
+        Some(b) => {
+            let pull = if unproposed { ", with no pull request yet" } else { "" };
+            out.push_str(&format!("Branch `{b}`, checked out in `{place}`{pull}.\n"));
+        }
         None => out.push_str(&format!("A detached checkout in `{place}`.\n")),
     }
     out.push_str(&format!("\nIts state: {}.\n", w.state(base)));

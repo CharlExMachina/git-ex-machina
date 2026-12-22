@@ -25,33 +25,41 @@ pub fn pane(s: &App, t: &Theme) -> El {
 }
 
 /// `atlas-web · 3 to review · 4 yours · 1 worktree with no PR yet · fetched 2 minutes ago`,
-/// then why there are no pull requests, when there aren't.
+/// then why there are no pull requests, when we couldn't ask.
 fn summary(s: &App, t: &Theme) -> El {
     let rows = s.work_rows();
     let count = |section| rows.iter().filter(|r| r.entry.section == section).count();
-    let (title, problem) = if s.work.everywhere {
+    let title = if s.work.everywhere {
         let repos = s.work.repos.iter().filter(|r| r.work.as_ref().is_some_and(|w| !w.entries.is_empty())).count();
-        (format!("All open work · {}", plural(repos, "repository", "repositories")), None)
+        format!("All open work · {}", plural(repos, "repository", "repositories"))
     } else {
-        let problem = s.repo().and_then(|r| s.work.of(&r.summary.path)).and_then(|w| w.problem.clone());
-        (s.repo().map(|r| r.summary.name.clone()).unwrap_or_default(), problem)
+        s.repo().map(|r| r.summary.name.clone()).unwrap_or_default()
     };
-    let mut parts = vec![
-        format!("{} to review", count(Section::Review)),
-        format!("{} yours", count(Section::Yours)),
-        format!("{} with no PR yet", plural(count(Section::Unproposed), "worktree", "worktrees")),
-    ];
+    let mut parts = Vec::new();
+    let (_, asked) = s.work_known();
+    if asked {
+        parts.push(format!("{} to review", count(Section::Review)));
+        parts.push(format!("{} yours", count(Section::Yours)));
+        parts.push(format!("{} with no PR yet", plural(count(Section::Unproposed), "worktree", "worktrees")));
+    }
+    if count(Section::Local) > 0 {
+        parts.push(plural(count(Section::Local), "local worktree", "local worktrees"));
+    }
     if !s.work.everywhere
         && let Some(at) = s.repo().and_then(|r| r.summary.fetched)
     {
         parts.push(format!("fetched {}", time::long(at, s.env.now(), &s.env.tz)));
     }
-    let line = row()
+    let mut line = row()
         .key(keys::WORK_SUMMARY)
         .gap(6.0)
         .center_y()
-        .child(text(title).font(ty::CAPTION_STRONG).color(t.ink))
-        .child(text(format!("· {}", parts.join(" · "))).font(ty::CAPTION).color(t.ink_muted));
+        .min_w(0.0)
+        .child(text(title).font(ty::CAPTION_STRONG).color(t.ink));
+    if !parts.is_empty() {
+        line = line.child(text(format!("· {}", parts.join(" · "))).font(ty::CAPTION).color(t.ink_muted));
+    }
+    line = line.children(super::history::failed(s, t));
     let mut bar = row()
         .w_full()
         .pt(10.0)
@@ -64,9 +72,11 @@ fn summary(s: &App, t: &Theme) -> El {
         .border_sides([0.0, 0.0, 1.0, 0.0], t.line)
         .border_layout()
         .child(line);
-    if let Some(p) = problem {
-        bar = bar.child(text(p).key(keys::WORK_NOTICE).font(ty::CAPTION).color(t.ink_faint).truncate());
-    } else {
+    // With nothing to list, the list itself says why.
+    if let Some(p) = s.work_problem().filter(|_| !rows.is_empty()) {
+        let notice = text(p.clone()).key(keys::WORK_NOTICE).font(ty::CAPTION).color(t.ink_faint).truncate();
+        bar = bar.child(notice.min_w(0.0).help(p));
+    } else if !rows.is_empty() {
         bar = bar.child(text("Oldest first").font(ty::HINT).color(t.ink_faint));
     }
     bar
@@ -77,10 +87,10 @@ fn list(s: &App, t: &Theme) -> El {
     let current = s.work_row().map(|r| (r.repo.to_path_buf(), r.entry.item.clone()));
     let mut list = col().key(keys::WORK_LIST).w_full().px(12.0).pt(6.0).pb(16.0);
     if rows.is_empty() {
-        let note = if s.work.repos.is_empty() {
-            "Reading what's open…"
-        } else {
-            "Nothing open. Merged work is out of the way."
+        let note = match s.work_problem() {
+            _ if !s.work_known().0 => "Reading what's open…".to_owned(),
+            Some(why) => why,
+            None => "Nothing open. Merged work is out of the way.".to_owned(),
         };
         return col().key(keys::WORK_LIST).w_full().center().child(text(note).font(ty::BODY).color(t.ink_muted));
     }
@@ -123,27 +133,25 @@ fn plural(n: usize, one: &str, many: &str) -> String {
 fn item(s: &App, r: &Row<'_>, picked: bool, t: &Theme) -> El {
     let now = s.env.now();
     let age = text(rules::age(r.entry.since, now)).font(ty::AGE).color(t.staleness(Staleness::of(r.entry.since, now)));
-    let here = s.checkout_path();
     let (key, main, tile, action) = match &r.entry.item {
         Item::Pull(n) => {
             let Some(p) = r.work.pull(*n) else { return rune::el() };
             let checkout = r.work.checkout(p);
             let conflicts =
                 r.work.conflict(*n).is_some() || p.mergeable == gxm_core::forge::model::Mergeable::Conflicts;
-            let is_here = checkout.as_ref().is_some_and(|(w, _)| here.as_ref() == Some(&w.path));
+            let is_here = checkout.as_ref().is_some_and(|(w, _)| s.is_here(w));
             let key = keys::work_pull(&r.repo_name(), *n);
             let tile = tile(t, checkout, conflicts, is_here, &keys::work_tile(&key), r.entry.section);
             (key, pull_main(s, r, p, t), tile, pull_action(s, r, p, t))
         }
         Item::Worktree(path) => {
             let Some(w) = r.work.local.worktrees.iter().find(|w| &w.path == path) else { return rune::el() };
-            let is_here = here.as_ref() == Some(&w.path);
             let base = &r.work.local.base;
             let open_pr = ui::button(t, Variant::Secondary, None, "Open PR", None)
                 .help("Coming next: open a pull request from this worktree")
                 .disabled(true);
-            let key = keys::work_worktree(&w.name);
-            let tile = tile(t, Some((w, w.state(base))), false, is_here, &keys::work_tile(&key), r.entry.section);
+            let key = keys::work_worktree(&r.repo_name(), &w.name);
+            let tile = tile(t, Some((w, w.state(base))), false, s.is_here(w), &keys::work_tile(&key), r.entry.section);
             (key, worktree_main(s, r, w, t), tile, open_pr)
         }
     };
@@ -238,7 +246,7 @@ fn pull_action(s: &App, r: &Row<'_>, p: &Pull, t: &Theme) -> El {
             .help("Coming next: resolve every conflict in one window")
             .disabled(true),
         Next::Merge => {
-            let running = s.work.running(n) == Some(&Action::Merge);
+            let running = s.work.running(r.repo, n) == Some(&Action::Merge);
             let label = if running { "Merging…" } else { "Merge" };
             let b = ui::button_in(t, Variant::Primary, Some(&icons::MERGE), label, None, running)
                 .key(keys::work_action(&r.repo_name(), n))
@@ -248,7 +256,7 @@ fn pull_action(s: &App, r: &Row<'_>, p: &Pull, t: &Theme) -> El {
             } else {
                 let repo = r.repo.to_path_buf();
                 b.on_press(move |s: &mut App| {
-                    s.ask_provider(Job { repo: repo.clone(), number: n, action: Action::Merge })
+                    s.ask_provider(Job { repo: repo.clone(), number: n, action: Action::Merge });
                 })
             }
         }

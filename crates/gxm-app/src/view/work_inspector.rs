@@ -32,7 +32,9 @@ pub fn inspector(s: &App, t: &Theme) -> El {
     };
     let top = bar(t).key(keys::INSPECTOR_BAR).pl(20.0).pr(12.0).child(rune::el().grow(1.0)).child(open);
     let body = match row_ {
-        None => col().padding(20.0).child(text("Nothing open.").font(ty::BODY).color(t.ink_faint)),
+        // The list says why, when it isn't known.
+        None if s.work_known().1 => col().padding(20.0).child(text("Nothing open.").font(ty::BODY).color(t.ink_faint)),
+        None => col(),
         Some(r) => match &r.entry.item {
             Item::Pull(n) => match r.work.pull(*n) {
                 Some(p) => pull(s, &r, p, t),
@@ -171,7 +173,7 @@ fn checks(s: &App, r: &Row<'_>, p: &Pull, t: &Theme) -> Option<El> {
             ),
         );
     }
-    let busy = s.work.running(n).is_some();
+    let busy = s.work.running(r.repo, n).is_some();
     for c in &cs.rows {
         let (glyph, color) = match c.state {
             CheckState::Failed => (&icons::X, t.removed),
@@ -195,7 +197,7 @@ fn checks(s: &App, r: &Row<'_>, p: &Pull, t: &Theme) -> Option<El> {
             .child(text(took).font(ty::MONO_11).color(t.ink_faint));
         if c.state == CheckState::Failed {
             let label = format!("Re-run {}", c.name);
-            let pressed = s.work.running(n) == Some(&Action::Rerun(c.name.clone()));
+            let pressed = s.work.running(r.repo, n) == Some(&Action::Rerun(c.name.clone()));
             let mut again = ui::icon_button(t, Variant::Secondary, &icons::REFRESH, None, &label, pressed)
                 .key(keys::rerun(&c.name));
             again = if c.job.is_none() {
@@ -213,7 +215,7 @@ fn checks(s: &App, r: &Row<'_>, p: &Pull, t: &Theme) -> Option<El> {
         box_ = box_.child(line);
     }
     if cs.failed > 0 {
-        let pressed = s.work.running(n) == Some(&Action::RerunFailed);
+        let pressed = s.work.running(r.repo, n) == Some(&Action::RerunFailed);
         let mut all =
             ui::button_in(t, Variant::Secondary, Some(&icons::REFRESH), "Re-run failed checks", None, pressed)
                 .key(keys::RERUN_FAILED)
@@ -225,7 +227,7 @@ fn checks(s: &App, r: &Row<'_>, p: &Pull, t: &Theme) -> Option<El> {
         } else {
             let repo = r.repo.to_path_buf();
             all.on_press(move |s: &mut App| {
-                s.ask_provider(Job { repo: repo.clone(), number: n, action: Action::RerunFailed })
+                s.ask_provider(Job { repo: repo.clone(), number: n, action: Action::RerunFailed });
             })
         };
         box_ = box_.child(all);
@@ -304,10 +306,8 @@ fn threads(s: &App, p: &Pull, viewer: &str, t: &Theme) -> El {
 /// Resolve conflicts when there are any, then the brief for an agent and the terminal.
 fn actions(s: &App, r: &Row<'_>, p: &Pull, t: &Theme) -> El {
     let mut c = col().w_full().gap(8.0);
-    if let crate::work::Acting::Failed { job, message } = &s.work.acting
-        && job.number == p.summary.number
-    {
-        c = c.child(text(message.clone()).key(keys::WORK_ERROR).font(ty::CAPTION).color(t.removed).wrap());
+    if let Some(message) = s.work.failure(r.repo, p.summary.number) {
+        c = c.child(text(message.to_owned()).key(keys::WORK_ERROR).font(ty::CAPTION).color(t.removed).wrap());
     }
     if r.work.conflict(p.summary.number).is_some() || p.mergeable == gxm_core::forge::model::Mergeable::Conflicts {
         c = c.child(
@@ -362,7 +362,8 @@ fn worktree(s: &App, r: &Row<'_>, w: &Worktree, t: &Theme) -> El {
     if let Some(at) = w.edited {
         lines.push((Tone::Quiet, format!("Edited {}", time::long(at, now, &s.env.tz))));
     }
-    if r.entry.section == Section::Unproposed {
+    let unproposed = r.entry.section == Section::Unproposed;
+    if unproposed {
         lines.push((Tone::Warn, "No pull request yet".to_owned()));
     }
     for (tone, words) in lines {
@@ -380,7 +381,7 @@ fn worktree(s: &App, r: &Row<'_>, w: &Worktree, t: &Theme) -> El {
         .justify_center()
         .help("Coming next: open a pull request from this worktree")
         .disabled(true);
-    let brief = brief::worktree(w, base, &place);
+    let brief = brief::worktree(w, base, &place, unproposed);
     col()
         .w_full()
         .padding(20.0)

@@ -2,8 +2,6 @@
 //! Push and History act on. Closed, it names the checkout, its folder and its state; open, it
 //! lists the main checkout, then every worktree with its branch, pull request and state.
 
-use std::path::PathBuf;
-
 use gxm_core::work::{Tone, Work, Worktree};
 use rune::{El, col, icon, row, text};
 
@@ -21,8 +19,7 @@ fn checkouts(s: &App) -> Option<&Work> {
 
 /// The checkout in use, as the work read knows it.
 fn current(s: &App) -> Option<&Worktree> {
-    let path = s.checkout_path()?;
-    checkouts(s)?.local.worktrees.iter().find(|w| w.path == path)
+    checkouts(s)?.local.worktrees.iter().find(|w| s.is_here(w))
 }
 
 /// A checkout's name as the control says it: the main checkout by its branch.
@@ -100,12 +97,11 @@ fn compact(w: &Worktree) -> String {
 /// The open menu over the window, under the control. Escape or a click outside closes it.
 pub fn menu(s: &App, t: &Theme) -> Vec<El> {
     let Some(work) = checkouts(s) else { return Vec::new() };
-    let here = s.checkout_path();
     let item = |w: &Worktree| {
         let pull = work.for_checkout(w);
         let conflicts = pull.is_some_and(|p| work.conflict(p.summary.number).is_some());
         let tone = if w.main { Tone::Quiet } else { w.tone(conflicts) };
-        let on = here.as_ref() == Some(&w.path);
+        let on = s.is_here(w);
         let mut second = w.branch.clone().unwrap_or_else(|| "detached".to_owned());
         if w.main {
             second = s.env.tilde(&w.path);
@@ -146,8 +142,8 @@ pub fn menu(s: &App, t: &Theme) -> Vec<El> {
         } else {
             el = el.hover(t.control_hover);
         }
-        let pick: Option<PathBuf> = (!w.main).then(|| w.path.clone());
-        el.on_press(move |s: &mut App| s.pick_checkout(pick.clone()))
+        let path = w.path.clone();
+        el.on_press(move |s: &mut App| s.pick_checkout(Some(path.clone())))
     };
     let caption = |words: &str| row().px(9.0).pt(6.0).pb(3.0).child(ui::label(t, words));
     let rule = || rune::el().w_full().h(1.0).my(5.0).fill(t.line);

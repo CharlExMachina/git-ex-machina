@@ -244,6 +244,15 @@ impl App {
         self.checkout.clone().or_else(|| self.repo().map(|r| r.summary.path.clone()))
     }
 
+    /// Whether `w` is the checkout git acts in. Git names checkouts by their physical folder,
+    /// which the path the sidebar lists can be a link to.
+    pub fn is_here(&self, w: &gxm_core::work::Worktree) -> bool {
+        match &self.checkout {
+            Some(picked) => *picked == w.path,
+            None => self.repo().is_some_and(|r| r.summary.path == w.path || r.summary.worktree == w.path),
+        }
+    }
+
     /// The checkout's `git status`: the picked worktree's once read, else the repository's.
     pub fn status(&self) -> Option<&gxm_core::repo::Status> {
         match &self.checkout {

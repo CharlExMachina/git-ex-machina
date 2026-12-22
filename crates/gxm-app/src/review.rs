@@ -303,6 +303,8 @@ impl App {
                 v.summary = TextEdit::new("");
             }
             self.save_draft();
+            // A review answered isn't waiting on the person any more.
+            self.read_work();
         }
         if let Sending::Sent { number, .. } = self.pulls.machine.sending
             && before != self.pulls.machine.sending
@@ -316,9 +318,11 @@ impl App {
 }
 
 impl App {
-    /// Starts reading the inspected commit's pull request, if it has one.
+    /// Starts reading the inspected commit's pull request, if it has one. An open pull request
+    /// is read first: the provider answers for one at a time.
     pub fn prefetch_pull(&mut self) {
-        if let Some(crate::state::Subject::Head(id) | crate::state::Subject::Commit(id)) = self.subject()
+        if self.pull_view().is_none()
+            && let Some(crate::state::Subject::Head(id) | crate::state::Subject::Commit(id)) = self.subject()
             && let Some(n) = self.pulls.of_commit(&id).map(|p| p.number)
         {
             self.pulls.want(&self.env, n, false);

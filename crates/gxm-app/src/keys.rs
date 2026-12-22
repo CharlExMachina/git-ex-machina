@@ -347,9 +347,10 @@ pub fn work_action(repo: &str, number: u64) -> String {
     format!("work-action-{}-{number}", sanitize(repo))
 }
 
-/// A worktree's row in the work list, by its folder's name: `work-worktree-sidebar-badges`.
-pub fn work_worktree(name: &str) -> String {
-    format!("work-worktree-{}", sanitize(name))
+/// A worktree's row in the work list, by its repository's name and its folder's:
+/// `work-worktree-atlas-web-sidebar-badges`.
+pub fn work_worktree(repo: &str, name: &str) -> String {
+    format!("work-worktree-{}-{}", sanitize(repo), sanitize(name))
 }
 
 /// A row's worktree tile, by the row's key: `work-tile-work-pull-atlas-web-118`.
