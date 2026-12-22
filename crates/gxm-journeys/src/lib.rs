@@ -24,6 +24,7 @@ mod resolve;
 mod review;
 mod runner;
 mod settings;
+mod sign_in;
 mod tree;
 mod update;
 mod window;
