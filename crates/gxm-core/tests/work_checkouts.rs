@@ -96,7 +96,10 @@ fn a_checkout_on_an_unplugged_drive_is_listed_as_unavailable_and_the_rest_read_o
     std::fs::write(usb.path().join(".git"), "gitdir: /nowhere/calc\n").unwrap();
     let moved = read(w.env(), r.path(), &*gh);
     let state = at(&moved, "usb").state("main");
-    assert!(state.starts_with("unavailable · git can't read it: fatal: not a git repository"), "{state}");
+    // The words are those of the git installed: "not a git repository", or, since 2.56, "gitfile
+    // does not point to a valid repository".
+    assert!(state.starts_with("unavailable · git can't read it: fatal: "), "{state}");
+    assert!(state.contains(" repository: ") && state.ends_with("(locked: on the \"red\" drive ask Lea)"), "{state}");
 }
 
 #[test]
