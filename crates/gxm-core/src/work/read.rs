@@ -5,6 +5,8 @@
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 
+use jiff::Timestamp;
+
 use super::conflicts::{self, Conflict};
 use super::rules::{self, Entry};
 use super::worktree::{self, Worktree};
@@ -49,8 +51,9 @@ pub struct Open {
     pub viewer: User,
     /// Open pull requests in full, drafts included.
     pub pulls: Vec<Pull>,
-    /// The worktrees' branches that a merged or closed pull request came from.
-    pub branches: Vec<String>,
+    /// The worktrees' branches that a merged or closed pull request came from, or why that
+    /// couldn't be asked.
+    pub branches: Result<Vec<String>, String>,
     /// For each pull request that conflicts with its base: in what, and since which merge.
     pub conflicts: HashMap<u64, Conflict>,
     /// Lines added and removed since it forked from its base, when git here has both.
@@ -88,6 +91,13 @@ impl Local {
         let worktrees = worktree::list(env, repo, &base_ref)?;
         Ok(Local { repo: repo.to_path_buf(), base, base_ref, worktrees })
     }
+
+    /// The worktrees that can be waiting for a pull request, with when each was last edited: not
+    /// the main checkout, one on the default branch, or one that can't be read.
+    pub(super) fn proposable(&self) -> impl Iterator<Item = (&Worktree, Timestamp)> {
+        let own_branch = |w: &&Worktree| w.branch.as_ref().is_some_and(|b| *b != self.base);
+        self.worktrees.iter().filter(|w| !w.main).filter(own_branch).filter_map(|w| Some((w, w.edited?)))
+    }
 }
 
 impl Open {
@@ -99,14 +109,14 @@ impl Open {
         let viewer = forge.viewer()?;
         let pulls = forge.open_pulls()?;
         let open: Vec<&str> = pulls.iter().filter_map(|p| p.summary.local_branch()).collect();
-        let unopened: Vec<&str> = local
-            .worktrees
-            .iter()
-            .filter(|w| !w.main)
-            .filter_map(|w| local.on_origin(w, &pulls))
-            .filter(|b| !open.contains(b))
-            .collect();
-        let branches = if unopened.is_empty() { Vec::new() } else { forge.proposed(&unopened)? };
+        let own = local.proposable().filter_map(|(w, _)| local.on_origin(w, &pulls));
+        let unopened: Vec<&str> = own.filter(|b| !open.contains(b)).collect();
+        let branches = match unopened.as_slice() {
+            [] => Ok(Vec::new()),
+            // A fork's are asked of another repository, which may be closed to this token. That
+            // doesn't take the rest away.
+            unopened => forge.proposed(unopened).map_err(|e| e.to_string()),
+        };
         let repo = &local.repo;
         let mut conflicts = HashMap::new();
         let mut suspects: HashMap<u64, Vec<String>> = HashMap::new();
@@ -166,10 +176,9 @@ impl Work {
                         local.worktrees[i].unpushed = 0;
                     }
                 }
-                let branches: Vec<&str> = o.branches.iter().map(String::as_str).collect();
-                rules::entries(Some(&o.viewer.login), &o.pulls, &branches, &local)
+                rules::entries(Some(&o.viewer.login), &o.pulls, o.branches.as_deref().ok(), &local)
             }
-            None => rules::entries(None, &[], &[], &local),
+            None => rules::entries(None, &[], None, &local),
         };
         Work { local, open, entries }
     }
