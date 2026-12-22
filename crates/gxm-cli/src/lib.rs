@@ -56,8 +56,8 @@ pub fn run(args: &[String]) -> ExitCode {
     match result {
         Ok(()) => ExitCode::SUCCESS,
         Err(failed) => {
-            // Nothing more to do if even stderr is gone.
-            writeln!(io::stderr().lock(), "gxm: {}", failed.message).ok();
+            // A message can quote an agent or a server. Nothing more to do if even stderr is gone.
+            writeln!(io::stderr().lock(), "gxm: {}", gxm_core::harness::display::clean(&failed.message)).ok();
             ExitCode::from(failed.status)
         }
     }

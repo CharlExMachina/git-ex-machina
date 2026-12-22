@@ -6,20 +6,25 @@ use std::collections::{BTreeMap, VecDeque};
 use std::path::{Path, PathBuf};
 
 use gxm_core::harness::{
-    Answer, Ask, AskId, Capability, Cause, Command, Ending, Event, Failure, Harness, Inspection, Profile, Prompt, Usage,
+    Capability, Cause, Command, Ending, Event, Failure, Harness, Inspection, Profile, Prompt, Usage,
 };
 
+mod asks;
 mod command;
 mod history;
 use command::{Typed, argument, quote};
 
 use super::Failed;
-use super::ask::{Asking, Taken};
+use super::ask::Asking;
 use super::screen::Screen;
 
 pub enum Input {
     Event(Event),
     Line(String),
+    /// A line entered with nothing asked, as a request arrived.
+    Message(String),
+    /// A line entered for a request that has since closed.
+    Stale,
     /// Standard input closed: nothing more will be typed.
     Closed,
     /// Ctrl-C.
@@ -76,8 +81,14 @@ pub struct Talk {
     phase: Phase,
     /// Requests for the person, the one being answered first.
     asks: VecDeque<Asking>,
+    /// The request on screen closed unanswered, and the next line may have been meant for it.
+    closed_ask: Option<Asking>,
     /// Messages typed while the agent worked, each sent when it's next idle.
     queue: VecDeque<Queued>,
+    /// The prompt on its way, until the agent starts on it.
+    sent: Option<Prompt>,
+    /// The agent began a turn of its own before it could read that prompt.
+    overtaken: bool,
     images: Vec<PathBuf>,
     /// Nothing more will be typed: end once idle.
     closed: bool,
@@ -105,7 +116,10 @@ impl Talk {
             interactive,
             phase: if opened { Phase::Sent } else { Phase::Opening },
             asks: VecDeque::new(),
+            closed_ask: None,
             queue: VecDeque::new(),
+            sent: None,
+            overtaken: false,
             images: Vec::new(),
             closed: false,
             presses: 0,
@@ -127,10 +141,6 @@ impl Talk {
             && self.asks.is_empty()
     }
 
-    pub fn hidden(&self) -> Option<AskId> {
-        self.asks.front().filter(|a| self.interactive && a.hidden()).map(Asking::id)
-    }
-
     pub fn greet(&mut self, place: &str) -> Vec<Out> {
         if self.interactive && self.chat {
             self.say(&format!("{} in {place} · /help lists commands · Ctrl-C interrupts", self.agent.name()));
@@ -144,7 +154,18 @@ impl Talk {
         }
         match input {
             Input::Event(e) => self.event(e),
-            Input::Line(text) => self.line(text),
+            Input::Line(text) => {
+                self.entered();
+                self.line(text);
+            }
+            Input::Message(text) => {
+                self.entered();
+                self.message(text);
+            }
+            Input::Stale => {
+                self.entered();
+                self.stale();
+            }
             Input::Closed => self.closed(),
             Input::Interrupt => self.ctrl_c(),
             Input::Terminate => self.terminate(),
@@ -198,6 +219,7 @@ impl Talk {
                     self.phase = Phase::Working;
                     self.presses = 0;
                 }
+                self.overtaken = self.phase == Phase::Sent;
                 self.say(&e.line());
             }
             Event::Started { ref session } => {
@@ -231,16 +253,7 @@ impl Talk {
             Event::Ended(ending) => self.ended(&ending),
             Event::Warning(_) | Event::Notice(_) | Event::SteerRejected { .. } => self.say(&e.line()),
             Event::ReportFailed(_) if !self.interactive => self.over(&e.line(), false),
-            Event::PromptRejected(_) => {
-                if !self.interactive {
-                    return self.over(&e.line(), false);
-                }
-                self.say(&e.line());
-                if self.phase == Phase::Sent {
-                    self.phase = Phase::Idle;
-                    self.next();
-                }
-            }
+            Event::PromptRejected(_) => self.prompt_rejected(&e),
             Event::PlanningChanged(_)
             | Event::ModeChanged(_)
             | Event::ModelChanged(_)
@@ -292,52 +305,13 @@ impl Talk {
     }
 
     fn began(&mut self) {
-        if self.phase == Phase::Sent {
+        if self.phase == Phase::Sent && !self.overtaken {
             self.phase = Phase::Working;
+            self.sent = None;
         }
-    }
-
-    fn ask(&mut self, ask: Ask) {
-        let asking = Asking::new(ask, self.supports(Capability::DenyReason));
-        if !self.interactive {
-            let (text, answer) = asking.unattended(self.agent.name());
-            self.say(&text);
-            self.acts.push(Out::Send(Command::Answer(asking.id(), answer)));
-            return;
-        }
-        self.asks.push_back(asking);
-        if self.asks.len() == 1 {
-            self.show_ask();
-        } else {
-            self.say("  (another request is waiting for you)");
-        }
-    }
-
-    fn show_ask(&mut self) {
-        if let Some(text) = self.asks.front().map(|a| a.show(self.agent.name())) {
-            self.say(&text);
-        }
-    }
-
-    /// Settled without this terminal: answered elsewhere, or the turn moved on.
-    fn resolved(&mut self, id: AskId) {
-        let Some(at) = self.asks.iter().position(|a| a.id() == id) else { return };
-        self.asks.remove(at);
-        if at == 0 {
-            self.say("  closed without your answer");
-            self.show_ask();
-        }
-    }
-
-    fn answer(&mut self, answer: Answer) {
-        let Some(asking) = self.asks.pop_front() else { return };
-        self.say(asking.said(&answer));
-        self.acts.push(Out::Send(Command::Answer(asking.id(), answer)));
-        self.show_ask();
     }
 
     fn turn_ended(&mut self, ending: &Ending) {
-        self.asks.clear();
         self.presses = 0;
         let line = if *ending == Ending::Completed && !self.tasks.is_empty() {
             self.ending("· Background work is still running".into())
@@ -356,6 +330,10 @@ impl Talk {
         self.say(&line);
         if let Ending::Failed(failure) = ending {
             self.advise(failure);
+        }
+        // The turn the agent began by itself. The prompt it hadn't read is next.
+        if std::mem::take(&mut self.overtaken) {
+            return;
         }
         if matches!(self.phase, Phase::Sent | Phase::Working | Phase::Idle) {
             self.phase = Phase::Idle;
@@ -448,33 +426,40 @@ impl Talk {
         if echo {
             self.say(&format!("› {}", prompt.text));
         }
+        self.sent = Some(prompt.clone());
+        self.overtaken = false;
         let act = if self.phase == Phase::Opening { Out::Open(prompt) } else { Out::Send(Command::Prompt(prompt)) };
         self.acts.push(act);
         self.phase = Phase::Sent;
     }
 
-    fn line(&mut self, text: String) {
+    /// The terminal moved to a new line as the person pressed Enter.
+    fn entered(&mut self) {
         if self.interactive {
             self.screen.typed();
             self.marked = false;
         }
+    }
+
+    fn line(&mut self, text: String) {
         if matches!(self.phase, Phase::Ending | Phase::Over) {
             return;
         }
-        if (self.hidden().is_none() || text == "/cancel")
+        if self.meant_for_closed(&text) {
+            return self.stale();
+        }
+        if (!self.hidden() || text == "/cancel")
             && let Some(typed) = Typed::read(&text)
         {
             return self.command(typed);
         }
-        if let Some(asking) = self.asks.front_mut() {
-            match asking.take(&text) {
-                Taken::Again(why) => self.say(&format!("  {why}")),
-                Taken::Next(question) => self.say(&question),
-                Taken::Answer(answer) => self.answer(answer),
-            }
-            return;
+        if !self.take(&text) {
+            self.message(text);
         }
-        if text.trim().is_empty() {
+    }
+
+    fn message(&mut self, text: String) {
+        if text.trim().is_empty() || matches!(self.phase, Phase::Ending | Phase::Over) {
             return;
         }
         if !self.chat {
