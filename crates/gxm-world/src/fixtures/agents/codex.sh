@@ -44,7 +44,7 @@ while IFS= read -r line; do
           printf '{"method":"item/commandExecution/requestApproval","id":40,"params":{"threadId":"%s","turnId":"%s","itemId":"cmd-1","startedAtMs":1,"command":"git status --short --branch","cwd":"%s","reason":"Check the branch and working tree."}}\n' "$thread" "$turn" "$PWD" ;;
         *'icon.png'*'"type":"localImage"'*) finish 'I can see the icon. It matches the app artwork.' ;;
         *'Check the design app'*)
-          printf '{"method":"mcpServer/elicitation/request","id":52,"params":{"threadId":"%s","turnId":"%s","serverName":"codex_apps","mode":"form","message":"Allow ChatGPT to list designs?","requestedSchema":{"type":"object","properties":{}},"_meta":{"codex_approval_kind":"mcp_tool_call","tool_name":"design_list","persist":["session","always"]}}}\n' "$thread" "$turn" ;;
+          printf '{"method":"mcpServer/elicitation/request","id":52,"params":{"threadId":"%s","turnId":"%s","serverName":"codex_apps","mode":"form","message":"Allow ChatGPT to list designs?","requestedSchema":{"type":"object","properties":{}},"_meta":{"codex_approval_kind":"mcp_tool_call","tool_name":"design_list","tool_params":{"folder":"Brand icons","limit":20},"persist":["session","always"]}}}\n' "$thread" "$turn" ;;
         *'Which files changed?'*) finish 'Three files changed on this branch.\n\n- `src/graph/selection.rs`\n- `src/theme/brass.json`\n- `src/toolbar/context.rs`' ;;
         *) finish 'Ready.' ;;
       esac ;;

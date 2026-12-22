@@ -16,7 +16,7 @@ fn ready(w: &World) {
 pub fn agent_conversation() -> Journey {
     Journey::new(
         "agent_conversation",
-        "Ana asks Codex about the checked-out repository, reviews a command in context, follows up, and returns to an earlier conversation. She tries Claude Code, answers a question and stops a turn.",
+        "Ana asks Codex about the checked-out repository, reviews a command in context, follows up, and returns to an earlier conversation. She tries Claude Code, answers a question, turns down a subagent that asks after its turn is over, and stops a turn.",
         ready,
     )
     .see("atlas-web")
@@ -81,6 +81,7 @@ pub fn agent_conversation() -> Journey {
     .type_text("Check the design app for alternative icons.")
     .tap("agent-send")
     .wait_for("agent-request", "Allow ChatGPT to list designs?")
+    .see_in("agent-request", "Brand icons")
     .gone("agent-confirm-always")
     .tap("agent-always")
     .see_in("agent-request", "design_list")
@@ -154,6 +155,18 @@ pub fn agent_conversation() -> Journey {
     .wait_for("agent-tasks-empty", "No background tasks")
     .tap("agent-close-panel")
     .wait_for("agent-transcript", "Task job42 stopped")
+    // A subagent can ask after the turn that started it is over. There's no turn to stop then.
+    .tap("agent-prompt")
+    .type_text("Audit the theme with a subagent.")
+    .press(Press::ENTER)
+    .wait_for("agent-request", "./scripts/theme-audit --all")
+    .see_in("agent-request", "Runs outside the sandbox")
+    .see_in("agent-state", "Needs your answer")
+    .gone("agent-stop")
+    .mark("subagent-request")
+    .tap("agent-deny")
+    .wait_for("agent-transcript", "could not run its script")
+    .wait_for("agent-state", "Done")
     .tap("agent-prompt")
     .type_text("Check the tests.")
     .tap("agent-send")
