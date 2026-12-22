@@ -1,12 +1,17 @@
 //! What a pull request conflicts in, and which merge into its base caused it, worked out with
-//! git: the merge is tried in memory (`git merge-tree`), and the culprit is the newest pull
-//! request merged into the base since the branch forked that changed a conflicting file.
+//! git: the merge is tried in memory (`git merge-tree`), and the culprit is the newest change
+//! to a conflicting file that a pull request merged into the base since the branch forked. Git
+//! here finds the changes ([`suspects`]); the provider says which pull request merged each.
 
 use std::path::Path;
 
+use super::read::Base;
 use crate::env::Env;
-use crate::forge::model::PullSummary;
 use crate::git;
+
+/// How many of the newest changes to the conflicting files the provider is asked about: past
+/// these, changes pushed without a pull request leave the culprit unnamed.
+const SUSPECTS: usize = 5;
 
 /// A pull request's conflicts with its base.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -36,25 +41,27 @@ impl Conflict {
     }
 }
 
-/// The conflicts merging `head` into `base` (a ref here: `origin/main`) would hit, named after
-/// `base_name`, or None when it merges cleanly. `merged` are pull requests already merged, any
-/// of which may be the cause.
-pub fn find(
-    env: &Env,
-    repo: &Path,
-    base: &str,
-    base_name: &str,
-    head: &str,
-    merged: &[PullSummary],
-) -> Option<Conflict> {
-    let files = match conflicting_files(env, repo, base, head) {
-        Some(files) if files.is_empty() => return None,
-        Some(files) => files,
-        // The head commit isn't here (not fetched): the provider's word stands, without detail.
-        None => return Some(Conflict { base: base_name.to_owned(), files: Vec::new(), since: None }),
-    };
-    let since = culprit(env, repo, base, head, &files, merged);
-    Some(Conflict { base: base_name.to_owned(), files, since })
+/// What merging `head` into `base` conflicts in, for a pull request the provider says conflicts,
+/// with no culprit yet. When git here can't tell, because a side isn't fetched or its copy of the
+/// base is behind and merges cleanly, the provider's word stands, without detail.
+pub fn find(env: &Env, repo: &Path, base: &Base, head: &str) -> Conflict {
+    let files = base.here.as_deref().and_then(|here| conflicting_files(env, repo, here, head)).unwrap_or_default();
+    Conflict { base: base.name.clone(), files, since: None }
+}
+
+/// The newest commits on `base`'s first-parent line since `head` forked from it that changed one
+/// of `files`, newest first: each is a merge (or a squash) into the base, or a push to it. The
+/// newest a pull request merged is the culprit.
+pub fn suspects(env: &Env, repo: &Path, base: &Base, head: &str, files: &[String]) -> Vec<String> {
+    let Some(here) = base.here.as_deref().filter(|_| !files.is_empty()) else { return Vec::new() };
+    // With `--first-parent`, git compares a merge with its first parent only, so a merge counts as
+    // the change it brought in. Each file is a literal path from the top: a name with `[` or `*`
+    // would otherwise be a pattern. Git diffs only those paths, and prints only the newest few.
+    let (newest, since) = (format!("--max-count={SUSPECTS}"), format!("^{head}"));
+    let paths: Vec<String> = files.iter().map(|f| format!(":(top,literal){f}")).collect();
+    let mut args = vec!["rev-list", "--first-parent", &newest, here, &since, "--"];
+    args.extend(paths.iter().map(String::as_str));
+    git::run(env, repo, &args).map(|out| out.lines().map(str::to_owned).collect()).unwrap_or_default()
 }
 
 /// The files merging `head` into `base` conflicts in: empty when it merges cleanly, None when
@@ -64,52 +71,22 @@ fn conflicting_files(env: &Env, repo: &Path, base: &str, head: &str) -> Option<V
     for rev in [base, head] {
         git::run(env, repo, &["cat-file", "-e", &format!("{rev}^{{commit}}")]).ok()?;
     }
-    let out = git::command(env, repo, &["merge-tree", "--write-tree", "--name-only", "--no-messages", base, head])
-        .output()
-        .ok()?;
+    let merge = ["merge-tree", "--write-tree", "--name-only", "--no-messages", "-z", base, head];
+    let out = git::command(env, repo, &merge).output().ok()?;
     match out.status.code() {
         Some(0) => Some(Vec::new()),
-        // The tree it wrote, then each conflicting file once per stage.
-        Some(1) => {
-            let mut files: Vec<String> = String::from_utf8_lossy(&out.stdout)
-                .lines()
+        // The tree it wrote, then each conflicting file once, each ending in NUL and as it's
+        // named, where without `-z` git would quote a name with an accent.
+        Some(1) => Some(
+            String::from_utf8_lossy(&out.stdout)
+                .split('\0')
                 .skip(1)
-                .filter(|l| !l.is_empty())
+                .filter(|f| !f.is_empty())
                 .map(str::to_owned)
-                .collect();
-            files.dedup();
-            Some(files)
-        }
+                .collect(),
+        ),
         _ => None,
     }
-}
-
-/// The newest merged pull request whose merge is in `base` but not in `head`, and that changed
-/// one of `files`.
-fn culprit(env: &Env, repo: &Path, base: &str, head: &str, files: &[String], merged: &[PullSummary]) -> Option<u64> {
-    let mut found: Option<(i64, u64)> = None;
-    for p in merged {
-        let Some(commit) = p.merge_commit.as_deref() else { continue };
-        let in_base = git::run(env, repo, &["merge-base", "--is-ancestor", commit, base]).is_ok();
-        if !in_base || git::run(env, repo, &["merge-base", "--is-ancestor", commit, head]).is_ok() {
-            continue;
-        }
-        // What the merge brought into the base: its change against its first parent.
-        let Ok(changed) = git::run(env, repo, &["diff", "--name-only", &format!("{commit}^"), commit]) else {
-            continue;
-        };
-        if !changed.lines().any(|f| files.iter().any(|c| c == f)) {
-            continue;
-        }
-        let when = git::run(env, repo, &["log", "-1", "--format=%ct", commit])
-            .ok()
-            .and_then(|t| t.trim().parse::<i64>().ok())
-            .unwrap_or(0);
-        if found.is_none_or(|(t, _)| when > t) {
-            found = Some((when, p.number));
-        }
-    }
-    found.map(|(_, n)| n)
 }
 
 #[cfg(test)]

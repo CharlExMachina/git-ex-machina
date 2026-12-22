@@ -2,6 +2,7 @@
 //! (360 + its border), each under its own 48-point bar.
 
 mod account;
+pub(crate) mod chat;
 mod checkout;
 mod cockpit;
 mod cockpit_side;
@@ -42,6 +43,9 @@ pub fn view(s: &App, cx: &mut Cx<App>) -> El {
     let t = Theme::new(cx.system_dark());
     if s.load == Load::Loaded && s.repos.is_empty() {
         return welcome::screen(s, &t).children(sheet::layer(s, &t)).child(toast::layer(s, &t));
+    }
+    if let Some(conversation) = s.chats.active() {
+        return chat::workspace(s, conversation, &t).children(settings::layer(s, &t)).child(toast::layer(s, &t));
     }
     let cockpit = s.cockpit().is_some();
     let work = s.view == View::Work && !cockpit;

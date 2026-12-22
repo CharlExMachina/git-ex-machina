@@ -87,10 +87,9 @@ pub fn build(target: &Target, merge: &Merge) -> String {
         out,
         "## What to do\n\n\
          1. Resolve every conflict marker (`<<<<<<<`, `=======`, `>>>>>>>`) in {}, keeping the intent of both sides: what this branch set out to do, and what `{}` changed meanwhile. Take one side only when the other is obsolete.\n\
-         2. If the project has an obvious build or test command that runs quickly (`cargo check`, `npm test`, `go build`, …), run it and fix what the merge broke.\n\
-         3. `git add` each file you resolved.\n\
-         4. Don't commit, don't push, and don't run `git merge --abort`, `git reset` or `git checkout`: the person reviews your changes in git-ex-machina and commits the merge there.\n\
-         5. Finish with a short summary: for each conflict, what you kept and why.",
+         2. If the project has an obvious build or test command that runs quickly (`cargo check`, `npm test`, `go build`, …), run it and fix what the merge broke. The person may be asked to allow it.\n\
+         3. Edit files and leave git to the person: don't stage, commit or push, and don't run `git merge --abort`, `git reset` or `git checkout`. They review your changes in git-ex-machina, which commits the merge.\n\
+         4. Finish with a short summary: for each conflict, what you kept and why.",
         files.join(", "),
         target.base
     ).unwrap_or_default();
@@ -108,6 +107,7 @@ mod tests {
             repo: "/r".into(),
             worktree: "/w".into(),
             worktree_name: "avatar-loading".to_owned(),
+            local: "perf/avatar-loading".to_owned(),
             branch: "perf/avatar-loading".to_owned(),
             base: "main".to_owned(),
             remote: "origin".to_owned(),
@@ -140,8 +140,7 @@ mod tests {
             "### 1. src/cache.rs:2, in `fn load`",
             "````\n    pool.load_all(); // ```\n````",
             "Why main changed it: #129 Fix avatar cache eviction (by Lea Brandt): Released as v0.4.0.",
-            "3. `git add` each file you resolved.",
-            "Don't commit, don't push",
+            "don't stage, commit or push",
         ] {
             assert!(p.contains(want), "missing {want:?} in:\n{p}");
         }

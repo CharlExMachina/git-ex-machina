@@ -30,7 +30,7 @@ pub fn prs(env: &Env, args: &[String], out: &mut impl Write) -> Result<(), Strin
             "#{:<5} {:<7} {} → {}  {}  · {} · {commits}",
             p.number,
             p.state.word(),
-            p.head_ref,
+            p.branch_label(),
             p.base_ref,
             p.title,
             p.author.name

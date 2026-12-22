@@ -6,6 +6,7 @@
 
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
+use std::sync::{Arc, OnceLock};
 
 use jiff::Timestamp;
 use jiff::tz::TimeZone;
@@ -43,6 +44,11 @@ pub struct Env {
     /// Where a replayed recording writes its window clock as it goes, for the tool replaying it
     /// to keep pace (an isolated run only; see `cargo xtask journey --video`).
     pub clock_file: Option<PathBuf>,
+    pub(crate) shell: Option<PathBuf>,
+    pub(crate) login_path: Arc<OnceLock<Vec<PathBuf>>>,
+    pub(crate) agent_startup: Option<crate::harness::Startup>,
+    pub(crate) provider_dirs: Vec<(&'static str, PathBuf)>,
+    pub(crate) agent_config: Option<(crate::harness::ConfigBinding, PathBuf)>,
 }
 
 /// The running app as an installation: its version, and the bundle it was started from. Only an
@@ -204,6 +210,7 @@ impl Env {
         let path = if isolated { var(PATH_VAR) } else { var("PATH") };
         let path = path.map(|p| std::env::split_paths(&p).collect()).unwrap_or_default();
         let clock_file = if isolated { var(CLOCK_FILE_VAR).map(PathBuf::from) } else { None };
+        let shell = if isolated { None } else { var("SHELL").map(PathBuf::from) };
         Env {
             home,
             config_dir,
@@ -217,6 +224,22 @@ impl Env {
             path,
             clock_file,
             ui_thread: None,
+            shell,
+            login_path: Arc::default(),
+            agent_startup: None,
+            provider_dirs: crate::harness::Harness::ALL
+                .into_iter()
+                .filter_map(|h| {
+                    let crate::harness::ConfigBinding::Environment(key) = h.driver().config_binding() else {
+                        return None;
+                    };
+                    if isolated {
+                        return None;
+                    }
+                    var(key).map(|value| (key, PathBuf::from(value)))
+                })
+                .collect(),
+            agent_config: None,
         }
     }
 
@@ -234,6 +257,11 @@ impl Env {
             install: Install::this_build(),
             path: vec![home.join(".local/bin")],
             clock_file: None,
+            shell: None,
+            login_path: Arc::default(),
+            agent_startup: None,
+            provider_dirs: Vec::new(),
+            agent_config: None,
             ui_thread: None,
         }
     }
@@ -326,7 +354,7 @@ impl Env {
     }
 }
 
-fn is_executable(path: &Path) -> bool {
+pub(crate) fn is_executable(path: &Path) -> bool {
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt as _;

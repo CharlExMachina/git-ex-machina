@@ -13,7 +13,7 @@ use crate::forge::model::{CheckState, Pull};
 pub fn pull(pull: &Pull, viewer: &str, conflict: Option<&Conflict>, place: Option<&str>, now: Timestamp) -> String {
     let s = &pull.summary;
     let mut out = format!("# #{} {}\n\n{}\n\n", s.number, s.title, s.url);
-    out.push_str(&format!("Branch `{}` into `{}`", s.head_ref, s.base_ref));
+    out.push_str(&format!("Branch `{}` into `{}`", s.branch_label(), s.base_ref));
     match place {
         Some(p) => out.push_str(&format!(", checked out in `{p}`.\n")),
         None => out.push_str(", not checked out on this computer.\n"),
@@ -50,12 +50,16 @@ pub fn pull(pull: &Pull, viewer: &str, conflict: Option<&Conflict>, place: Optio
     out
 }
 
-/// The brief for a worktree with no pull request yet, at `place`, against `base`.
-pub fn worktree(w: &Worktree, base: &str, place: &str) -> String {
+/// The brief for a worktree at `place`, against `base`. `unproposed`: the provider said no pull
+/// request came from it yet.
+pub fn worktree(w: &Worktree, base: &str, place: &str, unproposed: bool) -> String {
     let title = w.subject.clone().or_else(|| w.branch.clone()).unwrap_or_else(|| w.name.clone());
     let mut out = format!("# {title}\n\n");
     match &w.branch {
-        Some(b) => out.push_str(&format!("Branch `{b}`, checked out in `{place}`, with no pull request yet.\n")),
+        Some(b) => {
+            let pull = if unproposed { ", with no pull request yet" } else { "" };
+            out.push_str(&format!("Branch `{b}`, checked out in `{place}`{pull}.\n"));
+        }
         None => out.push_str(&format!("A detached checkout in `{place}`.\n")),
     }
     out.push_str(&format!("\nIts state: {}.\n", w.state(base)));
@@ -65,7 +69,9 @@ pub fn worktree(w: &Worktree, base: &str, place: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::forge::model::{Check, Comment, Mergeable, PullState, PullSummary, Side, Thread, User};
+    use crate::forge::model::{
+        Check, Comment, HeadRepository, MergeState, Mergeable, PullState, PullSummary, Side, Thread, User,
+    };
 
     fn user(login: &str, name: &str) -> User {
         User { login: login.to_owned(), name: name.to_owned() }
@@ -82,6 +88,7 @@ mod tests {
                 title: "Load avatars in parallel".to_owned(),
                 state: PullState::Open,
                 author: user("ana-ruiz", "Ana Ruiz"),
+                head_repo: HeadRepository::Here,
                 head_ref: "perf/avatar-loading".to_owned(),
                 head_sha: "abc".to_owned(),
                 base_ref: "main".to_owned(),
@@ -92,9 +99,12 @@ mod tests {
             body: String::new(),
             created: then,
             commits: 3,
-            pushed: Some(then),
             mergeable: Mergeable::Conflicts,
+            decision: None,
+            merge_state: MergeState::Blocked,
             reviewers: Vec::new(),
+            teams: Vec::new(),
+            checks_error: None,
             checks: vec![Check {
                 name: "e2e / safari".to_owned(),
                 state: CheckState::Failed,
@@ -102,6 +112,8 @@ mod tests {
                 seconds: Some(252),
                 job: None,
                 run: None,
+                workflow: None,
+                event: None,
             }],
             threads: vec![Thread {
                 id: "T".to_owned(),
@@ -111,6 +123,7 @@ mod tests {
                 resolved: false,
                 comments: vec![Comment { author: kenji, body: "Fall back when busy?".to_owned(), at: then }],
             }],
+            threads_error: None,
             conversation: Vec::new(),
         };
         let conflict =

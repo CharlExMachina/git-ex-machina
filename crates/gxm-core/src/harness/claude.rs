@@ -2,19 +2,35 @@
 //! uses under T3 Code's `ClaudeAdapterV2.ts`. A prompt goes in as a `user` message on stdin;
 //! out come `system`, `assistant`, `user` (tool results) and finally `result`.
 //!
-//! Its health check follows T3 Code's `ClaudeProvider.ts`: `claude --version`, then the SDK's
-//! `initialize` control request, whose answer names the account (or says there's none).
+//! Background checks use the CLI’s status command. A stream-json handshake can run project hooks.
 
-use std::collections::HashMap;
 use std::path::Path;
 
 use serde_json::{Value, json};
 
-use super::event::{Change, Ending, Event, FileEdit, Tool};
+use super::event::Event;
 use super::probe::{self, Fault};
 use super::session::{Protocol, Said};
 use super::{Auth, Driver, Harness, HarnessStatus, RuntimeMode, Start};
 use crate::env::Env;
+
+#[cfg(test)]
+mod contract;
+mod control;
+mod delivery;
+mod failure;
+#[cfg(test)]
+mod failure_tests;
+mod history;
+mod inspect;
+mod notices;
+mod results;
+mod stream;
+mod tasks;
+#[cfg(test)]
+mod tools_tests;
+
+use stream::Stream;
 
 pub struct ClaudeCode;
 
@@ -29,6 +45,18 @@ impl Driver for ClaudeCode {
         Harness::ClaudeCode
     }
 
+    fn capabilities(&self) -> super::Capabilities {
+        super::Capabilities::CLAUDE
+    }
+
+    fn modes(&self) -> &'static [RuntimeMode] {
+        &RuntimeMode::ALL
+    }
+
+    fn archive(&self) -> Option<&dyn super::Archive> {
+        Some(self)
+    }
+
     fn name(&self) -> &'static str {
         "Claude Code"
     }
@@ -37,8 +65,37 @@ impl Driver for ClaudeCode {
         "claude"
     }
 
-    fn install_hint(&self) -> &'static str {
-        "Install it with `npm install -g @anthropic-ai/claude-code`, then sign in with `claude auth login`."
+    fn login_args(&self) -> &'static [&'static str] {
+        &["auth", "login"]
+    }
+
+    fn login_flags(&self) -> &'static [&'static str] {
+        &["--claudeai", "--console", "--sso"]
+    }
+
+    fn account_variables(&self) -> &'static [&'static str] {
+        &[
+            "ANTHROPIC_API_KEY",
+            "ANTHROPIC_AUTH_TOKEN",
+            "ANTHROPIC_BASE_URL",
+            "ANTHROPIC_CUSTOM_HEADERS",
+            "ANTHROPIC_PROFILE",
+            "CLAUDE_CODE_OAUTH_TOKEN",
+            "CLAUDE_CODE_USE_ANTHROPIC_AWS",
+            "CLAUDE_CODE_USE_BEDROCK",
+            "CLAUDE_CODE_USE_FOUNDRY",
+            "CLAUDE_CODE_USE_GATEWAY",
+            "CLAUDE_CODE_USE_MANTLE",
+            "CLAUDE_CODE_USE_VERTEX",
+        ]
+    }
+
+    fn config_binding(&self) -> super::ConfigBinding {
+        super::ConfigBinding::Environment("CLAUDE_CONFIG_DIR")
+    }
+
+    fn install_command(&self) -> &'static str {
+        "npm install -g @anthropic-ai/claude-code"
     }
 
     fn probe(&self, env: &Env, program: &Path) -> HarnessStatus {
@@ -60,32 +117,93 @@ impl Driver for ClaudeCode {
                 return s;
             }
         }
-        let mut account = None;
-        let asked = probe::converse(env, program, &STREAM, vec![initialize()], probe::AUTH_TIMEOUT, |line| {
-            account = initialized(line);
-            (Vec::new(), account.is_some())
-        });
-        match (asked, account) {
-            (Ok(()), Some(Some(who))) => s.auth = Auth::SignedIn(who.label()),
-            (Ok(()), Some(None)) => {
-                s.auth = Auth::SignedOut;
-                s.problem = Some(SIGNED_OUT.to_owned());
+        let status = probe::output(env, program, &["auth", "status", "--json"], probe::AUTH_TIMEOUT);
+        let json = match status {
+            Ok(text) => Some((text, true)),
+            Err(Fault::Exited(Some(1), text)) => Some((text, false)),
+            Err(Fault::Timeout) => {
+                s.problem = Some("Timed out checking Claude Code sign-in.".into());
+                return s;
             }
-            // It ran, so the sign-in is only unknown: T3 Code warns and lets it be used.
-            (Err(Fault::Timeout), _) => {}
-            (_, _) => s.problem = Some("Claude Code failed while checking account status.".to_owned()),
-        }
+            Err(_) => None,
+        };
+        s.auth = json.map_or(Auth::Unknown, |(text, success)| auth(&text, success));
+        s.problem = match s.auth {
+            Auth::SignedOut => Some(SIGNED_OUT.to_owned()),
+            Auth::Unknown => {
+                Some("Could not confirm sign-in. Check `claude auth status` and update Claude Code.".into())
+            }
+            Auth::SignedIn(_) => None,
+        };
         s
+    }
+
+    fn catalog(&self, env: &Env, program: &Path) -> Result<super::Catalog, String> {
+        let mut args = STREAM.to_vec();
+        args.push("--no-session-persistence");
+        let mut reply = None;
+        probe::converse(env, program, &args, vec![initialize()], probe::AUTH_TIMEOUT, |line| {
+            if let Ok(v) = serde_json::from_str::<Value>(line)
+                && v["type"] == "control_response"
+                && v["response"]["request_id"] == INIT_ID
+            {
+                reply = Some(v);
+            }
+            (Vec::new(), reply.is_some())
+        })
+        .map_err(|_| "Could not load models from Claude Code.".to_owned())?;
+        let response = reply.ok_or("Claude Code did not report its models.")?;
+        catalog(&response["response"]["response"])
     }
 
     fn launch(&self, start: &Start) -> (Vec<String>, Box<dyn Protocol>) {
         let mut args: Vec<String> = STREAM.iter().map(|a| (*a).to_owned()).collect();
-        // As T3 Code maps its runtime modes (`permissionModeForClaudeRuntimePolicy`).
-        match start.mode {
-            RuntimeMode::ApprovalRequired => args.extend(["--permission-mode".to_owned(), "default".to_owned()]),
-            RuntimeMode::FullAccess => args.push("--dangerously-skip-permissions".to_owned()),
+        args.extend(
+            [
+                "--permission-prompt-tool",
+                "stdio",
+                "--include-partial-messages",
+                "--replay-user-messages",
+                "--permission-mode",
+                if start.planning { "plan" } else { mode(start.mode) },
+            ]
+            .map(str::to_owned),
+        );
+        if start.mode == RuntimeMode::FullAccess {
+            args.push("--allow-dangerously-skip-permissions".to_owned());
         }
-        (args, Box::new(Stream::new(&start.prompt)))
+        for (flag, value) in [
+            ("--resume", start.history.source()),
+            ("--model", start.model.as_deref()),
+            ("--effort", start.effort.as_deref()),
+        ] {
+            if let Some(value) = value {
+                args.extend([flag.to_owned(), value.to_owned()]);
+            }
+        }
+        let mut stream = Stream::new(&start.prompt);
+        stream.model.clone_from(&start.model);
+        stream.effort.clone_from(&start.effort);
+        stream.requested = start.mode;
+        stream.planning = start.planning;
+        if let super::History::Fork { session, through } = &start.history {
+            args.push("--fork-session".to_owned());
+            if let Some(cursor) = through {
+                args.extend(["--resume-session-at".to_owned(), cursor.clone()]);
+            }
+            stream.forked_from = Some(session.clone());
+        }
+        stream.images.clone_from(&start.images);
+        (args, Box::new(stream))
+    }
+}
+
+fn mode(mode: RuntimeMode) -> &'static str {
+    match mode {
+        RuntimeMode::ApprovalRequired => "default",
+        RuntimeMode::AutoAcceptEdits => "acceptEdits",
+        RuntimeMode::Auto => "auto",
+        RuntimeMode::FullAccess => "bypassPermissions",
     }
 }
 
@@ -94,205 +212,97 @@ fn initialize() -> String {
     json!({ "type": "control_request", "request_id": INIT_ID, "request": { "subtype": "initialize" } }).to_string()
 }
 
-/// Who's signed in, from the answer to [`initialize`]: Some(None) when no one is.
-#[derive(Clone, Debug, PartialEq, Eq)]
-struct Account {
-    email: Option<String>,
-    api_key: bool,
-    provider: Option<String>,
-}
-
-impl Account {
-    fn label(&self) -> Option<String> {
-        match (&self.email, self.api_key, self.provider.as_deref()) {
-            (Some(e), _, _) => Some(e.clone()),
-            (None, true, _) => Some("API key".to_owned()),
-            (None, false, Some("bedrock")) => Some("Amazon Bedrock".to_owned()),
-            _ => None,
+fn auth(text: &str, success: bool) -> Auth {
+    let Ok(status) = serde_json::from_str::<Value>(text) else { return Auth::Unknown };
+    match status["loggedIn"].as_bool() {
+        Some(false) => Auth::SignedOut,
+        Some(true) if success => {
+            let label =
+                status["email"].as_str().filter(|s| !s.is_empty()).or_else(|| match status["authMethod"].as_str() {
+                    Some("api_key" | "apiKey") => Some("API key"),
+                    Some("bedrock") => Some("Amazon Bedrock"),
+                    _ => None,
+                });
+            Auth::SignedIn(label.map(str::to_owned))
         }
+        _ => Auth::Unknown,
     }
 }
 
-/// Reads the `initialize` answer, if `line` is it. As T3 Code's `claudeAuthStatus`: only a
-/// token source of `none`, with no API key or account behind it, means signed out.
-fn initialized(line: &str) -> Option<Option<Account>> {
-    let v: Value = serde_json::from_str(line).ok()?;
-    let response = v.get("response").filter(|_| v["type"] == "control_response")?;
-    if response["request_id"] != INIT_ID {
-        return None;
+fn catalog(response: &Value) -> Result<super::Catalog, String> {
+    let rows = response["models"].as_array().ok_or("Claude Code did not report a model list.")?;
+    let models = rows
+        .iter()
+        .filter_map(|row| {
+            let id = row["value"].as_str().filter(|v| !v.is_empty())?;
+            Some(super::Model {
+                id: if id == "default" { String::new() } else { id.to_owned() },
+                name: row["displayName"].as_str().unwrap_or(id).to_owned(),
+                efforts: row["supportedEffortLevels"]
+                    .as_array()
+                    .into_iter()
+                    .flatten()
+                    .filter_map(Value::as_str)
+                    .map(str::to_owned)
+                    .collect(),
+            })
+        })
+        .collect();
+    let mut modes = RuntimeMode::ALL.to_vec();
+    if !rows.iter().any(|m| m["supportsAutoMode"] == true) || response["auto_mode_disabled"] == true {
+        modes.retain(|m| *m != RuntimeMode::Auto);
     }
-    let a = &response["response"]["account"];
-    let str_of = |k: &str| a.get(k).and_then(Value::as_str).filter(|s| !s.is_empty()).map(str::to_owned);
-    let provider = str_of("apiProvider");
-    let api_key = str_of("apiKeySource").is_some_and(|k| k != "none");
-    let account = Account { email: str_of("email"), api_key, provider: provider.clone() };
-    let third_party = provider.as_deref().is_some_and(|p| p != "firstParty");
-    let token = str_of("tokenSource").is_some_and(|t| t != "none");
-    let signed_in = third_party || token || api_key || account.email.is_some() || str_of("subscriptionType").is_some();
-    Some(signed_in.then_some(account))
-}
-
-/// A session's stream-json, read.
-struct Stream {
-    prompt: String,
-    /// Edits asked for, by tool-use id, until their results say they happened.
-    edits: HashMap<String, (String, FileEdit)>,
+    if response["bypass_permissions_disabled"] == true {
+        modes.retain(|m| *m != RuntimeMode::FullAccess);
+    }
+    Ok(super::Catalog { models, modes })
 }
 
 impl Stream {
-    fn new(prompt: &str) -> Stream {
-        Stream { prompt: prompt.to_owned(), edits: HashMap::new() }
-    }
-}
-
-impl Protocol for Stream {
-    fn open(&mut self) -> Vec<Said> {
-        let message = json!({
-            "type": "user",
-            "message": { "role": "user", "content": self.prompt },
-            "parent_tool_use_id": null,
-        });
-        vec![Said::Reply(message.to_string())]
-    }
-
-    fn line(&mut self, line: &str) -> Vec<Said> {
-        let Ok(v) = serde_json::from_str::<Value>(line) else { return Vec::new() };
-        let text = |v: &Value| v.as_str().unwrap_or_default().to_owned();
-        match (v["type"].as_str(), v["subtype"].as_str()) {
-            (Some("system"), Some("init")) => vec![Said::Event(Event::Started { session: text(&v["session_id"]) })],
-            (Some("system"), Some("api_retry")) => {
-                vec![Said::Event(Event::Warning("Claude's API is busy; retrying".to_owned()))]
-            }
-            (Some("assistant"), _) => self.assistant(&v["message"]["content"]),
-            (Some("user"), _) => self.results(&v["message"]["content"]),
-            (Some("result"), _) => result(&v),
-            _ => Vec::new(),
-        }
-    }
-
-    fn interrupt(&mut self) -> Vec<Said> {
-        let r =
-            json!({ "type": "control_request", "request_id": "gxm-interrupt", "request": { "subtype": "interrupt" } });
-        vec![Said::Reply(r.to_string())]
-    }
-}
-
-impl Stream {
-    fn assistant(&mut self, content: &Value) -> Vec<Said> {
+    /// The agent's own message: its words, its reasoning's summary, its plan and its tool calls.
+    fn assistant(&mut self, message: &Value) -> Vec<Said> {
         let mut out = Vec::new();
-        for block in content.as_array().into_iter().flatten() {
+        let id = message["id"].as_str().unwrap_or_default();
+        for (n, block) in message["content"].as_array().into_iter().flatten().enumerate() {
             match block["type"].as_str() {
                 Some("text") => {
                     let t = block["text"].as_str().unwrap_or_default();
                     if !t.trim().is_empty() {
-                        out.push(Said::Event(Event::Text(t.to_owned())));
+                        out.push(self.text(t));
                     }
                 }
-                Some("tool_use") => {
-                    let name = block["name"].as_str().unwrap_or("tool").to_owned();
-                    let input = &block["input"];
-                    // As T3 Code classifies Claude's tools: these change files.
-                    if let ("Edit" | "MultiEdit" | "Write" | "NotebookEdit", Some(path)) =
-                        (name.as_str(), input["file_path"].as_str().or(input["notebook_path"].as_str()))
-                    {
-                        let change = if name == "Write" { Change::Added } else { Change::Modified };
-                        let id = block["id"].as_str().unwrap_or_default().to_owned();
-                        self.edits.insert(id, (name, FileEdit { path: path.to_owned(), change }));
-                    } else {
-                        out.push(Said::Event(Event::Tool(Tool { detail: detail(input), name })));
+                Some("thinking") if self.summaries != Some(false) => {
+                    if let Some(t) = block["thinking"].as_str().map(str::trim).filter(|t| !t.is_empty()) {
+                        out.push(Said::Event(Event::Thinking {
+                            item: format!("{id}:{n}"),
+                            text: super::redact::redact(t),
+                        }));
                     }
                 }
+                Some("tool_use") if block["name"] == "TodoWrite" => out.extend(control::todos(&block["input"])),
+                Some("tool_use") if block["name"] == "ExitPlanMode" => {}
+                Some("tool_use") => out.extend(self.calls.call(block, None)),
                 _ => {}
             }
         }
         out
     }
-
-    /// Tool results: an edit happened once its result comes back without an error.
-    fn results(&mut self, content: &Value) -> Vec<Said> {
-        let mut out = Vec::new();
-        for block in content.as_array().into_iter().flatten().filter(|b| b["type"] == "tool_result") {
-            let Some((tool, edit)) = block["tool_use_id"].as_str().and_then(|id| self.edits.remove(id)) else {
-                continue;
-            };
-            if block["is_error"].as_bool() == Some(true) {
-                let why = block_text(&block["content"]);
-                let why = probe::last_words(&why).unwrap_or_default();
-                out.push(Said::Event(Event::Warning(format!("{tool} {} didn't happen: {why}", edit.path))));
-            } else {
-                out.push(Said::Event(Event::Edit(vec![edit])));
-            }
-        }
-        out
-    }
-}
-
-/// A tool's input on one line: the part a person recognises.
-fn detail(input: &Value) -> String {
-    let first = ["command", "file_path", "path", "pattern", "url", "query", "description", "prompt"]
-        .iter()
-        .find_map(|k| input[*k].as_str());
-    first.and_then(|s| s.lines().next()).unwrap_or_default().to_owned()
-}
-
-/// A tool result's content: a string, or text blocks.
-fn block_text(content: &Value) -> String {
-    match content {
-        Value::String(s) => s.clone(),
-        Value::Array(blocks) => blocks.iter().filter_map(|b| b["text"].as_str()).collect::<Vec<_>>().join("\n"),
-        _ => String::new(),
-    }
-}
-
-/// The turn's end, as T3 Code's `terminalStatusFromResult` reads it; with what was refused for
-/// want of approval first.
-fn result(v: &Value) -> Vec<Said> {
-    let mut out: Vec<Said> = v["permission_denials"]
-        .as_array()
-        .into_iter()
-        .flatten()
-        .map(|d| {
-            let tool = d["tool_name"].as_str().unwrap_or("tool");
-            let what = detail(&d["tool_input"]);
-            Said::Event(Event::Approval {
-                what: if what.is_empty() { tool.to_owned() } else { format!("{tool} {what}") },
-            })
-        })
-        .collect();
-    let aborted = v["terminal_reason"].as_str().is_some_and(|r| r.starts_with("aborted"));
-    let failed = v["is_error"].as_bool() == Some(true) || v["subtype"].as_str().is_some_and(|s| s != "success");
-    let ending = if aborted {
-        Ending::Stopped
-    } else if failed {
-        let errors: Vec<&str> = v["errors"].as_array().into_iter().flatten().filter_map(Value::as_str).collect();
-        let why = v["result"]
-            .as_str()
-            .map(str::to_owned)
-            .filter(|r| !r.is_empty())
-            .or_else(|| (!errors.is_empty()).then(|| errors.join("; ")));
-        Ending::Failed(
-            why.unwrap_or_else(|| format!("Claude Code ended with {}", v["subtype"].as_str().unwrap_or("an error"))),
-        )
-    } else {
-        Ending::Completed
-    };
-    out.push(Said::TurnEnded(ending));
-    out
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::harness::{Cause, Change, Ending, Failure, FileEdit, Tool};
 
     /// Lines as Claude Code prints them, from T3 Code's recorded fixtures (`tool_call_read_only`,
     /// `tool_call_denied_write`, `claude_result_is_error`), trimmed.
     const INIT: &str = r#"{"type":"system","subtype":"init","apiKeySource":"none","claude_code_version":"2.1.111","cwd":"/tmp/w","tools":[],"model":"claude-sonnet-4-6","permissionMode":"default","session_id":"473fb58f-85a3-4f21-b9d3-b1fdf5ef41f9"}"#;
-    const READS: &str = r#"{"type":"assistant","message":{"role":"assistant","content":[{"type":"thinking","thinking":"Let me read both files."},{"type":"text","text":"I'll read both files simultaneously!"},{"type":"tool_use","id":"toolu_017Q","name":"Read","input":{"file_path":"/tmp/w/package.json"}}]},"session_id":"473f"}"#;
+    const READS: &str = r#"{"type":"assistant","message":{"role":"assistant","content":[{"type":"thinking","thinking":"Let me read both files."},{"type":"text","text":"I'll read both files simultaneously!"},{"type":"tool_use","id":"toolu_017Q","name":"Read","input":{"file_path":"/tmp/w/package.json"}}]},"session_id":"473fb58f-85a3-4f21-b9d3-b1fdf5ef41f9"}"#;
     const EDIT: &str = r#"{"type":"assistant","message":{"role":"assistant","content":[{"type":"tool_use","id":"toolu_01ED","name":"Edit","input":{"file_path":"src/lib.rs","old_string":"<<<<<<<","new_string":"fn merged() {}"}}]}}"#;
     const EDITED: &str = r#"{"type":"user","message":{"role":"user","content":[{"tool_use_id":"toolu_01ED","type":"tool_result","content":"The file src/lib.rs has been updated."}]},"parent_tool_use_id":null}"#;
     const WRITE: &str = r#"{"type":"assistant","message":{"role":"assistant","content":[{"type":"tool_use","id":"toolu_016S","name":"Write","input":{"file_path":"/tmp/w/.denied.txt","content":"approval fixture"}}]}}"#;
     const DECLINED: &str = r#"{"type":"user","message":{"role":"user","content":[{"type":"tool_result","content":"User declined tool execution.","is_error":true,"tool_use_id":"toolu_016S"}]}}"#;
-    const DONE: &str = r#"{"type":"result","subtype":"success","is_error":false,"api_error_status":null,"duration_ms":4122,"num_turns":3,"result":"read only tool fixture complete","stop_reason":"end_turn","session_id":"473f","total_cost_usd":0.0055614}"#;
+    const DONE: &str = r#"{"type":"result","subtype":"success","is_error":false,"api_error_status":null,"duration_ms":4122,"num_turns":3,"result":"read only tool fixture complete","stop_reason":"end_turn","session_id":"473fb58f-85a3-4f21-b9d3-b1fdf5ef41f9","total_cost_usd":0.0055614}"#;
     const DENIED: &str = r#"{"type":"result","subtype":"success","is_error":false,"result":"I need permission","permission_denials":[{"tool_name":"Bash","tool_use_id":"toolu_9","tool_input":{"command":"cargo test"}}]}"#;
     const UNAUTHORIZED: &str = r#"{"type":"result","subtype":"success","is_error":true,"api_error_status":401,"result":"Failed to authenticate. API Error: 401 Invalid authentication credentials"}"#;
     const ABORTED: &str =
@@ -304,15 +314,57 @@ mod tests {
     }
 
     #[test]
-    fn the_prompt_goes_in_as_a_user_message() {
-        let mut s = Stream::new("Resolve the conflicts");
-        let opened = s.open();
+    fn declining_optional_summaries_neither_blocks_nor_repeats_the_user_message() {
+        let (args, mut s) =
+            ClaudeCode.launch(&Start { dir: "/w".into(), prompt: "Resolve the conflicts".into(), ..Start::default() });
+        assert!(!args.iter().any(|a| a == "--thinking-display"));
+        let opening = s.open();
+        let [first, Said::Reply(optional)] = opening.as_slice() else { panic!("opening: {opening:?}") };
+        assert_eq!(first, &Said::Reply(initialize()));
+        let control: Value = serde_json::from_str(optional).unwrap();
+        assert_eq!(control["type"], "control_request");
+        assert_eq!(control["request"], json!({"subtype":"get_settings"}));
+        let refused = json!({"type":"control_response","response":{
+            "request_id":control["request_id"],"subtype":"error","error":"Unknown control request"
+        }});
+        assert!(s.line(&refused.to_string()).is_empty());
+        let opened = s.line(r#"{"type":"control_response","response":{"subtype":"success","request_id":"gxm-initialize","response":{}}}"#);
         let [Said::Reply(line)] = opened.as_slice() else { panic!("one reply: {opened:?}") };
         let v: Value = serde_json::from_str(line).unwrap();
         assert_eq!(
             (v["type"].as_str(), v["message"]["content"].as_str()),
             (Some("user"), Some("Resolve the conflicts"))
         );
+        assert!(s.line(&refused.to_string()).is_empty());
+    }
+
+    #[test]
+    fn claude_summaries_follow_the_profiles_effective_settings() {
+        for (effective, enabled) in [
+            (json!({}), true),
+            (json!({"alwaysThinkingEnabled":false}), false),
+            (json!({"showThinkingSummaries":false}), false),
+            (json!({"alwaysThinkingEnabled":false, "showThinkingSummaries":true}), false),
+        ] {
+            let mut s = Stream::new("Please read");
+            s.open();
+            let reply=json!({"type":"control_response","response":{"request_id":"gxm-settings","subtype":"success","response":{"effective":effective}}}).to_string();
+            let out = s.line(&reply);
+            if enabled {
+                let [Said::Reply(raw)] = out.as_slice() else { panic!("a summary request: {out:?}") };
+                let msg: Value = serde_json::from_str(raw).unwrap();
+                assert_eq!(
+                    msg["request"],
+                    json!({"subtype":"set_max_thinking_tokens","thinking_display":"summarized"})
+                );
+            } else {
+                assert!(out.is_empty(), "{out:?}");
+            }
+            assert!(s.line(&reply).is_empty(), "a duplicate reply has no effect");
+            let said = s.line(READS);
+            assert_eq!(said.iter().any(|event| matches!(event, Said::Event(Event::Thinking { .. }))), enabled);
+            assert!(said.iter().any(|event| matches!(event, Said::Event(Event::Text(_)))));
+        }
     }
 
     #[test]
@@ -322,8 +374,15 @@ mod tests {
             said,
             [
                 Said::Event(Event::Started { session: "473fb58f-85a3-4f21-b9d3-b1fdf5ef41f9".to_owned() }),
+                Said::TurnStarted,
+                Said::Event(Event::Thinking { item: ":0".to_owned(), text: "Let me read both files.".to_owned() }),
                 Said::Event(Event::Text("I'll read both files simultaneously!".to_owned())),
-                Said::Event(Event::Tool(Tool { name: "Read".to_owned(), detail: "/tmp/w/package.json".to_owned() })),
+                Said::Event(Event::Tool(Tool {
+                    id: "toolu_017Q".to_owned(),
+                    name: "Read".to_owned(),
+                    detail: "/tmp/w/package.json".to_owned(),
+                    by: None
+                })),
                 Said::Event(Event::Edit(vec![FileEdit { path: "src/lib.rs".to_owned(), change: Change::Modified }])),
                 Said::TurnEnded(Ending::Completed),
             ]
@@ -339,7 +398,8 @@ mod tests {
                 Said::Event(Event::Warning(
                     "Write /tmp/w/.denied.txt didn't happen: User declined tool execution.".into()
                 )),
-                Said::Event(Event::Approval { what: "Bash cargo test".to_owned() }),
+                Said::Event(Event::Text("I need permission".into())),
+                Said::Event(Event::Warning("Claude Code declined Bash cargo test".into())),
                 Said::TurnEnded(Ending::Completed),
             ]
         );
@@ -347,34 +407,31 @@ mod tests {
 
     #[test]
     fn errors_and_aborts_end_the_turn_as_they_should() {
-        let failed = Ending::Failed("Failed to authenticate. API Error: 401 Invalid authentication credentials".into());
+        let why = "Failed to authenticate. API Error: 401 Invalid authentication credentials";
+        let failed = Ending::Failed(Failure::new(Cause::SignIn, why));
         assert_eq!(events(&[UNAUTHORIZED]), [Said::TurnEnded(failed)]);
         assert_eq!(events(&[ABORTED]), [Said::TurnEnded(Ending::Stopped)]);
     }
 
     #[test]
-    fn the_initialize_answer_says_who_is_signed_in() {
-        let answer = |account: &str| {
-            format!(
-                r#"{{"type":"control_response","response":{{"subtype":"success","request_id":"{INIT_ID}","response":{{"commands":[],"account":{account}}}}}}}"#
-            )
-        };
-        let who =
-            initialized(&answer(r#"{"email":"ana@example.com","subscriptionType":"max","tokenSource":"claude.ai"}"#));
-        assert_eq!(who.flatten().and_then(|a| a.label()).as_deref(), Some("ana@example.com"));
-        let key = initialized(&answer(r#"{"tokenSource":"none","apiKeySource":"ANTHROPIC_API_KEY"}"#));
-        assert_eq!(key.flatten().and_then(|a| a.label()).as_deref(), Some("API key"));
-        assert_eq!(initialized(&answer(r#"{"tokenSource":"none","apiKeySource":"none"}"#)), Some(None), "signed out");
-        assert_eq!(initialized(INIT), None, "not the answer");
+    fn account_checks_require_an_explicit_login_and_never_start_a_turn() {
+        assert_eq!(
+            auth(r#"{"loggedIn":true,"email":"ana@example.com"}"#, true),
+            Auth::SignedIn(Some("ana@example.com".into()))
+        );
+        assert_eq!(auth(r#"{"loggedIn":true,"authMethod":"api_key"}"#, true), Auth::SignedIn(Some("API key".into())));
+        assert_eq!(auth(r#"{"loggedIn":false}"#, false), Auth::SignedOut);
+        assert_eq!(auth(r#"{"loggedIn":true}"#, false), Auth::Unknown);
+        assert_eq!(auth("{}", true), Auth::Unknown);
     }
 
     #[test]
     fn runtime_modes_map_to_permission_modes() {
-        let start = |mode| Start { dir: "/w".into(), prompt: "p".to_owned(), mode };
+        let start = |mode| Start { dir: "/w".into(), prompt: "p".to_owned(), mode, ..Start::default() };
         let (asks, _) = ClaudeCode.launch(&start(RuntimeMode::ApprovalRequired));
         assert!(asks.windows(2).any(|w| w == ["--permission-mode", "default"]), "{asks:?}");
         let (free, _) = ClaudeCode.launch(&start(RuntimeMode::FullAccess));
-        assert!(free.contains(&"--dangerously-skip-permissions".to_owned()), "{free:?}");
+        assert!(free.contains(&"--allow-dangerously-skip-permissions".to_owned()), "{free:?}");
         assert!(free.starts_with(&STREAM.map(str::to_owned)));
     }
 }

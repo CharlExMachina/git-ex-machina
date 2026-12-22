@@ -22,6 +22,7 @@ fn target(w: &World, repo: &std::path::Path) -> Target {
         repo: repo.to_path_buf(),
         worktree: gxm_world::fixtures::worktrees_dir(w).join("avatar-loading"),
         worktree_name: "avatar-loading".to_owned(),
+        local: "perf/avatar-loading".to_owned(),
         branch: "perf/avatar-loading".to_owned(),
         base: "main".to_owned(),
         remote: "origin".to_owned(),

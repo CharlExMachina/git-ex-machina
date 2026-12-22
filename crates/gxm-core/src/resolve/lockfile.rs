@@ -4,13 +4,14 @@
 //! with the command said first, and only in a form that writes the lockfile and nothing else:
 //! no packages installed, no scripts run.
 
+use std::cell::LazyCell;
 use std::path::Path;
-use std::process::Command;
 
 use super::began::Refused;
 use super::index::{self, Slot};
 use super::{Merge, Target, disk};
 use crate::env::Env;
+use crate::harness;
 
 /// A lockfile kind, by its file name and, for Yarn, by who wrote it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -71,6 +72,8 @@ impl Lockfile {
 
 /// The conflicted lockfiles, each with the command that would write it again.
 pub fn offers(env: &Env, merge: &Merge) -> Vec<Rewrite> {
+    // Finding the person's tools can start their shell: only for a lockfile.
+    let tools = LazyCell::new(|| harness::with_login_path(env));
     let offer = |path: &str, kind: Lockfile| {
         let tool = kind.tool();
         let how = match kind.rewrite() {
@@ -78,7 +81,7 @@ pub fn offers(env: &Env, merge: &Merge) -> Vec<Rewrite> {
                 Err("Yarn 1 can't write it without installing every package: resolve it here, or run yarn yourself"
                     .to_owned())
             }
-            Some(_) if env.which(tool).is_none() => Err(format!("{tool} isn't installed to write it again")),
+            Some(_) if tools.which(tool).is_none() => Err(format!("{tool} isn't installed to write it again")),
             Some(args) => Ok(format!("{tool} {}", args.join(" "))),
         };
         Rewrite { path: path.to_owned(), kind, how }
@@ -90,6 +93,7 @@ pub fn offers(env: &Env, merge: &Merge) -> Vec<Rewrite> {
 /// folder. When the tool fails, the file goes back to what it was.
 pub fn rewrite(env: &Env, target: &Target, merge: &Merge, path: &str) -> Result<(), Refused> {
     let dir = &target.worktree;
+    let tools = harness::with_login_path(env);
     merge.began.check(env, target)?;
     let said = |why: String| Refused::Git(format!("{path} wasn't written again: {why}"));
     let offer = merge.lockfiles.iter().find(|l| l.path == path);
@@ -97,7 +101,7 @@ pub fn rewrite(env: &Env, target: &Target, merge: &Merge, path: &str) -> Result<
     let (Some(kind), Some(file)) = (offer.map(|l| l.kind), file) else {
         return Err(said("it isn't a lockfile here".to_owned()));
     };
-    let (Some(args), Some(tool)) = (kind.rewrite(), env.which(kind.tool())) else {
+    let (Some(args), Some(tool)) = (kind.rewrite(), tools.which(kind.tool())) else {
         return Err(said(format!("{} can't", kind.tool())));
     };
     let Some(Slot::Conflicted([_, _, Some(theirs)])) = merge.began.index.get(path) else {
@@ -113,9 +117,8 @@ pub fn rewrite(env: &Env, target: &Target, merge: &Merge, path: &str) -> Result<
         .map_err(said)?;
     let folder = dir.join(path).parent().map_or_else(|| dir.clone(), Path::to_path_buf);
     let run = |args: &[&str]| {
-        let mut cmd = Command::new(&tool);
+        let mut cmd = harness::command(&tools, &tool);
         cmd.args(args).current_dir(&folder);
-        crate::harness::probe::child_env(env, &mut cmd);
         // Newer Yarns obey it whatever a project's own settings say.
         cmd.env("YARN_ENABLE_SCRIPTS", "false");
         let out = cmd.output().map_err(|e| e.to_string())?;

@@ -9,6 +9,7 @@
 use std::path::{Path, PathBuf};
 
 use gxm_core::env::Env;
+use gxm_core::forge::model::JobId;
 use gxm_core::forge::{self, NotConnected};
 use gxm_core::remote::Remote;
 use gxm_core::work::{Entry, Item, Local, Open, Work};
@@ -24,9 +25,16 @@ pub struct RepoWork {
     pub repo: PathBuf,
     /// None when even git couldn't read it.
     pub work: Option<Work>,
-    /// Why there are no pull requests in it, when there aren't: no provider, no sign-in, an
-    /// error from the provider or git.
-    pub problem: Option<String>,
+    /// Why there are no pull requests in it, when we couldn't ask.
+    pub problem: Option<Problem>,
+}
+
+/// Why a repository's pull requests aren't known.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Problem {
+    pub why: String,
+    /// It has no provider git-ex-machina can ask, so there's nothing for the person to fix.
+    pub expected: bool,
 }
 
 /// A write the Work view asks of the provider, on `repo`'s pull request `number`.
@@ -37,12 +45,19 @@ pub struct Job {
     pub action: Action,
 }
 
+impl Job {
+    /// Numbers repeat across repositories, and the list can show them all at once.
+    fn is_for(&self, repo: &Path, number: u64) -> bool {
+        self.repo == repo && self.number == number
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Action {
     /// Squash and merge, with the pull request's title and number as the commit's headline.
     Merge,
-    /// Run this failed check again.
-    Rerun(String),
+    /// Run this failed check's job again. `check` is what the person calls it.
+    Rerun { job: JobId, check: String },
     /// Run every failed check again.
     RerunFailed,
 }
@@ -66,6 +81,8 @@ pub enum Effect {
     Run(Attempt, Job),
     /// It went through: say so, and read the work again.
     Done(Job),
+    /// It didn't: show the pull request, where the reason is.
+    Refused(Job),
 }
 
 pub fn step(acting: &mut Acting, seq: &mut Seq, event: Event) -> Effects<Effect> {
@@ -80,8 +97,8 @@ pub fn step(acting: &mut Acting, seq: &mut Seq, event: Event) -> Effects<Effect>
             Acting::Running { attempt, job } if attempt == a => match result {
                 Ok(()) => Effects::one(Effect::Done(job)),
                 Err(message) => {
-                    *acting = Acting::Failed { job, message };
-                    Effects::none()
+                    *acting = Acting::Failed { job: job.clone(), message };
+                    Effects::one(Effect::Refused(job))
                 }
             },
             other => {
@@ -134,10 +151,18 @@ impl Model {
         self.repos.iter().find(|r| r.repo == repo)
     }
 
-    /// The write in progress on pull request `number`, if any.
-    pub fn running(&self, number: u64) -> Option<&Action> {
+    /// The write in progress on `repo`'s pull request `number`, if any.
+    pub fn running(&self, repo: &Path, number: u64) -> Option<&Action> {
         match &self.acting {
-            Acting::Running { job, .. } if job.number == number => Some(&job.action),
+            Acting::Running { job, .. } if job.is_for(repo, number) => Some(&job.action),
+            _ => None,
+        }
+    }
+
+    /// Why the last write on `repo`'s pull request `number` didn't go through.
+    pub fn failure(&self, repo: &Path, number: u64) -> Option<&str> {
+        match &self.acting {
+            Acting::Failed { job, message } if job.is_for(repo, number) => Some(message),
             _ => None,
         }
     }
@@ -154,15 +179,23 @@ pub struct Row<'a> {
 impl Row<'_> {
     /// Its repository's name: the folder's.
     pub fn repo_name(&self) -> String {
-        self.repo.file_name().map_or_else(String::new, |n| n.to_string_lossy().into_owned())
+        folder(self.repo)
     }
+}
+
+/// What a repository or worktree is called: its folder's name.
+fn folder(path: &Path) -> String {
+    path.file_name().unwrap_or(path.as_os_str()).to_string_lossy().into_owned()
 }
 
 /// Reads one repository's work: its checkouts, then, through its provider, its pull requests.
 fn read_one(env: &Env, repo: &Path, origin: Option<&Remote>) -> RepoWork {
     let local = match Local::read(env, repo) {
         Ok(l) => l,
-        Err(e) => return RepoWork { repo: repo.to_path_buf(), work: None, problem: Some(e.to_string()) },
+        Err(e) => {
+            let problem = Some(Problem { why: e.to_string(), expected: false });
+            return RepoWork { repo: repo.to_path_buf(), work: None, problem };
+        }
     };
     let forge = match origin.map(|o| forge::connect(env, o)) {
         Some(Ok(f)) => Ok(f),
@@ -171,10 +204,23 @@ fn read_one(env: &Env, repo: &Path, origin: Option<&Remote>) -> RepoWork {
     };
     let (open, problem) = match forge {
         Ok(f) => match Open::read(env, &local, &*f) {
-            Ok(open) => (Some(open), None),
-            Err(e) => (None, Some(format!("Couldn't read pull requests from {}: {e}", f.provider().name()))),
+            Ok(open) => {
+                let why = open
+                    .branches
+                    .as_ref()
+                    .err()
+                    .map(|e| format!("Couldn't check for the worktrees' pull requests: {e}"));
+                (Some(open), why.map(|why| Problem { why, expected: false }))
+            }
+            Err(e) => {
+                let why = format!("Couldn't read pull requests from {}: {e}", f.provider().name());
+                (None, Some(Problem { why, expected: false }))
+            }
         },
-        Err(why) => (None, Some(why.message())),
+        Err(why) => {
+            let expected = !matches!(why, NotConnected::NoToken(_));
+            (None, Some(Problem { why: why.message(), expected }))
+        }
     };
     RepoWork { repo: repo.to_path_buf(), work: Some(Work::new(local, open)), problem }
 }
@@ -195,7 +241,10 @@ impl App {
                         h.join().unwrap_or_else(|_| RepoWork {
                             repo: path.clone(),
                             work: None,
-                            problem: Some("the read panicked".to_owned()),
+                            problem: Some(Problem {
+                                why: "Couldn't read this repository.".to_owned(),
+                                expected: false,
+                            }),
                         })
                     })
                     .collect()
@@ -206,17 +255,45 @@ impl App {
     /// The rows the list shows: the selected repository's, or every repository's, each
     /// section oldest first.
     pub fn work_rows(&self) -> Vec<Row<'_>> {
-        let here = self.repo().map(|r| r.summary.path.as_path());
         let mut rows: Vec<Row<'_>> = self
-            .work
-            .repos
-            .iter()
-            .filter(|r| self.work.everywhere || Some(r.repo.as_path()) == here)
+            .shown_reads()
             .filter_map(|r| Some((r.repo.as_path(), r.work.as_ref()?)))
             .flat_map(|(repo, work)| work.entries.iter().map(move |entry| Row { repo, work, entry }))
             .collect();
         rows.sort_by_key(|r| (r.entry.section, r.entry.since));
         rows
+    }
+
+    /// The reads the list shows: the selected repository's, or every repository's.
+    fn shown_reads(&self) -> impl Iterator<Item = &RepoWork> {
+        let here = self.repo().map(|r| r.summary.path.as_path());
+        self.work.repos.iter().filter(move |r| self.work.everywhere || Some(r.repo.as_path()) == here)
+    }
+
+    /// Whether what the list shows has been read, and any of it from a provider.
+    pub fn work_known(&self) -> (bool, bool) {
+        let read = self.shown_reads().next().is_some();
+        (read, self.shown_reads().any(|r| r.work.as_ref().is_some_and(|w| w.open.is_some())))
+    }
+
+    /// Why pull requests are missing from the list. Over every repository, once any could be
+    /// asked, only what the person can do something about.
+    pub fn work_problem(&self) -> Option<String> {
+        if !self.work.everywhere || !self.work_known().1 {
+            return self.shown_reads().find_map(|r| r.problem.as_ref()).map(|p| p.why.clone());
+        }
+        let fixable: Vec<(&Path, &str)> = self
+            .shown_reads()
+            .filter_map(|r| Some((r.repo.as_path(), r.problem.as_ref().filter(|p| !p.expected)?.why.as_str())))
+            .collect();
+        match fixable.as_slice() {
+            [] => None,
+            [(repo, why)] => Some(format!("{}: {why}", folder(repo))),
+            [(_, why), rest @ ..] if rest.iter().all(|(_, w)| w == why) => {
+                Some(format!("{} repositories: {why}", fixable.len()))
+            }
+            _ => Some(format!("Couldn't read {} repositories. Select one to see why.", fixable.len())),
+        }
     }
 
     /// The row the inspector shows: the one picked, else the one stuck the longest.
@@ -268,7 +345,7 @@ impl App {
     }
 
     /// Starts a write on the provider.
-    pub fn act(&mut self, job: Job) {
+    pub fn ask_provider(&mut self, job: Job) {
         let effects = step(&mut self.work.acting, &mut self.work.seq, Event::Start(job));
         self.carry_out(effects, None);
     }
@@ -280,7 +357,7 @@ impl App {
                 Effect::Done(job) => {
                     let said = match &job.action {
                         Action::Merge => format!("Merged #{}", job.number),
-                        Action::Rerun(check) => format!("Running {check} again"),
+                        Action::Rerun { check, .. } => format!("Running {check} again"),
                         Action::RerunFailed => format!("Running #{}'s failed checks again", job.number),
                     };
                     if let Some(tx) = tx.as_deref_mut() {
@@ -290,6 +367,19 @@ impl App {
                     if job.action == Action::Merge && self.repo().is_some_and(|r| r.summary.path == job.repo) {
                         self.start(Op::Fetch);
                     }
+                    self.read_work();
+                }
+                Effect::Refused(job) => {
+                    let what = match &job.action {
+                        Action::Merge => format!("#{} wasn't merged", job.number),
+                        Action::Rerun { check, .. } => format!("{check} didn't run again"),
+                        Action::RerunFailed => format!("#{}'s checks didn't run again", job.number),
+                    };
+                    if let Some(tx) = tx.as_deref_mut() {
+                        self.toasts.show(&what, tx);
+                    }
+                    self.pick_work(job.repo, Item::Pull(job.number));
+                    // What's listed may be out of date: that's the usual reason.
                     self.read_work();
                 }
             }
@@ -307,12 +397,9 @@ impl App {
                 let done = match &job.action {
                     Action::Merge => {
                         let headline = format!("{} (#{})", pull.summary.title, pull.summary.number);
-                        forge.squash_merge(&pull, &headline)
+                        return crate::pulls::squash(&env, &job.repo, &*forge, &pull, &headline);
                     }
-                    Action::Rerun(name) => match pull.checks.iter().find(|c| c.name == *name) {
-                        Some(check) => forge.rerun_check(check),
-                        None => return Err(format!("#{} has no check named {name}", job.number)),
-                    },
+                    Action::Rerun { job, .. } => forge.rerun_check(job),
                     Action::RerunFailed => forge.rerun_failed(&pull),
                 };
                 done.map_err(|e| e.to_string())
@@ -326,6 +413,7 @@ impl App {
         let mut changed = false;
         if let Some(repos) = self.work.reads.take() {
             self.work.repos = repos;
+            self.leave_missing_checkout(tx);
             changed = true;
         }
         if let Some((attempt, result)) = self.work.writes.take() {
@@ -336,12 +424,27 @@ impl App {
         changed
     }
 
-    /// Makes `path` (a worktree of the selected repository, or None for its main checkout)
-    /// what Fetch, Pull, Push and History act on.
+    /// Goes back to the repository's own checkout once the worktree picked is no longer there:
+    /// every operation would fail in it.
+    fn leave_missing_checkout(&mut self, tx: &mut Tx) {
+        let Some(picked) = &self.checkout else { return };
+        let work = self.repo().and_then(|r| self.work.of(&r.summary.path)?.work.as_ref());
+        if work.is_none_or(|w| w.local.worktrees.iter().any(|w| w.path == *picked && w.unavailable.is_none())) {
+            return;
+        }
+        let name = folder(picked);
+        self.toasts.show(&format!("{name} is gone. Back on the main checkout."), tx);
+        self.pick_checkout(None);
+        if matches!(self.ops.state, crate::ops::OpState::Failed { .. }) {
+            self.ops.state = crate::ops::OpState::Idle;
+        }
+    }
+
+    /// Makes `path` (one of the selected repository's checkouts, or None for the one the
+    /// sidebar lists) what Fetch, Pull, Push, History and Agent chat act on.
     pub fn pick_checkout(&mut self, path: Option<PathBuf>) {
         self.checkout_menu = false;
-        let main = self.repo().map(|r| r.summary.path.clone());
-        let path = path.filter(|p| Some(p) != main.as_ref());
+        let path = path.filter(|p| !self.repo().is_some_and(|r| r.summary.path == *p || r.summary.worktree == *p));
         if path == self.checkout {
             return;
         }
@@ -383,7 +486,21 @@ mod tests {
 
         let effects: Vec<Effect> = step(&mut acting, &mut seq, Event::Start(job(Action::Merge))).into_iter().collect();
         let [Effect::Run(b, _)] = effects.as_slice() else { panic!("{effects:?}") };
-        step(&mut acting, &mut seq, Event::Landed(*b, Err("Head branch was modified".to_owned())));
+        let refused: Vec<Effect> =
+            step(&mut acting, &mut seq, Event::Landed(*b, Err("Head branch was modified".to_owned())))
+                .into_iter()
+                .collect();
+        assert_eq!(refused, [Effect::Refused(job(Action::Merge))]);
         assert_eq!(acting, Acting::Failed { job: job(Action::Merge), message: "Head branch was modified".to_owned() });
+    }
+
+    #[test]
+    fn the_same_number_in_another_repository_is_another_pull_request() {
+        let (here, there) = (Path::new("/r"), Path::new("/other"));
+        let mut m = Model::default();
+        step(&mut m.acting, &mut m.seq, Event::Start(job(Action::Merge)));
+        assert_eq!((m.running(here, 118), m.running(there, 118)), (Some(&Action::Merge), None));
+        m.acting = Acting::Failed { job: job(Action::Merge), message: "no".to_owned() };
+        assert_eq!((m.failure(here, 118), m.failure(there, 118)), (Some("no"), None));
     }
 }

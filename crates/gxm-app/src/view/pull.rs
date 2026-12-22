@@ -97,7 +97,7 @@ pub fn header(s: &App, p: &Pull, t: &Theme) -> El {
         )
         .child(ref_badge(t, gxm_core::history::RefKind::Head, &sum.base_ref, t.accent))
         .child(text("from").font(ty::CAPTION).color(t.ink_muted))
-        .child(ref_badge(t, gxm_core::history::RefKind::LocalBranch, &sum.head_ref, lane.unwrap_or(t.lane(4))))
+        .child(ref_badge(t, gxm_core::history::RefKind::LocalBranch, &sum.branch_label(), lane.unwrap_or(t.lane(4))))
         .child(text(format!("· opened {}", time::ago(p.created, s.env.now()))).font(ty::CAPTION).color(t.ink_muted));
     col()
         .w_full()
@@ -177,7 +177,7 @@ fn conversation(s: &App, p: &Pull, t: &Theme) -> El {
     let mut c = col().w_full().padding(20.0).gap(14.0);
     for (_, item) in items {
         c = c.child(match item {
-            Item::Event(Event::Review { author, status, body, at }) => {
+            Item::Event(Event::Review { author, status, body, at, .. }) => {
                 let did = match status {
                     ReviewStatus::Approved => "approved",
                     ReviewStatus::ChangesRequested => "requested changes",

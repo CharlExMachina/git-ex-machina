@@ -55,7 +55,9 @@ pub struct Target {
     pub worktree: PathBuf,
     /// The worktree's folder name: `avatar-loading`.
     pub worktree_name: String,
-    /// The pull request's branch: `perf/avatar-loading`.
+    /// The branch checked out there, which can have a name of its own.
+    pub local: String,
+    /// The pull request's branch, where the merge is pushed: `perf/avatar-loading`.
     pub branch: String,
     /// The branch it merges into: `main`.
     pub base: String,

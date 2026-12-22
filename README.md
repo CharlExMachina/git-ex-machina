@@ -17,6 +17,14 @@ On a Mac with Apple silicon, download `git-ex-machina-aarch64.dmg` from the same
 
 Releases come from a `vX.Y.Z` tag: `.github/workflows/release.yml` builds the AppImage with `cargo xtask appimage` and the disk image with `cargo xtask macapp`, then publishes both with the tag's message as their notes (Tag a release in the app writes them), which the app shows when it offers the update.
 
+## Open work
+
+Run `gxm work [PATH]` to see the reviews waiting for you, your open pull requests and the worktrees without a pull request. Each group lists the oldest work first. Stacked pull requests use their own base branches. A pull request is offered as ready to merge only when GitHub would merge it; until then, the list says what it's waiting for. A worktree on a drive that isn't connected is listed as unavailable. Local checkouts still appear when you're signed out or GitHub is unreachable. If a GitHub request fails, the command also prints the error to stderr and exits with a nonzero status.
+
+## Coding agents
+
+Choose your installed Codex or Claude Code in **Settings → Agents**. Open **Agent chat** in a repository to review a plan, approve commands, or ask about a diff. The [agent guide](docs/agents.md) covers separate accounts, permissions, conversation history and the terminal commands in the desktop download.
+
 ## Contributions
 
 I'm not accepting contributions right now, except from people I've specifically authorized to contribute to this project. If you're thinking of contributing, don't, unless you're someone I've told is free to contribute. You know who you are.

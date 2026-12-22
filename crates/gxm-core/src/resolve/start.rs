@@ -17,8 +17,8 @@ pub fn start(env: &Env, target: &Target) -> Result<Began, String> {
     let dir = &target.worktree;
     let name = &target.worktree_name;
     let now = Here::read(env, dir)?;
-    if now.branch.as_deref() != Some(target.branch.as_str()) {
-        let (has, wants) = (now.branch_name(), &target.branch);
+    if now.branch.as_deref() != Some(target.local.as_str()) {
+        let (has, wants) = (now.branch_name(), &target.local);
         return Err(format!("{name} has {has} checked out, not {wants}. Check out {wants} there first."));
     }
     if !now.merging.is_empty() {
@@ -173,7 +173,7 @@ fn record(env: &Env, target: &Target, base_commit: &str) -> Result<Began, String
     }
     let remote = push_remote(env, target)?;
     let began = Began {
-        branch: target.branch.clone(),
+        branch: target.local.clone(),
         base: target.base_ref(),
         head: now.head.clone(),
         base_commit: base_commit.to_owned(),
@@ -191,7 +191,7 @@ fn record(env: &Env, target: &Target, base_commit: &str) -> Result<Began, String
 
 /// The remote the branch is pushed to, as git's settings have it: a fork's, for some.
 fn push_remote(env: &Env, target: &Target) -> Result<String, String> {
-    let of = format!("refs/heads/{}", target.branch);
+    let of = format!("refs/heads/{}", target.local);
     let set = index::say(env, &target.worktree, &["for-each-ref", "--format=%(push:remotename)", &of])?;
     // `.` is this repository: the branch follows another one here.
     Ok(if set.is_empty() || set == "." { target.remote.clone() } else { set })

@@ -2,9 +2,7 @@
 //! Push and History act on. Closed, it names the checkout, its folder and its state; open, it
 //! lists the main checkout, then every worktree with its branch, pull request and state.
 
-use std::path::PathBuf;
-
-use gxm_core::work::{Tone, Work, Worktree};
+use gxm_core::work::{Tone, Work, Worktree, worktree::Midway};
 use rune::{El, col, icon, row, text};
 
 use crate::icons;
@@ -21,8 +19,7 @@ fn checkouts(s: &App) -> Option<&Work> {
 
 /// The checkout in use, as the work read knows it.
 fn current(s: &App) -> Option<&Worktree> {
-    let path = s.checkout_path()?;
-    checkouts(s)?.local.worktrees.iter().find(|w| w.path == path)
+    checkouts(s)?.local.worktrees.iter().find(|w| s.is_here(w))
 }
 
 /// A checkout's name as the control says it: the main checkout by its branch.
@@ -79,15 +76,23 @@ pub fn control(s: &App, t: &Theme) -> El {
     c
 }
 
-/// A checkout's state in a few marks: `clean · ↑4`, `±3`, `2 conflicted · ↓1`.
+/// A checkout's state in a few marks: `clean · ↑4`, `±3`, `2 conflicted · ↓1`, `rebasing · ±3`.
 fn compact(w: &Worktree) -> String {
-    let mut parts = vec![if w.conflicted > 0 {
+    if w.unavailable.is_some() {
+        return "unavailable".to_owned();
+    }
+    let mut parts = match w.midway {
+        Some(Midway::Rebase) => vec!["rebasing".to_owned()],
+        Some(Midway::Bisect) => vec!["bisecting".to_owned()],
+        None => Vec::new(),
+    };
+    parts.push(if w.conflicted > 0 {
         format!("{} conflicted", w.conflicted)
     } else if w.changed > 0 {
         format!("±{}", w.changed)
     } else {
         "clean".to_owned()
-    }];
+    });
     if w.unpushed > 0 {
         parts.push(format!("↑{}", w.unpushed));
     }
@@ -100,17 +105,15 @@ fn compact(w: &Worktree) -> String {
 /// The open menu over the window, under the control. Escape or a click outside closes it.
 pub fn menu(s: &App, t: &Theme) -> Vec<El> {
     let Some(work) = checkouts(s) else { return Vec::new() };
-    let here = s.checkout_path();
-    let pulls = work.open.as_ref().map(|o| o.pulls.as_slice()).unwrap_or_default();
     let item = |w: &Worktree| {
-        let number = w.branch.as_deref().and_then(|b| pulls.iter().find(|p| p.summary.head_ref == b));
-        let conflicts = number.is_some_and(|p| work.conflict(p.summary.number).is_some());
+        let pull = work.for_checkout(w);
+        let conflicts = pull.is_some_and(|p| work.conflict(p.summary.number).is_some());
         let tone = if w.main { Tone::Quiet } else { w.tone(conflicts) };
-        let on = here.as_ref() == Some(&w.path);
+        let on = s.is_here(w);
         let mut second = w.branch.clone().unwrap_or_else(|| "detached".to_owned());
         if w.main {
             second = s.env.tilde(&w.path);
-        } else if let Some(p) = number {
+        } else if let Some(p) = pull {
             second.push_str(&format!(" · #{}", p.summary.number));
         }
         let glyph = if w.main {
@@ -147,8 +150,11 @@ pub fn menu(s: &App, t: &Theme) -> Vec<El> {
         } else {
             el = el.hover(t.control_hover);
         }
-        let pick: Option<PathBuf> = (!w.main).then(|| w.path.clone());
-        el.on_press(move |s: &mut App| s.pick_checkout(pick.clone()))
+        if let Some(why) = &w.unavailable {
+            return el.help(format!("Not available: {why}")).disabled(true).opacity(0.6);
+        }
+        let path = w.path.clone();
+        el.on_press(move |s: &mut App| s.pick_checkout(Some(path.clone())))
     };
     let caption = |words: &str| row().px(9.0).pt(6.0).pb(3.0).child(ui::label(t, words));
     let rule = || rune::el().w_full().h(1.0).my(5.0).fill(t.line);

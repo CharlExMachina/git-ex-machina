@@ -266,6 +266,7 @@ fn try_it(app: &Path, dmg: &Path, signed: bool) -> Result<(), String> {
 /// checks it's still running a few seconds later: past loading, its first frames, and the reads
 /// that follow them, where a broken bundle or a missing library would have stopped it.
 fn start(binary: &Path) -> Result<(), String> {
+    release::try_cli(&mut Command::new(binary))?;
     let world = build_world("mockup")?;
     let mut child = Command::new(binary)
         .envs(world.env().child_vars())

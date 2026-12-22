@@ -13,7 +13,7 @@ use std::path::{Path, PathBuf};
 use jiff::{SignedDuration, Timestamp};
 
 use super::{ANA, KENJI, LEA, t};
-use crate::hub::{self, CheckData, CommentData, Person, PullData, Request, ReviewData, ThreadData, Verdict};
+use crate::hub::{self, CheckData, CommentData, Person, PullData, Reporter, Request, ReviewData, ThreadData, Verdict};
 use crate::{Author, RepoBuilder, World};
 
 /// Where atlas-web's worktrees live: `~/worktrees/atlas-web/<name>`.
@@ -162,6 +162,10 @@ pub fn atlas_work(w: &World, atlas: &Path) {
         title: if passed { String::new() } else { "1 test failed".to_owned() },
         seconds,
         queued: false,
+        workflow: 0,
+        workflow_name: "CI",
+        event: "pull_request",
+        reporter: Reporter::Actions,
     };
     let green = || vec![check("build", true, 123), check("test", true, 221), check("lint", true, 38)];
     let say =
@@ -175,6 +179,7 @@ pub fn atlas_work(w: &World, atlas: &Path) {
         comments,
     };
     let reviewed = |id: &str, author, verdict, at| ReviewData {
+        commit: None,
         id: id.to_owned(),
         author,
         verdict: Some(verdict),
@@ -190,6 +195,7 @@ pub fn atlas_work(w: &World, atlas: &Path) {
         merged: false,
         draft: false,
         author,
+        fork_owner: None,
         head_ref: head.to_owned(),
         head_sha: sha(&format!("origin/{head}")),
         base_ref: "main".to_owned(),
@@ -214,6 +220,7 @@ pub fn atlas_work(w: &World, atlas: &Path) {
         merged: true,
         draft: false,
         author: hub::LEA,
+        fork_owner: None,
         head_ref: "fix/eviction".to_owned(),
         head_sha: fix.clone(),
         base_ref: "main".to_owned(),

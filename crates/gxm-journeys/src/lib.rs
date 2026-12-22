@@ -14,6 +14,7 @@
 
 mod agents;
 pub mod catalog;
+mod chat;
 mod driver;
 mod merge;
 mod paint;

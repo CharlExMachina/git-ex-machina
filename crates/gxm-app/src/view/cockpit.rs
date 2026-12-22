@@ -13,6 +13,7 @@ use rune::{El, ScrollSpec, col, rich, row, text, text_input};
 use super::{bar, pull_parts};
 use crate::icons;
 use crate::keys;
+use crate::pulls::Fetch;
 use crate::review::{Composer, Target};
 use crate::state::App;
 use crate::theme::{Theme, size, ty};
@@ -46,14 +47,14 @@ fn top(s: &App, t: &Theme) -> El {
         let comments: usize = p.threads.iter().map(|th| th.comments.len()).sum();
         let talk = format!("{} · {} unresolved", pull_parts::plural(comments, "comment"), p.unresolved());
         b = b.child(text(talk).font(ty::HINT).color(t.ink_faint));
-        let branch = p.summary.head_ref.clone();
+        let branch = p.summary.local_branch().map(str::to_owned);
         let busy = s.ops.running().is_some();
         let check_out =
             ui::button(t, Variant::Secondary, Some(&icons::BRANCH), "Check out", None).key(keys::CHECK_OUT_PULL);
-        b = b.child(if busy {
-            check_out.disabled(true).opacity(0.6)
-        } else {
-            check_out.on_press(move |s: &mut App| s.start(Op::Checkout(branch.clone())))
+        b = b.child(match branch {
+            Some(branch) if !busy => check_out.on_press(move |s: &mut App| s.start(Op::Checkout(branch.clone()))),
+            Some(_) => check_out.disabled(true).opacity(0.6),
+            None => check_out.disabled(true).opacity(0.6).help("This branch isn't in this repository."),
         });
         let url = p.summary.url.clone();
         b = b.child(
@@ -125,7 +126,10 @@ fn diff(s: &App, t: &Theme) -> El {
         return col().w_full().grow(1.0).min_h(0.0).scroll(ScrollSpec { stick_bottom: false }).child(body);
     }
     let body = match s.pull_details().map(|d| &d.changes) {
-        None | Some(None) => note("Reading the diff…".to_owned(), t.ink_faint),
+        None | Some(None) => match &s.pulls.machine.details {
+            Fetch::Failed(e) => note(format!("Couldn't read the pull request: {e}"), t.removed),
+            Fetch::Idle | Fetch::Loading(_) => note("Reading the diff…".to_owned(), t.ink_faint),
+        },
         Some(Some(Err(e))) => note(format!("Git couldn't show this pull request's changes: {e}"), t.removed),
         Some(Some(Ok(changes))) => match s.cockpit_file() {
             None => note("This pull request changes no files.".to_owned(), t.ink_faint),

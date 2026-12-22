@@ -7,7 +7,8 @@ use gxm_core::resolve::{By, Conflict, File, Merge, Side, Target, Why, markers};
 use gxm_core::time;
 use rune::{El, ScrollSpec, col, row, text, text_input};
 
-use super::{resolve_changes, resolve_notices};
+use super::{chat, resolve_changes, resolve_notices};
+use crate::chat::Chat;
 use crate::icons;
 use crate::keys;
 use crate::resolve_window::ResolveWindow;
@@ -17,6 +18,10 @@ use gxm_core::resolve::Event;
 
 pub fn centre(s: &ResolveWindow, t: &Theme, m: &Merge) -> El {
     let Some(target) = &s.flow.target else { return col() };
+    // The agent waits for an answer, and so does everything else here.
+    if let Some(chat) = s.solver.asking() {
+        return col().fill(t.canvas).child(chat::body::<ResolveWindow>(chat, t));
+    }
     if let Some(change) = s.flow.inspected() {
         return resolve_changes::pane(s, t, change);
     }
@@ -86,31 +91,39 @@ fn nav(s: &ResolveWindow, t: &Theme, m: &Merge, f: &File, i: usize) -> El {
         .child(ask(s, t, m))
 }
 
-/// Ask agent to solve: the agent the person uses gets every open conflict; without one, it
-/// says where to add one.
+/// Ask agent to solve: the agent the person uses gets every open conflict; without one, it says
+/// what's missing and where to set it up.
 fn ask(s: &ResolveWindow, t: &Theme, m: &Merge) -> El {
     let label = "Ask agent to solve";
-    let b = ui::button(t, Variant::Primary, Some(&icons::SPARKLE), label, None).key(keys::ASK_AGENT);
     let open = m.open();
-    let why_not = match (s.agent, &s.flow.agent) {
-        (None, _) => Some("No agent harness yet. Add Claude Code or Codex in Settings › Agents.".to_owned()),
-        (_, Agent::Idle) if open == 0 => Some("Every conflict is resolved".to_owned()),
-        (_, Agent::Idle) if !s.flow.editable() => Some("Wait for git to finish".to_owned()),
-        (_, Agent::Idle) => None,
-        (Some(h), _) => Some(format!("{} is at work", h.name())),
+    let chat = s.solver.chat.as_ref();
+    let found = chat.and_then(Chat::status);
+    let name = found.map_or("Your agent", |a| a.harness.name());
+    let none = |c: &Chat| c.agents.as_ref().is_some_and(|a| !a.statuses.iter().any(|h| h.installed()));
+    let why_not = match &s.flow.agent {
+        Agent::Idle if open == 0 => Some("Every conflict is resolved".to_owned()),
+        Agent::Idle if !s.flow.editable() => Some("Wait for git to finish".to_owned()),
+        Agent::Idle => match (chat, found) {
+            (Some(c), _) if none(c) => {
+                Some("No agent harness yet. Add Claude Code or Codex in Settings › Agents.".to_owned())
+            }
+            (Some(c), Some(a)) if c.problem().is_none() && a.usable() => None,
+            (Some(c), Some(_)) => Some(c.problem().unwrap_or("Check it in Settings › Agents.").to_owned()),
+            _ => Some("Looking for your agent…".to_owned()),
+        },
+        _ => Some(format!("{name} is at work")),
     };
-    match (why_not, s.agent) {
-        (Some(why), _) => {
-            ui::button_disabled(t, Some(&icons::SPARKLE), label).key(keys::ASK_AGENT).label(why.clone()).help(why)
-        }
-        (None, Some(h)) => {
-            let said = format!("Ask {} to solve {}", h.name(), plural(open, "conflict"));
-            b.label(said.clone())
-                .help(format!("{said}, in the worktree, with full access. It doesn't commit: you review, then commit."))
-                .on_press_tx(move |s: &mut ResolveWindow, tx| s.send(Event::Ask(h.name().to_owned()), Some(tx)))
-        }
-        (None, None) => ui::button_disabled(t, Some(&icons::SPARKLE), label).key(keys::ASK_AGENT),
+    if let Some(why) = why_not {
+        return ui::button_disabled(t, Some(&icons::SPARKLE), label).key(keys::ASK_AGENT).label(why.clone()).help(why);
     }
+    let said = format!("Ask {name} to solve {}", plural(open, "conflict"));
+    ui::button(t, Variant::Primary, Some(&icons::SPARKLE), label, None)
+        .key(keys::ASK_AGENT)
+        .label(said.clone())
+        .help(format!(
+            "{said}. It edits files in this worktree, and asks you before running commands. You review, then commit."
+        ))
+        .on_press_tx(move |s: &mut ResolveWindow, tx| s.send(Event::Ask(name.to_owned()), Some(tx)))
 }
 
 fn plural(n: usize, one: &str) -> String {

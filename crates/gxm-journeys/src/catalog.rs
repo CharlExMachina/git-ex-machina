@@ -20,6 +20,7 @@ pub fn all() -> Vec<Journey> {
         crate::update::update_app(),
         crate::agents::agents_settings(),
         crate::work::work_queue(),
+        crate::chat::agent_conversation(),
         crate::resolve::resolve_conflicts(),
     ]
 }
@@ -137,7 +138,7 @@ pub fn get_started() -> Journey {
     .mark("make-it-a-repo")
     .tap(keys::INIT_CONFIRM)
     // It opens on Work, with nothing waiting yet; its history is one click away.
-    .wait_for(keys::WORK_SUMMARY, "lantern · 0 to review")
+    .wait_for(keys::WORK_LIST, "This repository has no remote on GitHub, GitLab or Bitbucket.")
     .gone(keys::SHEET)
     .tap(keys::VIEW_HISTORY)
     .wait_for(keys::BRANCH_SUMMARY, "main · no commits yet")

@@ -213,7 +213,7 @@ impl Buttons<'_> {
         } else {
             ui::button(t, Variant::Primary, Some(&icons::EYE), "Review", None)
         };
-        let head = s.open_pull_full().map(|p| p.summary.head_ref.clone());
+        let head = s.open_pull_full().and_then(|p| p.summary.local_branch()).map(str::to_owned);
         let check_out = match head {
             Some(branch) => {
                 let op = Op::Checkout(branch);
@@ -222,12 +222,11 @@ impl Buttons<'_> {
             None => ui::button_disabled(t, Some(&icons::BRANCH), "Check out").key(keys::CHECK_OUT_PULL),
         };
         let squash = match s.open_pull_full() {
-            Some(p) if super::pull_parts::ready_to_merge(p) => {
-                ui::button(t, Variant::Secondary, Some(&icons::MERGE), "Squash and merge", None)
-                    .on_press(|s: &mut App| s.start_merge())
-            }
-            Some(p) => ui::button_disabled(t, Some(&icons::MERGE), "Squash and merge")
-                .help(super::pull_parts::why_not_merge(p)),
+            Some(p) => match super::pull_parts::why_not_merge(s, p) {
+                None => ui::button(t, Variant::Secondary, Some(&icons::MERGE), "Squash and merge", None)
+                    .on_press(|s: &mut App| s.start_merge()),
+                Some(why) => ui::button_disabled(t, Some(&icons::MERGE), "Squash and merge").help(why),
+            },
             None => ui::button_disabled(t, Some(&icons::MERGE), "Squash and merge"),
         };
         vec![

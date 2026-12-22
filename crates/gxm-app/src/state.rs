@@ -48,6 +48,7 @@ pub struct App {
     pub sheet: Sheet,
     pub fields: Fields,
     pub sheet_jobs: SheetJobs,
+    pub chats: crate::chat::Desk,
     /// The tag window: opening it on a commit, and hearing what it tagged.
     pub tag_link: crate::tag_window::TagLink,
     /// Who's signed in to GitHub; None when no one is.
@@ -76,7 +77,7 @@ pub struct App {
     /// The resolve-conflicts window: opening it on a pull request, and hearing how it went.
     pub resolve_link: crate::resolve_window::ResolveLink,
     /// The worktree an agent started by the resolve window is working in.
-    pub agent_at: Option<PathBuf>,
+    pub agent_at: Option<crate::resolve_window::AgentAt>,
 }
 
 /// The main view.
@@ -224,6 +225,7 @@ impl App {
             sheet: Sheet::Closed,
             fields: Fields::default(),
             sheet_jobs: SheetJobs::default(),
+            chats: crate::chat::Desk::default(),
             tag_link: crate::tag_window::TagLink::default(),
             account: None,
             account_jobs: AccountJobs::new(env_token),
@@ -248,6 +250,15 @@ impl App {
         self.checkout.clone().or_else(|| self.repo().map(|r| r.summary.path.clone()))
     }
 
+    /// Whether `w` is the checkout git acts in. Git names checkouts by their physical folder,
+    /// which the path the sidebar lists can be a link to.
+    pub fn is_here(&self, w: &gxm_core::work::Worktree) -> bool {
+        match &self.checkout {
+            Some(picked) => *picked == w.path,
+            None => self.repo().is_some_and(|r| r.summary.path == w.path || r.summary.worktree == w.path),
+        }
+    }
+
     /// The checkout's `git status`: the picked worktree's once read, else the repository's.
     pub fn status(&self) -> Option<&gxm_core::repo::Status> {
         match &self.checkout {
@@ -258,7 +269,8 @@ impl App {
 
     /// A read, a write or a provider call is in flight: what's on screen may be about to change.
     pub fn busy(&self) -> bool {
-        self.loads.busy()
+        self.chats.busy()
+            || self.loads.busy()
             || self.pulls.busy()
             || self.account_jobs.reading()
             || self.update_jobs.checking()

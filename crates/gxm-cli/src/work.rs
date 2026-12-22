@@ -6,10 +6,10 @@ use std::io::Write;
 use std::path::PathBuf;
 
 use gxm_core::env::Env;
-use gxm_core::forge::{self, Forge};
+use gxm_core::forge;
 use gxm_core::repo::RepoSummary;
 use gxm_core::work::rules::{self, age, review_state};
-use gxm_core::work::{Entry, Item, Next, Section, Tone, Work};
+use gxm_core::work::{Entry, Item, Local, Next, Open, Section, Tone, Work};
 
 pub fn work(env: &Env, args: &[String], out: &mut impl Write) -> Result<(), String> {
     let mut env = env.clone();
@@ -20,24 +20,36 @@ pub fn work(env: &Env, args: &[String], out: &mut impl Write) -> Result<(), Stri
     let path = args.first().map_or_else(|| PathBuf::from("."), PathBuf::from);
     let summary = RepoSummary::read(env, &path).map_err(|e| e.to_string())?;
     let forge = summary.origin.as_ref().and_then(|o| forge::connect(env, o).ok());
-    let work = Work::read(env, &summary.path, forge.as_deref().map(|f| f as &dyn Forge))?;
-    let text = render(env, &summary.name, &work);
-    out.write_all(text.as_bytes()).map_err(|e| e.to_string())
+    let local = Local::read(env, &summary.path).map_err(|e| e.to_string())?;
+    let remote = forge.as_deref().map(|f| (f.provider().name(), Open::read(env, &local, f)));
+    let (open, status) = match remote {
+        Some((provider, Ok(open))) => {
+            let status = open.branches.as_ref().map(drop).map_err(|e| format!("{provider}: {e}"));
+            (Some(open), status)
+        }
+        Some((provider, Err(e))) => (None, Err(format!("{provider}: {e}"))),
+        None => (None, Ok(())),
+    };
+    let text = render(env, &summary.name, &Work::new(local, open));
+    out.write_all(text.as_bytes()).map_err(|e| e.to_string())?;
+    status
 }
 
 fn render(env: &Env, name: &str, work: &Work) -> String {
-    let mut s = format!(
-        "{name} · {} to review · {} yours · {} with no PR yet\n",
-        work.count(Section::Review),
-        work.count(Section::Yours),
-        match work.count(Section::Unproposed) {
-            1 => "1 worktree".to_owned(),
-            n => format!("{n} worktrees"),
-        }
-    );
-    if work.open.is_none() {
-        s.push_str("(not connected to the provider: worktrees only)\n");
-    }
+    let mut s = if let Some(open) = &work.open {
+        let worktrees = match work.count(Section::Unproposed) {
+            _ if open.branches.is_err() => "couldn't check the worktrees' pull requests".to_owned(),
+            1 => "1 worktree with no PR yet".to_owned(),
+            n => format!("{n} worktrees with no PR yet"),
+        };
+        format!(
+            "{name} · {} to review · {} yours · {worktrees}\n",
+            work.count(Section::Review),
+            work.count(Section::Yours)
+        )
+    } else {
+        format!("{name} (not connected to the provider: worktrees only)\n")
+    };
     for section in Section::ALL {
         let rows: Vec<&Entry> = work.entries.iter().filter(|e| e.section == section).collect();
         if rows.is_empty() {
@@ -50,19 +62,17 @@ fn render(env: &Env, name: &str, work: &Work) -> String {
     }
     s.push_str("\nCHECKOUTS\n");
     for w in &work.local.worktrees {
-        let pull = w
-            .branch
-            .as_deref()
-            .and_then(|b| work.open.as_ref()?.pulls.iter().find(|p| p.summary.head_ref == b).map(|p| p.summary.number));
+        let pull = work.for_checkout(w);
         let branch = w.branch.clone().unwrap_or_else(|| "detached".to_owned());
-        let branch = pull.map_or(branch.clone(), |n| format!("{branch} · #{n}"));
-        let conflicts = pull.and_then(|n| work.conflict(n)).is_some();
+        let branch = pull.map_or(branch.clone(), |p| format!("{branch} · #{}", p.summary.number));
+        let conflicts = pull.and_then(|p| work.conflict(p.summary.number)).is_some();
+        let state = pull.and_then(|p| work.checkout(p)).map_or_else(|| w.state(&work.local.base), |(_, s)| s);
         s.push_str(&format!(
             "  {} {:<20} {:<40} {}  {}\n",
             mark(w.tone(conflicts)),
             if w.main { "main checkout" } else { &w.name },
             branch,
-            w.state(&work.local.base),
+            state,
             env.tilde(&w.path),
         ));
     }
@@ -77,15 +87,15 @@ fn entry(env: &Env, work: &Work, e: &Entry) -> String {
         Item::Pull(n) => {
             let Some(p) = work.pull(*n) else { return String::new() };
             let viewer = work.open.as_ref().map_or("", |o| o.viewer.login.as_str());
-            let worktree = work.local.on_branch(&p.summary.head_ref);
             let conflict = work.conflict(*n);
-            let tile = worktree
-                .map_or_else(|| "no worktree".to_owned(), |w| format!("worktree {} ({})", w.name, w.state(base)));
+            let tile = work
+                .checkout(p)
+                .map_or_else(|| "no worktree".to_owned(), |(w, state)| format!("worktree {} ({state})", w.name));
             let mut meta = vec![];
             if e.section == Section::Review {
                 meta.push(p.summary.author.name.clone());
             }
-            meta.push(p.summary.head_ref.clone());
+            meta.push(p.summary.branch_label());
             if let Some((a, r)) = work.open.as_ref().and_then(|o| o.stats.get(n)) {
                 meta.push(format!("+{a} −{r}"));
             }
@@ -115,7 +125,8 @@ fn entry(env: &Env, work: &Work, e: &Entry) -> String {
                 meta.push(format!("{} unpushed", w.unpushed));
             }
             meta.push(format!("worktree {} ({})", w.name, w.state(base)));
-            format!("  {age:>4}  {title}\n        {} · {} · → Open PR\n", meta.join(" · "), env.tilde(&w.path))
+            let next = if e.section == Section::Unproposed { " · → Open PR" } else { "" };
+            format!("  {age:>4}  {title}\n        {} · {}{next}\n", meta.join(" · "), env.tilde(&w.path))
         }
     }
 }

@@ -65,6 +65,7 @@ impl Fixture {
             repo,
             worktree,
             worktree_name: "feat".to_owned(),
+            local: "feat".to_owned(),
             branch: "feat".to_owned(),
             base: "main".to_owned(),
             remote: "origin".to_owned(),

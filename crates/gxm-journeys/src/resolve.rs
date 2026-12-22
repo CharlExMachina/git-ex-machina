@@ -8,7 +8,7 @@
 use gxm_app::keys;
 use gxm_core::git;
 use gxm_world::World;
-use gxm_world::fixtures::agents::{self, Agent};
+use gxm_world::fixtures::agents;
 
 use crate::{Journey, Press};
 
@@ -210,19 +210,30 @@ pub fn resolve_conflicts() -> Journey {
     .tap(keys::ASK_AGENT)
     .gone(keys::AGENT_STATUS)
     // Claude Code, installed and signed in from a terminal, is found without asking.
-    .outside("installs Claude Code and signs in, in a terminal", |w| agents::claude(w, true, Agent::Resolves))
+    .outside("installs Claude Code and signs in, in a terminal", agents::claude_resolver)
     .wait_for(keys::ASK_AGENT, "Ask Claude Code to solve 2 conflicts")
     // A moment to read it; the video's replay, which installs Claude Code by the clock, gets
     // the same moment to find it.
     .wait(1.5)
     .tap(keys::ASK_AGENT)
+    // It may edit the files. A command, it has to ask about, and the person sees which.
+    .wait_for(keys::AGENT_STATUS, "Claude Code needs your answer")
+    .see_in(keys::AGENT_STATUS, "Auto-accept edits")
+    .see_in("agent-request", "Claude Code wants to run a command")
+    .see_in("agent-request", "cargo check")
+    .see_in("agent-request", "avatar-loading")
+    .see_in(keys::ABORT_MERGE, "Abort merge")
+    .mark("agent-asks")
+    .tap("agent-allow")
     .wait_for(keys::AGENT_STATUS, "Claude Code is resolving 2 conflicts")
     .wait_for(keys::AGENT_STATUS, "cargo check")
     .see_in(keys::AGENT_STATUS, "started")
     .see_in(keys::AGENT_STOP, "Stop")
+    .gone("agent-request")
     .mark("agent-working")
-    .outside("Claude Code's check finishes", agents::finish)
+    .outside("Claude Code's check finishes", agents::finish_check)
     .wait_for(keys::AGENT_STATUS, "Claude Code finished")
+    .see_in(keys::AGENT_STATUS, "I kept both sides in 2 files")
     .see_in(keys::RESOLVE_PROGRESS, "4 of 4 resolved")
     // What it wrote, for review: nothing is committed until each has been looked at.
     .see_in(keys::RESOLVE_LEFT, "No conflicts left · 2 to look at")

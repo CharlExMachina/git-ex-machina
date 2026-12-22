@@ -9,6 +9,7 @@ fn target() -> Target {
         repo: PathBuf::from("/code/atlas-web"),
         worktree: PathBuf::from("/worktrees/avatar-loading"),
         worktree_name: "avatar-loading".to_owned(),
+        local: "perf/avatar-loading".to_owned(),
         branch: "perf/avatar-loading".to_owned(),
         base: "main".to_owned(),
         remote: "origin".to_owned(),

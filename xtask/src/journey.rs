@@ -100,7 +100,8 @@ pub fn journey(args: &[String]) -> Result<(), String> {
             let backdrop = crate::target().join("desktop-backdrop.png");
             let (w, h) = (gxm_app::SIZE.0 as u32, gxm_app::SIZE.1 as u32);
             run(Command::new("ffmpeg")
-                .args(["-loglevel", "error", "-y", "-f", "lavfi", "-i", &format!("color=c=0x101114:s={w}x{h}")])
+                .args(["-nostdin", "-loglevel", "error", "-y", "-f", "lavfi", "-i"])
+                .arg(format!("color=c=0x101114:s={w}x{h}"))
                 .args(["-frames:v", "1"])
                 .arg(&backdrop))?;
             c.arg("--desktop").arg(&backdrop).args(["--size", &format!("{w}x{h}")]);
@@ -118,7 +119,11 @@ pub fn journey(args: &[String]) -> Result<(), String> {
         drop(replay);
         let gif = dir.join(format!("{name}.gif"));
         let filter = "fps=12,scale=960:-1:flags=lanczos,split[a][b];[a]palettegen=stats_mode=diff[p];[b][p]paletteuse=dither=bayer:bayer_scale=4";
-        run(Command::new("ffmpeg").args(["-loglevel", "error", "-y", "-i"]).arg(&mp4).args(["-vf", filter]).arg(&gif))?;
+        run(Command::new("ffmpeg")
+            .args(["-nostdin", "-loglevel", "error", "-y", "-i"])
+            .arg(&mp4)
+            .args(["-vf", filter])
+            .arg(&gif))?;
         println!("{}\n{}", mp4.display(), gif.display());
     }
     println!("{}", dir.join("script.json").display());

@@ -3,7 +3,11 @@ use std::path::PathBuf;
 use jiff::Timestamp;
 
 use super::*;
-use crate::forge::model::{Comment, PullSummary, Reviewer, Side};
+use crate::forge::model::{
+    AskedTeam, Comment, Decision, JobId, MergeState, Mergeable, PullSummary, Reviewer, Side, Verdict,
+};
+use crate::work::Conflict;
+use crate::work::Worktree;
 
 const NOW: &str = "2026-11-11T15:00:00Z";
 
@@ -38,6 +42,7 @@ fn pull(number: u64, author: User, created: Timestamp) -> Pull {
             title: format!("Pull {number}"),
             state: PullState::Open,
             author,
+            head_repo: crate::forge::model::HeadRepository::Here,
             head_ref: format!("branch-{number}"),
             head_sha: "abc".to_owned(),
             base_ref: "main".to_owned(),
@@ -48,25 +53,40 @@ fn pull(number: u64, author: User, created: Timestamp) -> Pull {
         body: String::new(),
         created,
         commits: 1,
-        pushed: Some(created),
         mergeable: Mergeable::Clean,
+        decision: None,
+        merge_state: MergeState::Ready,
+        teams: Vec::new(),
         reviewers: Vec::new(),
         checks: Vec::new(),
+        checks_error: None,
         threads: Vec::new(),
+        threads_error: None,
         conversation: Vec::new(),
     }
 }
 
 fn asked(who: User, when: Timestamp) -> Reviewer {
-    Reviewer { user: who, status: ReviewStatus::Requested, requested_at: Some(when) }
+    Reviewer { requested_at: Some(when), ..review(who, ReviewStatus::Requested) }
 }
 
 fn review(who: User, status: ReviewStatus) -> Reviewer {
-    Reviewer { user: who, status, requested_at: None }
+    let verdict = match status {
+        ReviewStatus::Approved => Some(Verdict::Approve),
+        ReviewStatus::ChangesRequested => Some(Verdict::RequestChanges),
+        ReviewStatus::Requested | ReviewStatus::Commented => None,
+    };
+    Reviewer { user: who, status, verdict, requested_at: None, reviewed_commit: None }
 }
 
 fn reviewed_at(who: User, when: Timestamp) -> Event {
-    Event::Review { author: who, status: ReviewStatus::Commented, body: String::new(), at: when }
+    Event::Review {
+        author: who,
+        status: ReviewStatus::Commented,
+        body: String::new(),
+        at: when,
+        commit: Some("abc".to_owned()),
+    }
 }
 
 fn thread(resolved: bool, line: Option<u32>, said: &[(User, Timestamp)]) -> Thread {
@@ -81,7 +101,16 @@ fn thread(resolved: bool, line: Option<u32>, said: &[(User, Timestamp)]) -> Thre
 }
 
 fn check(name: &str, state: CheckState) -> Check {
-    Check { name: name.to_owned(), state, title: String::new(), seconds: Some(60), job: None, run: None }
+    Check {
+        name: name.to_owned(),
+        state,
+        title: String::new(),
+        seconds: Some(60),
+        job: None,
+        run: None,
+        workflow: None,
+        event: None,
+    }
 }
 
 fn worktree(name: &str, branch: Option<&str>, edited: Timestamp) -> Worktree {
@@ -90,9 +119,12 @@ fn worktree(name: &str, branch: Option<&str>, edited: Timestamp) -> Worktree {
         name: name.to_owned(),
         main: false,
         branch: branch.map(str::to_owned),
+        midway: None,
         head: Some("h".to_owned()),
+        unavailable: None,
         subject: None,
         upstream: None,
+        push: None,
         changed: 0,
         conflicted: 0,
         unpushed: 0,
@@ -116,7 +148,7 @@ fn a_review_waits_on_you_until_you_review_and_comes_back_when_asked_again_after_
     p.reviewers.push(asked(ana(), ago(2)));
     assert_eq!(asked_since(&p, "ana-ruiz"), None, "nothing new to review since her review");
     // New commits, then a new request: it's back, aged from the new request.
-    p.pushed = Some(ago(1));
+    p.summary.head_sha = "def".to_owned();
     p.reviewers = vec![asked(ana(), ago(1))];
     assert_eq!(asked_since(&p, "ana-ruiz"), Some(ago(1)));
     // Someone else's draft, or one's own pull request, never waits on a review from them.
@@ -150,7 +182,9 @@ fn the_list_has_three_sections_each_oldest_first_and_nothing_merged() {
         worktree("landed", Some("feature/landed"), ago(9)),
         worktree("detached", None, ago(2)),
     ];
-    let e = entries(Some("ana-ruiz"), &pulls, &["feature/landed"], &worktrees);
+    let local =
+        Local { repo: "/w".into(), base: "main".into(), base_ref: "refs/remotes/origin/main".into(), worktrees };
+    let e = entries(Some("ana-ruiz"), &pulls, Some(&["feature/landed".to_owned()]), &local);
     let rows: Vec<(Section, String)> = e
         .iter()
         .map(|e| {
@@ -236,9 +270,14 @@ fn stuck_says_why_worst_first() {
     let mut ready = pull(132, ana(), ago(3));
     ready.reviewers.push(review(kenji(), ReviewStatus::Approved));
     ready.checks = vec![check("build", CheckState::Passed)];
-    assert_eq!(stuck(&ready, "ana-ruiz", None), [Reason::Ready]);
+    assert_eq!(stuck(&ready, "ana-ruiz", None), [Reason::Ready { unchecked: false }]);
     assert_eq!(next(&ready), Next::Merge);
     assert_eq!(review_state(&ready), ("Kenji approved".to_owned(), Tone::Good));
+
+    ready.checks.clear();
+    ready.checks_error = Some("Missing page".to_owned());
+    assert_eq!(next(&ready), Next::Wait("Checks unavailable"));
+    assert_eq!(stuck(&ready, "ana-ruiz", None), [Reason::ChecksUnavailable]);
 
     // Waiting on reviewers, still running, changes asked, a draft.
     let mut waiting = pull(140, ana(), ago(4));
@@ -260,18 +299,153 @@ fn stuck_says_why_worst_first() {
     assert_eq!(next(&draft), Next::Wait("Draft"));
 }
 
+/// Each thing GitHub says about whether it would merge, and what that makes of a pull request
+/// Kenji approved: never "ready" but for the one that is.
 #[test]
-fn checks_list_failed_first_and_vanish_without_ci() {
+fn only_what_github_would_merge_is_ready() {
+    let approved = || {
+        let mut p = pull(132, ana(), ago(3));
+        p.reviewers.push(review(kenji(), ReviewStatus::Approved));
+        p.checks = vec![check("build", CheckState::Passed)];
+        p
+    };
+    let says = |p: &Pull| {
+        let why: Vec<String> = stuck(p, "ana-ruiz", None).iter().map(|r| r.sentence(at(NOW))).collect();
+        (next(p), why.join("; "))
+    };
+    let ready = "Approved and every check passed: ready to merge";
+    let unchecked = "Approved, and no checks have reported: ready to merge";
+    assert_eq!(says(&approved()), (Next::Merge, ready.to_owned()));
+    assert_eq!(says(&Pull { checks: vec![], ..approved() }), (Next::Merge, unchecked.to_owned()));
+    let computing = "GitHub is still working out whether it can merge";
+    for (merge_state, label, why) in [
+        (MergeState::Unknown, "Checking", computing),
+        (MergeState::Behind, "Behind its base", "It's behind main: update its branch before it can merge"),
+        (MergeState::Blocked, "Blocked", "GitHub won't merge it yet: a rule of the repository isn't met"),
+        (MergeState::Unstable, "Checks unsettled", "GitHub says a check hasn't passed. Refresh to see which."),
+    ] {
+        assert_eq!(says(&Pull { merge_state, ..approved() }), (Next::Wait(label), why.to_owned()));
+    }
+    let unknown = Pull { mergeable: Mergeable::Unknown, ..approved() };
+    assert_eq!(says(&unknown), (Next::Wait("Checking"), computing.to_owned()));
+
+    // An unanswered comment doesn't hide what GitHub holds it for: it may not be why.
+    let mut blocked = Pull { merge_state: MergeState::Blocked, ..approved() };
+    blocked.threads = vec![thread(false, Some(8), &[(kenji(), ago(0))])];
+    assert!(says(&blocked).1.contains("GitHub won't merge it yet"));
+
+    // The repository's decision counts for more than what the reviewers here say.
+    let mut short = Pull { decision: Some(Decision::ReviewRequired), merge_state: MergeState::Blocked, ..approved() };
+    let another = "It needs another approving review before it can merge";
+    assert_eq!(says(&short), (Next::Wait("Review required"), another.to_owned()));
+    assert_eq!(review_state(&short), ("Kenji approved, another review is required".to_owned(), Tone::Quiet));
+    short.reviewers = vec![review(kenji(), ReviewStatus::Commented)];
+    assert_eq!(says(&short).1, "It needs an approving review before it can merge");
+    short.reviewers.clear();
+    assert_eq!(
+        (says(&short).1.as_str(), review_state(&short).0.as_str()),
+        ("No one is asked to review it", "needs a review")
+    );
+    let hidden = Pull { decision: Some(Decision::ChangesRequested), ..approved() };
+    assert_eq!(says(&hidden), (Next::Wait("Changes asked"), "Someone asked for changes".to_owned()));
+
+    // Kenji approves and is asked again: where no rule says one is enough, that answer is
+    // awaited.
+    let mut again = approved();
+    again.reviewers[0] = Reviewer { verdict: Some(Verdict::Approve), ..asked(kenji(), ago(1)) };
+    assert_eq!(says(&again), (Next::Wait("In review"), "Waiting on Kenji's review for 1 day".to_owned()));
+    again.decision = Some(Decision::Approved);
+    assert_eq!((says(&again).0, review_state(&again).0.as_str()), (Next::Merge, "approved"));
+}
+
+/// Lea asked for changes, so no one else's answer moves it on: not Kenji's, not a team's.
+#[test]
+fn a_request_for_changes_stands_until_whoever_made_it_lifts_it() {
+    let mut p = pull(127, ana(), ago(6));
+    p.reviewers = vec![review(lea(), ReviewStatus::ChangesRequested), asked(kenji(), ago(3))];
+    p.teams = vec![AskedTeam { name: Some("design".to_owned()), requested_at: Some(ago(2)) }];
+    let why = |p: &Pull| -> Vec<String> { stuck(p, "ana-ruiz", None).iter().map(|r| r.sentence(at(NOW))).collect() };
+    assert_eq!(why(&p), ["Lea asked for changes"]);
+    p.reviewers[0] = Reviewer { verdict: Some(Verdict::RequestChanges), ..asked(lea(), ago(1)) };
+    assert_eq!(why(&p), ["Lea asked for changes", "Waiting on Lea's review for 1 day"]);
+    assert_eq!((next(&p), review_state(&p).0.as_str()), (Next::Wait("Changes asked"), "Lea asked for changes"));
+    // Lifted, everyone asked counts again.
+    p.reviewers.remove(0);
+    assert_eq!(why(&p), ["Waiting on Kenji and the design team's review for 3 days"]);
+    assert_eq!(review_state(&p).0, "waiting on Kenji and the design team");
+}
+
+#[test]
+fn checks_list_failed_and_running_first_and_vanish_without_ci() {
     let mut p = pull(1, ana(), ago(1));
     assert_eq!(checks(&p), None, "a repository with no CI has no checks card");
     p.checks = vec![check("build", CheckState::Passed), check("lint", CheckState::Passed)];
     assert!(checks(&p).is_some_and(|c| c.all_passed() && c.passed == 2));
     p.checks.push(check("e2e", CheckState::Failed));
     p.checks.push(check("docs", CheckState::Pending));
+    p.checks.push(check("test", CheckState::Failed));
     let c = checks(&p).unwrap_or_else(|| panic!("checks"));
     let order: Vec<&str> = c.rows.iter().map(|c| c.name.as_str()).collect();
-    assert_eq!(order, ["e2e", "docs", "build", "lint"]);
-    assert_eq!((c.failed, c.running, c.all_passed()), (1, 1, false));
+    assert_eq!(order, ["e2e", "docs", "test", "build", "lint"]);
+    assert_eq!((c.failed, c.running, c.all_passed()), (2, 1, false));
+}
+
+/// What re-running a failed check does to what the inspector lists: the check, now running,
+/// stays in its row, and the reasons above keep their length, so nothing moves under the
+/// pointer that pressed its ↻ (where another ↻ would take the next click).
+#[test]
+fn a_check_run_again_keeps_its_place() {
+    let mut p = pull(127, ana(), ago(6));
+    p.checks = vec![
+        check("build", CheckState::Failed),
+        check("test", CheckState::Passed),
+        check("lint", CheckState::Failed),
+        check("e2e", CheckState::Failed),
+    ];
+    let rows = |p: &Pull| -> Vec<String> {
+        checks(p).map(|c| c.rows.iter().map(|c| c.name.clone()).collect()).unwrap_or_default()
+    };
+    let why = |p: &Pull| -> Vec<String> { stuck(p, "ana-ruiz", None).iter().map(|r| r.sentence(at(NOW))).collect() };
+    let (rows_before, why_before) = (rows(&p), why(&p));
+    assert_eq!(why_before, ["3 checks are failing", "No one is asked to review it"]);
+    p.checks[2].state = CheckState::Pending;
+    assert_eq!(rows(&p), rows_before);
+    assert_eq!(why(&p), ["2 checks are failing", "No one is asked to review it"]);
+    // Once none fails, it says they're running, in a line of its own.
+    p.checks[0].state = CheckState::Pending;
+    p.checks[3].state = CheckState::Pending;
+    assert_eq!(rows(&p), rows_before);
+    assert_eq!(why(&p), ["No one is asked to review it", "3 checks are still running"]);
+}
+
+#[test]
+fn a_check_is_called_by_its_name_unless_another_shares_it() {
+    let job = |name: &str, workflow: &str, event: &str, id: &str| Check {
+        workflow: Some(workflow.to_owned()),
+        event: Some(event.to_owned()),
+        job: Some(JobId(id.to_owned())),
+        ..check(name, CheckState::Failed)
+    };
+    let all = [
+        job("lint", "CI", "pull_request", "1"),
+        job("build", "CI", "pull_request", "2"),
+        job("build", "CI", "push", "3"),
+        job("build", "Docs", "pull_request", "4"),
+        job("test", "CI", "push", "5"),
+        job("test", "CI", "push", "6"),
+    ];
+    let labels: Vec<String> = all.iter().map(|c| check_label(c, &all)).collect();
+    assert_eq!(
+        labels,
+        [
+            "lint",
+            "CI / build (pull_request)",
+            "CI / build (push)",
+            "Docs / build",
+            "CI / test (push) · job 5",
+            "CI / test (push) · job 6",
+        ]
+    );
 }
 
 #[test]

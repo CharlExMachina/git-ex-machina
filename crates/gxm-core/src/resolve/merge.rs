@@ -206,9 +206,10 @@ pub fn push(env: &Env, target: &Target, remote: &str, commit: &str) -> Result<()
         }
     })?;
     // A branch pushed for the first time tracks where it went, as the toolbar's Push leaves it.
-    let of = format!("refs/heads/{branch}");
+    let local = &target.local;
+    let of = format!("refs/heads/{local}");
     if index::say(env, dir, &["for-each-ref", "--format=%(upstream)", &of]).is_ok_and(|up| up.is_empty()) {
-        index::say(env, dir, &["branch", "--quiet", "--set-upstream-to", &format!("{remote}/{branch}"), branch]).ok();
+        index::say(env, dir, &["branch", "--quiet", "--set-upstream-to", &format!("{remote}/{branch}"), local]).ok();
     }
     Ok(())
 }

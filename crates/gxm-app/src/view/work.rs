@@ -25,33 +25,41 @@ pub fn pane(s: &App, t: &Theme) -> El {
 }
 
 /// `atlas-web · 3 to review · 4 yours · 1 worktree with no PR yet · fetched 2 minutes ago`,
-/// then why there are no pull requests, when there aren't.
+/// then why there are no pull requests, when we couldn't ask.
 fn summary(s: &App, t: &Theme) -> El {
     let rows = s.work_rows();
     let count = |section| rows.iter().filter(|r| r.entry.section == section).count();
-    let (title, problem) = if s.work.everywhere {
+    let title = if s.work.everywhere {
         let repos = s.work.repos.iter().filter(|r| r.work.as_ref().is_some_and(|w| !w.entries.is_empty())).count();
-        (format!("All open work · {}", plural(repos, "repository", "repositories")), None)
+        format!("All open work · {}", plural(repos, "repository", "repositories"))
     } else {
-        let problem = s.repo().and_then(|r| s.work.of(&r.summary.path)).and_then(|w| w.problem.clone());
-        (s.repo().map(|r| r.summary.name.clone()).unwrap_or_default(), problem)
+        s.repo().map(|r| r.summary.name.clone()).unwrap_or_default()
     };
-    let mut parts = vec![
-        format!("{} to review", count(Section::Review)),
-        format!("{} yours", count(Section::Yours)),
-        format!("{} with no PR yet", plural(count(Section::Unproposed), "worktree", "worktrees")),
-    ];
+    let mut parts = Vec::new();
+    let (_, asked) = s.work_known();
+    if asked {
+        parts.push(format!("{} to review", count(Section::Review)));
+        parts.push(format!("{} yours", count(Section::Yours)));
+        parts.push(format!("{} with no PR yet", plural(count(Section::Unproposed), "worktree", "worktrees")));
+    }
+    if count(Section::Local) > 0 {
+        parts.push(plural(count(Section::Local), "local worktree", "local worktrees"));
+    }
     if !s.work.everywhere
         && let Some(at) = s.repo().and_then(|r| r.summary.fetched)
     {
         parts.push(format!("fetched {}", time::long(at, s.env.now(), &s.env.tz)));
     }
-    let line = row()
+    let mut line = row()
         .key(keys::WORK_SUMMARY)
         .gap(6.0)
         .center_y()
-        .child(text(title).font(ty::CAPTION_STRONG).color(t.ink))
-        .child(text(format!("· {}", parts.join(" · "))).font(ty::CAPTION).color(t.ink_muted));
+        .min_w(0.0)
+        .child(text(title).font(ty::CAPTION_STRONG).color(t.ink));
+    if !parts.is_empty() {
+        line = line.child(text(format!("· {}", parts.join(" · "))).font(ty::CAPTION).color(t.ink_muted));
+    }
+    line = line.children(super::history::failed(s, t));
     let bar = row()
         .w_full()
         .pt(10.0)
@@ -64,9 +72,13 @@ fn summary(s: &App, t: &Theme) -> El {
         .border_sides([0.0, 0.0, 1.0, 0.0], t.line)
         .border_layout()
         .child(line);
-    let right = match problem {
-        Some(p) => text(p).key(keys::WORK_NOTICE).font(ty::CAPTION).color(t.ink_faint).truncate().min_w(0.0),
-        None => text("Oldest first").font(ty::HINT).color(t.ink_faint),
+    // With nothing to list, the list itself says why.
+    let right = match s.work_problem().filter(|_| !rows.is_empty()) {
+        Some(p) => {
+            let notice = text(p.clone()).key(keys::WORK_NOTICE).font(ty::CAPTION).color(t.ink_faint).truncate();
+            Some(notice.min_w(0.0).help(p))
+        }
+        None => (!rows.is_empty()).then(|| text("Oldest first").font(ty::HINT).color(t.ink_faint)),
     };
     // Settings, as beside the history's search: this repository's, and Agents for every one.
     let settings = ui::button_in(t, Variant::Secondary, Some(&icons::SETTINGS), "", None, s.settings.open)
@@ -74,16 +86,18 @@ fn summary(s: &App, t: &Theme) -> El {
         .label("Settings".to_owned())
         .help("Settings: this repository's, and the coding agents every repository uses")
         .on_press(|s: &mut App| s.open_settings());
-    bar.child(row().gap(12.0).center_y().min_w(0.0).child(right).child(settings))
+    bar.child(row().gap(12.0).center_y().min_w(0.0).children(right).child(settings))
 }
 
-/// The teal mark on a worktree's tile while an agent gxm started works in it.
-fn agent_working(t: &Theme) -> El {
+/// The teal mark on a worktree's tile while the resolve window's agent works in it, or waits
+/// there for an answer.
+fn agent_working(t: &Theme, asking: bool) -> El {
+    let said = if asking { "agent needs you" } else { "agent working" };
     row()
         .gap(4.0)
         .center_y()
         .child(rune::el().size(6.0, 6.0).radius(3.0).fill(t.agent()))
-        .child(text("agent working").font(ty::TILE_STATE).color(t.agent()))
+        .child(text(said).font(ty::TILE_STATE).color(t.agent()))
 }
 
 fn list(s: &App, t: &Theme) -> El {
@@ -91,10 +105,10 @@ fn list(s: &App, t: &Theme) -> El {
     let current = s.work_row().map(|r| (r.repo.to_path_buf(), r.entry.item.clone()));
     let mut list = col().key(keys::WORK_LIST).w_full().px(12.0).pt(6.0).pb(16.0);
     if rows.is_empty() {
-        let note = if s.work.repos.is_empty() {
-            "Reading what's open…"
-        } else {
-            "Nothing open. Merged work is out of the way."
+        let note = match s.work_problem() {
+            _ if !s.work_known().0 => "Reading what's open…".to_owned(),
+            Some(why) => why,
+            None => "Nothing open. Merged work is out of the way.".to_owned(),
         };
         return col().key(keys::WORK_LIST).w_full().center().child(text(note).font(ty::BODY).color(t.ink_muted));
     }
@@ -107,6 +121,7 @@ fn list(s: &App, t: &Theme) -> El {
             Section::Review => "review",
             Section::Yours => "yours",
             Section::Unproposed => "worktrees",
+            Section::Local => "local",
         };
         list = list.child(
             row()
@@ -136,30 +151,29 @@ fn plural(n: usize, one: &str, many: &str) -> String {
 fn item(s: &App, r: &Row<'_>, picked: bool, t: &Theme) -> El {
     let now = s.env.now();
     let age = text(rules::age(r.entry.since, now)).font(ty::AGE).color(t.staleness(Staleness::of(r.entry.since, now)));
-    let base = &r.work.local.base;
-    let here = s.checkout_path();
     let (key, main, tile, action) = match &r.entry.item {
         Item::Pull(n) => {
             let Some(p) = r.work.pull(*n) else { return rune::el() };
-            let wt = r.work.local.on_branch(&p.summary.head_ref);
+            let checkout = r.work.checkout(p);
             let conflicts =
                 r.work.conflict(*n).is_some() || p.mergeable == gxm_core::forge::model::Mergeable::Conflicts;
-            let is_here = wt.is_some_and(|w| here.as_ref() == Some(&w.path));
+            let is_here = checkout.as_ref().is_some_and(|(w, _)| s.is_here(w));
             let key = keys::work_pull(&r.repo_name(), *n);
-            let mut tile = tile(t, wt, conflicts, is_here, base, &keys::work_tile(&key), r.entry.section);
-            if wt.is_some_and(|w| s.agent_at.as_ref() == Some(&w.path)) {
-                tile = tile.child(agent_working(t));
+            let agent = s.agent_at.as_ref().filter(|a| checkout.as_ref().is_some_and(|(w, _)| w.path == a.worktree));
+            let mut tile = tile(t, checkout, conflicts, is_here, &keys::work_tile(&key), r.entry.section);
+            if let Some(a) = agent {
+                tile = tile.child(agent_working(t, a.asking));
             }
             (key, pull_main(s, r, p, t), tile, pull_action(s, r, p, t))
         }
         Item::Worktree(path) => {
             let Some(w) = r.work.local.worktrees.iter().find(|w| &w.path == path) else { return rune::el() };
-            let is_here = here.as_ref() == Some(&w.path);
+            let base = &r.work.local.base;
             let open_pr = ui::button(t, Variant::Secondary, None, "Open PR", None)
                 .help("Coming next: open a pull request from this worktree")
                 .disabled(true);
-            let key = keys::work_worktree(&w.name);
-            let tile = tile(t, Some(w), false, is_here, base, &keys::work_tile(&key), r.entry.section);
+            let key = keys::work_worktree(&r.repo_name(), &w.name);
+            let tile = tile(t, Some((w, w.state(base))), false, s.is_here(w), &keys::work_tile(&key), r.entry.section);
             (key, worktree_main(s, r, w, t), tile, open_pr)
         }
     };
@@ -209,7 +223,7 @@ fn pull_main(s: &App, r: &Row<'_>, p: &Pull, t: &Theme) -> El {
                 .child(text(who.name.clone()).font(ty::CAPTION).color(t.ink_faint)),
         );
     }
-    meta = meta.child(text(p.summary.head_ref.clone()).font(ty::MONO_11).color(t.ink_faint).truncate());
+    meta = meta.child(text(p.summary.branch_label()).font(ty::MONO_11).color(t.ink_faint).truncate());
     if r.entry.section == Section::Review
         && let Some((a, d)) = r.work.open.as_ref().and_then(|o| o.stats.get(&p.summary.number))
     {
@@ -250,11 +264,11 @@ fn pull_action(s: &App, r: &Row<'_>, p: &Pull, t: &Theme) -> El {
     }
     match rules::next(p) {
         Next::ResolveConflicts => {
-            resolve_button(r, p, ui::button(t, Variant::DangerSoft, None, "Resolve conflicts", None))
+            resolve_button(s, r, p, ui::button(t, Variant::DangerSoft, None, "Resolve conflicts", None))
                 .key(keys::work_action(&r.repo_name(), n))
         }
         Next::Merge => {
-            let running = s.work.running(n) == Some(&Action::Merge);
+            let running = s.work.running(r.repo, n) == Some(&Action::Merge);
             let label = if running { "Merging…" } else { "Merge" };
             let b = ui::button_in(t, Variant::Primary, Some(&icons::MERGE), label, None, running)
                 .key(keys::work_action(&r.repo_name(), n))
@@ -263,7 +277,9 @@ fn pull_action(s: &App, r: &Row<'_>, p: &Pull, t: &Theme) -> El {
                 b.disabled(true)
             } else {
                 let repo = r.repo.to_path_buf();
-                b.on_press(move |s: &mut App| s.act(Job { repo: repo.clone(), number: n, action: Action::Merge }))
+                b.on_press(move |s: &mut App| {
+                    s.ask_provider(Job { repo: repo.clone(), number: n, action: Action::Merge });
+                })
             }
         }
         Next::Wait(word) => ui::pill(t, word, Tone::Quiet).key(keys::work_action(&r.repo_name(), n)),
@@ -271,13 +287,17 @@ fn pull_action(s: &App, r: &Row<'_>, p: &Pull, t: &Theme) -> El {
 }
 
 /// Resolve conflicts on `button`: it opens every conflict in a window of its own, merging the
-/// base into the pull request's worktree; without a worktree there's nowhere to merge yet.
-pub fn resolve_button(r: &Row<'_>, p: &Pull, button: El) -> El {
+/// base into the pull request's worktree. Without one that's ready to push from, it says why.
+/// Nor while an agent works there already.
+pub fn resolve_button(s: &App, r: &Row<'_>, p: &Pull, button: El) -> El {
     let n = p.summary.number;
-    if r.work.local.on_branch(&p.summary.head_ref).is_none() {
-        return button
-            .help(format!("Coming next: check out {} in a worktree to resolve it here", p.summary.head_ref))
-            .disabled(true);
+    let to = match r.work.push_target(n) {
+        Ok(to) => to,
+        Err(why) => return button.help(why).disabled(true),
+    };
+    if s.chats.running().any(|c| c.dir == to.checkout.path) {
+        let why = format!("Agent chat is at work in {}. Let it finish, or stop it, first.", to.checkout.name);
+        return button.help(why).disabled(true);
     }
     let repo = r.repo.to_path_buf();
     button
@@ -292,10 +312,9 @@ pub fn resolve_button(r: &Row<'_>, p: &Pull, button: El) -> El {
 /// state, ringed when it's the checkout picked; a "No worktree" outline when there's none.
 pub fn tile(
     t: &Theme,
-    w: Option<&Worktree>,
+    checkout: Option<(&Worktree, String)>,
     conflicts: bool,
     here: bool,
-    base: &str,
     key: &str,
     section: Section,
 ) -> El {
@@ -309,8 +328,8 @@ pub fn tile(
             .child(text(name).font(ty::TILE_NAME).color(name_ink).truncate())
             .child(text(state).font(ty::TILE_STATE).color(t.ink_faint).truncate())
     };
-    match w {
-        Some(w) => {
+    match checkout {
+        Some((w, state)) => {
             let (fg, bg) = t.tone(w.tone(conflicts));
             let mut el = shell.fill(t.well);
             for sh in t.shadow_well() {
@@ -320,7 +339,7 @@ pub fn tile(
                 el = el.box_shadow(t.ring_here());
             }
             let name = if w.main { "main checkout".to_owned() } else { w.name.clone() };
-            el.child(glyph(fg, bg)).child(words(name, w.state(base), t.ink))
+            el.child(glyph(fg, bg)).child(words(name, state, t.ink))
         }
         None => {
             let hint = if section == Section::Review { "Check out to review" } else { "" };

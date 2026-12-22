@@ -95,7 +95,13 @@ impl App {
                 }
                 OpState::Idle
             }
-            Err(message) => OpState::Failed { op, message },
+            Err(message) => {
+                // The worktree picked may have been removed from outside.
+                if self.checkout.is_some() {
+                    self.read_work();
+                }
+                OpState::Failed { op, message }
+            }
         };
         true
     }

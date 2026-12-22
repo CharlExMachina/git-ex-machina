@@ -4,11 +4,13 @@
 //! Abort merge and Commit merge & push at the foot.
 //! While the coding agent works, a strip under the title bar says so.
 
+use gxm_core::harness::display;
 use gxm_core::resolve::flow::{Agent, Phase};
 use gxm_core::resolve::{By, Conflict, File, Merge};
 use rune::{Cx, El, ScrollSpec, col, icon, row, text};
 
 use super::{resolve_changes, resolve_panes};
+use crate::chat;
 use crate::icons;
 use crate::keys;
 use crate::resolve_window::ResolveWindow;
@@ -131,8 +133,8 @@ fn plural(n: usize, one: &str) -> String {
     if n == 1 { format!("1 {one}") } else { format!("{n} {one}s") }
 }
 
-/// The coding agent: at work (who, on how many, since when, its latest event, and Stop), or
-/// what its run came to.
+/// The coding agent: at work (who, on how many, since when, what it's doing, what it may do
+/// without asking, and Stop), or what its run came to and what it said of it.
 fn agent_strip(s: &ResolveWindow, t: &Theme) -> Option<El> {
     let strip = || {
         row()
@@ -146,35 +148,57 @@ fn agent_strip(s: &ResolveWindow, t: &Theme) -> Option<El> {
             .border_sides([0.0, 0.0, 1.0, 0.0], t.line)
             .border_layout()
     };
-    let dot = || rune::el().size(8.0, 8.0).radius(4.0).fill(t.agent());
-    let busy = |name: &str, conflicts: usize, ago: Option<String>, last: &str| {
-        let mut said = format!("{name} is resolving {}", plural(conflicts, "conflict"));
-        if let Some(ago) = ago {
-            said.push_str(&format!(" · started {ago}"));
-        }
-        strip()
-            .child(dot())
+    let chat = s.solver.chat.as_ref();
+    let phase = chat.map(|c| c.flow.phase);
+    let busy = |said: String, doing: &str| {
+        let mut line = strip()
+            .child(rune::el().size(8.0, 8.0).radius(4.0).fill(t.agent()))
             .child(text(said).font(ty::BODY_STRONG).color(t.ink))
-            .child(text(last.to_owned()).font(ty::MONO_11).color(t.ink_muted).truncate().grow(1.0).min_w(0.0))
-            .child(
-                ui::button(t, Variant::Secondary, None, "Stop", None)
-                    .key(keys::AGENT_STOP)
-                    .help("Stop the agent: what it already wrote stays, for you to review")
-                    .on_press_tx(|s: &mut ResolveWindow, tx| s.send(Event::Stop, Some(tx))),
-            )
-    };
-    match &s.flow.agent {
-        Agent::Starting { name, conflicts } => Some(busy(name, *conflicts, None, "Starting…")),
-        Agent::Working { name, conflicts, since: at, last } => {
-            Some(busy(name, *conflicts, Some(since(s.now - at)), last))
+            .child(text(display::exact(doing)).font(ty::MONO_11).color(t.ink_muted).truncate().grow(1.0).min_w(0.0));
+        if let Some(mode) = chat.map(|c| c.flow.mode) {
+            line = line.child(text(mode.name()).font(ty::CAPTION).color(t.ink_muted).help(mode.summary()));
         }
-        Agent::Rereading { name, .. } => Some(busy(name, 0, None, "Reading what it wrote…")),
+        line.child(stop(t, phase))
+    };
+    let resolving = |name: &str, n: usize| format!("{name} is resolving {}", plural(n, "conflict"));
+    match &s.flow.agent {
+        Agent::Starting { .. } | Agent::Working { .. } if stopping(phase) => Some(busy("Stopping…".to_owned(), "")),
+        Agent::Starting { name, conflicts } => Some(busy(resolving(name, *conflicts), "Starting…")),
+        Agent::Working { name, .. } if s.solver.asking().is_some() => {
+            Some(busy(format!("{name} needs your answer"), ""))
+        }
+        Agent::Working { name, conflicts, since: at, last } => {
+            Some(busy(format!("{} · started {}", resolving(name, *conflicts), since(s.now - at)), last))
+        }
+        Agent::Rereading { name, .. } => {
+            Some(strip().child(text(format!("Reading what {name} wrote…")).font(ty::BODY_STRONG).color(t.ink)))
+        }
         Agent::Idle => s.flow.agent_said.as_ref().map(|said| {
-            strip()
-                .child(icon(&icons::SPARKLE, 14.0).color(t.agent()))
-                .child(text(said.clone()).font(ty::BODY).color(t.ink).wrap().grow(1.0).min_w(0.0))
+            let mut words = col().grow(1.0).min_w(0.0).gap(4.0).child(text(said).font(ty::BODY).color(t.ink).wrap());
+            if !s.solver.summary.is_empty() {
+                let summary = text(s.solver.summary.clone()).font(ty::CAPTION).color(t.ink_muted).wrap_anywhere();
+                let shown = col().w_full().max_h(size::AGENT_SUMMARY).scroll(ScrollSpec { stick_bottom: false });
+                words = words.child(shown.child(summary));
+            }
+            strip().child(icon(&icons::SPARKLE, 14.0).color(t.agent())).child(words)
         }),
     }
+}
+
+fn stopping(phase: Option<chat::Phase>) -> bool {
+    matches!(phase, Some(chat::Phase::Interrupting | chat::Phase::Closing))
+}
+
+/// Stop: its turn; then, if that takes too long, its process.
+fn stop(t: &Theme, phase: Option<chat::Phase>) -> El {
+    let label = if phase == Some(chat::Phase::Interrupting) { "Stop now" } else { "Stop" };
+    if phase == Some(chat::Phase::Closing) {
+        return ui::button_disabled(t, None, label).key(keys::AGENT_STOP);
+    }
+    ui::button(t, Variant::Secondary, None, label, None)
+        .key(keys::AGENT_STOP)
+        .help("Stop the agent: what it already wrote stays, for you to review")
+        .on_press_tx(|s: &mut ResolveWindow, tx| s.send(Event::Stop, Some(tx)))
 }
 
 /// Every conflicted file, with what's left in it, and its conflicts under it: the line, then

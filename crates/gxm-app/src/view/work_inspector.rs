@@ -32,7 +32,9 @@ pub fn inspector(s: &App, t: &Theme) -> El {
     };
     let top = bar(t).key(keys::INSPECTOR_BAR).pl(20.0).pr(12.0).child(rune::el().grow(1.0)).child(open);
     let body = match row_ {
-        None => col().padding(20.0).child(text("Nothing open.").font(ty::BODY).color(t.ink_faint)),
+        // The list says why, when it isn't known.
+        None if s.work_known().1 => col().padding(20.0).child(text("Nothing open.").font(ty::BODY).color(t.ink_faint)),
+        None => col(),
         Some(r) => match &r.entry.item {
             Item::Pull(n) => match r.work.pull(*n) {
                 Some(p) => pull(s, &r, p, t),
@@ -62,6 +64,7 @@ fn caption(s: &App, r: &Row<'_>) -> &'static str {
         Section::Review => "Needs your review",
         Section::Yours => "Your pull request",
         Section::Unproposed => "Worktree with no PR yet",
+        Section::Local => "Local worktree",
     }
 }
 
@@ -92,7 +95,7 @@ fn pull(s: &App, r: &Row<'_>, p: &Pull, t: &Theme) -> El {
         "Opened {} by {by} · {} · {} → {}",
         time::relative(p.created, now, &s.env.tz),
         pull_parts::plural(p.commits as usize, "commit"),
-        sum.head_ref,
+        sum.branch_label(),
         sum.base_ref
     );
     let conflict = r.work.conflict(sum.number);
@@ -105,7 +108,9 @@ fn pull(s: &App, r: &Row<'_>, p: &Pull, t: &Theme) -> El {
     // Why it's stuck.
     let why = rules::stuck(p, viewer, conflict);
     if !why.is_empty() {
-        let mut box_ = card(t, "Why it's stuck", None).key(keys::WORK_STUCK);
+        let ready = why.iter().all(|r| matches!(r, rules::Reason::Ready { .. }));
+        let label = if ready { "Where it stands" } else { "Why it's stuck" };
+        let mut box_ = card(t, label, None).key(keys::WORK_STUCK);
         for reason in &why {
             box_ = box_.child(
                 row()
@@ -155,7 +160,7 @@ fn checks(s: &App, r: &Row<'_>, p: &Pull, t: &Theme) -> Option<El> {
     }
     box_ = box_.child(strip);
     if cs.all_passed() {
-        let names: Vec<&str> = cs.rows.iter().map(|c| c.name.as_str()).collect();
+        let names: Vec<String> = cs.rows.iter().map(|c| rules::check_label(c, &p.checks)).collect();
         let took: u32 = cs.rows.iter().filter_map(|c| c.seconds).sum();
         return Some(
             box_.child(
@@ -170,8 +175,9 @@ fn checks(s: &App, r: &Row<'_>, p: &Pull, t: &Theme) -> Option<El> {
             ),
         );
     }
-    let busy = s.work.running(n).is_some();
+    let busy = s.work.running(r.repo, n).is_some();
     for c in &cs.rows {
+        let name = rules::check_label(c, &p.checks);
         let (glyph, color) = match c.state {
             CheckState::Failed => (&icons::X, t.removed),
             CheckState::Pending => (&icons::CLOCK, t.accent),
@@ -190,40 +196,41 @@ fn checks(s: &App, r: &Row<'_>, p: &Pull, t: &Theme) -> Option<El> {
             .center_y()
             .radius(size::RADIUS_SM)
             .child(icon(glyph, 14.0).color(color))
-            .child(text(c.name.clone()).font(ty::MONO_SM).color(t.ink).truncate().grow(1.0).min_w(0.0))
+            .child(text(name.clone()).font(ty::MONO_SM).color(t.ink).truncate().grow(1.0).min_w(0.0))
             .child(text(took).font(ty::MONO_11).color(t.ink_faint));
         if c.state == CheckState::Failed {
-            let label = format!("Re-run {}", c.name);
-            let pressed = s.work.running(n) == Some(&Action::Rerun(c.name.clone()));
-            let mut again = ui::icon_button(t, Variant::Secondary, &icons::REFRESH, None, &label, pressed)
-                .key(keys::rerun(&c.name));
-            again = if c.job.is_none() {
-                again.disabled(true).opacity(0.6).help(format!("{} can only run again on GitHub", c.name))
-            } else if busy {
-                again.disabled(true)
-            } else {
-                let (repo, name) = (r.repo.to_path_buf(), c.name.clone());
-                again.on_press(move |s: &mut App| {
-                    s.act(Job { repo: repo.clone(), number: n, action: Action::Rerun(name.clone()) });
-                })
+            let action = c.rerunnable().map(|job| Action::Rerun { job: job.clone(), check: name.clone() });
+            let pressed = action.is_some() && s.work.running(r.repo, n) == action.as_ref();
+            let label = format!("Re-run {name}");
+            let mut again =
+                ui::icon_button(t, Variant::Secondary, &icons::REFRESH, None, &label, pressed).key(keys::rerun(&name));
+            again = match action {
+                None => again.disabled(true).opacity(0.6).help(format!("{name} can only run again on GitHub")),
+                Some(_) if busy => again.disabled(true),
+                Some(action) => {
+                    let job = Job { repo: r.repo.to_path_buf(), number: n, action };
+                    again.on_press(move |s: &mut App| s.ask_provider(job.clone()))
+                }
             };
             line = line.fill(t.removed_soft).child(again);
         }
         box_ = box_.child(line);
     }
     if cs.failed > 0 {
-        let pressed = s.work.running(n) == Some(&Action::RerunFailed);
+        let pressed = s.work.running(r.repo, n) == Some(&Action::RerunFailed);
         let mut all =
             ui::button_in(t, Variant::Secondary, Some(&icons::REFRESH), "Re-run failed checks", None, pressed)
                 .key(keys::RERUN_FAILED)
                 .w_full()
                 .justify_center()
                 .mt(6.0);
-        all = if busy {
+        all = if !p.failing().any(|c| c.run.is_some()) {
+            all.disabled(true).help("These checks can only run again on GitHub")
+        } else if busy {
             all.disabled(true)
         } else {
-            let repo = r.repo.to_path_buf();
-            all.on_press(move |s: &mut App| s.act(Job { repo: repo.clone(), number: n, action: Action::RerunFailed }))
+            let job = Job { repo: r.repo.to_path_buf(), number: n, action: Action::RerunFailed };
+            all.on_press(move |s: &mut App| s.ask_provider(job.clone()))
         };
         box_ = box_.child(all);
     }
@@ -301,17 +308,15 @@ fn threads(s: &App, p: &Pull, viewer: &str, t: &Theme) -> El {
 /// Resolve conflicts when there are any, then the brief for an agent and the terminal.
 fn actions(s: &App, r: &Row<'_>, p: &Pull, t: &Theme) -> El {
     let mut c = col().w_full().gap(8.0);
-    if let crate::work::Acting::Failed { job, message } = &s.work.acting
-        && job.number == p.summary.number
-    {
-        c = c.child(text(message.clone()).key(keys::WORK_ERROR).font(ty::CAPTION).color(t.removed).wrap());
+    if let Some(message) = s.work.failure(r.repo, p.summary.number) {
+        c = c.child(text(message.to_owned()).key(keys::WORK_ERROR).font(ty::CAPTION).color(t.removed).wrap());
     }
     if r.work.conflict(p.summary.number).is_some() || p.mergeable == gxm_core::forge::model::Mergeable::Conflicts {
         let button = ui::button(t, Variant::Primary, None, "Resolve conflicts", None).w_full().justify_center();
-        c = c.child(super::work::resolve_button(r, p, button).key(keys::RESOLVE_CONFLICTS));
+        c = c.child(super::work::resolve_button(s, r, p, button).key(keys::RESOLVE_CONFLICTS));
     }
     let viewer = r.work.open.as_ref().map_or("", |o| o.viewer.login.as_str());
-    let place = r.work.local.on_branch(&p.summary.head_ref).map(|w| s.env.tilde(&w.path));
+    let place = r.work.checkout(p).map(|(w, _)| s.env.tilde(&w.path));
     let text_ = brief::pull(p, viewer, r.work.conflict(p.summary.number), place.as_deref(), s.env.now());
     c.child(brief_and_terminal(t, text_, place))
 }
@@ -353,7 +358,10 @@ fn worktree(s: &App, r: &Row<'_>, w: &Worktree, t: &Theme) -> El {
     if let Some(at) = w.edited {
         lines.push((Tone::Quiet, format!("Edited {}", time::long(at, now, &s.env.tz))));
     }
-    lines.push((Tone::Warn, "No pull request yet".to_owned()));
+    let unproposed = r.entry.section == Section::Unproposed;
+    if unproposed {
+        lines.push((Tone::Warn, "No pull request yet".to_owned()));
+    }
     for (tone, words) in lines {
         state = state.child(
             row()
@@ -369,7 +377,7 @@ fn worktree(s: &App, r: &Row<'_>, w: &Worktree, t: &Theme) -> El {
         .justify_center()
         .help("Coming next: open a pull request from this worktree")
         .disabled(true);
-    let brief = brief::worktree(w, base, &place);
+    let brief = brief::worktree(w, base, &place, unproposed);
     col()
         .w_full()
         .padding(20.0)
