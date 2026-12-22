@@ -1,8 +1,9 @@
 //! Resolving a pull request's conflicts with its base: the Work row's Resolve conflicts merges
 //! main into the pull request's worktree and opens every conflict in a window of its own. The
 //! person aborts once and the worktree is as it was; opens it again, walks the conflicts by
-//! keyboard and by the sidebar, settles two by hand, hands the rest to their coding agent, then
-//! commits the merge and pushes it.
+//! keyboard and by the sidebar, settles two by hand, hands the rest to their coding agent and
+//! looks over what it wrote. Meanwhile an editor and a tool change the worktree, and the push is
+//! refused once: nothing goes in, or away, that the person didn't see.
 
 use gxm_app::keys;
 use gxm_core::git;
@@ -44,12 +45,47 @@ fn read(w: &World, file: &str) -> Result<String, String> {
     std::fs::read_to_string(worktree(w).join(file)).map_err(|e| format!("{file}: {e}"))
 }
 
+/// An editor open on cache.rs saves its own idea of the conflict the person has resolved, and a
+/// change near the end of the file, far from it.
+fn editor_saves(w: &World) {
+    let at = worktree(w).join("src/avatars/cache.rs");
+    let mut saved = std::fs::read_to_string(&at).unwrap_or_else(|e| panic!("cache.rs: {e}"));
+    for (was, now) in [("cache.evict_on_release(); // 2", "cache.evict_now(); // 2"), (LAST_LINE, "// scratch\n")] {
+        assert!(saved.contains(was), "cache.rs doesn't have {was:?}");
+        saved = saved.replace(was, now);
+    }
+    std::fs::write(&at, saved).unwrap_or_else(|e| panic!("cache.rs: {e}"));
+}
+
+/// The last line of cache.rs.
+const LAST_LINE: &str = "    // avatar cache 60\n";
+
+const NOTES: &str = "docs/merge-notes.md";
+
+/// A tool writes a file of its own beside the merge, and stages it.
+fn tool_stages(w: &World) {
+    let at = worktree(w).join(NOTES);
+    std::fs::create_dir_all(at.with_file_name("")).unwrap_or_else(|e| panic!("docs: {e}"));
+    std::fs::write(&at, "# Merge notes\n\nLeft here by a tool.\n").unwrap_or_else(|e| panic!("{NOTES}: {e}"));
+    w.git(&worktree(w), &["add", NOTES]);
+}
+
+/// The project's own check before a push.
+fn pre_push(w: &World, script: &str) {
+    use std::os::unix::fs::PermissionsExt as _;
+    let common = w.git(&worktree(w), &["rev-parse", "--path-format=absolute", "--git-common-dir"]);
+    let hook = std::path::Path::new(common.trim()).join("hooks/pre-push");
+    std::fs::create_dir_all(hook.with_file_name("")).unwrap_or_else(|e| panic!("hooks: {e}"));
+    std::fs::write(&hook, format!("#!/bin/sh\n{script}\n")).unwrap_or_else(|e| panic!("pre-push: {e}"));
+    std::fs::set_permissions(&hook, std::fs::Permissions::from_mode(0o755)).unwrap_or_else(|e| panic!("pre-push: {e}"));
+}
+
 pub fn resolve_conflicts() -> Journey {
     let pull = keys::work_pull(ATLAS, 118);
     let action = keys::work_action(ATLAS, 118);
     Journey::new(
         "resolve_conflicts",
-        "Someone whose pull request conflicts with main opens every conflict in one window: they abort once and find the worktree untouched, then walk the conflicts, settle two themselves, ask their coding agent to solve the rest, review what it wrote, and commit the merge and push it.",
+        "Someone whose pull request conflicts with main opens every conflict in one window: they abort once and find the worktree untouched, then walk the conflicts, settle two themselves, ask their coding agent to solve the rest, look over what it wrote and what else changed meanwhile, and commit the merge and push it, again when the push is refused.",
         mockup_world,
     )
     .wait_for(pull.clone(), "Load avatars in parallel")
@@ -122,6 +158,8 @@ pub fn resolve_conflicts() -> Journey {
         }
         Ok(())
     })
+    // Their editor, open on the same file, saves its own version of it.
+    .outside("their editor saves cache.rs its own way", editor_saves)
     // The motion one, written by hand.
     .tap(keys::resolve_conflict(3))
     .tap(keys::RESOLVE_RESULT)
@@ -140,6 +178,33 @@ pub fn resolve_conflicts() -> Journey {
     })
     .see_in(keys::RESOLVE_LEFT, "2 conflicts left")
     .mark("resolving")
+    // The editor's version wasn't overwritten, and isn't taken for theirs either: both are here.
+    .see_in(keys::RESOLVE_ERROR, "src/avatars/cache.rs changed outside this window. Look at it again.")
+    .see_in(keys::resolve_file("src/avatars/cache.rs"), "to look at")
+    .tap(keys::resolve_conflict(0))
+    .see_in(keys::RESOLVE_RESULT, "cache.evict_now(); // 2")
+    .see_in(keys::RESOLVE_NOTICE, "This changed outside this window after you had resolved it. You had:")
+    .see_in(keys::RESOLVE_NOTICE, "cache.evict_on_release(); // 2")
+    .mark("changed-outside")
+    .tap(keys::RESOLVE_USE_MINE)
+    .gone(keys::RESOLVE_NOTICE)
+    .see_in(keys::resolve_file("src/avatars/cache.rs"), "done")
+    // It changed the end of the file too, where no conflict shows it.
+    .see_in(keys::resolve_changed("src/avatars/cache.rs"), "to look at")
+    .tap(keys::resolve_changed("src/avatars/cache.rs"))
+    .see_in(keys::RESOLVE_CHANGE, "This file also changed outside its conflicts, and not by git.")
+    .see_in(keys::RESOLVE_CHANGE, "// scratch")
+    .mark("beside-the-conflicts")
+    .see_in(keys::RESOLVE_LEAVE, "Put it back")
+    .tap(keys::RESOLVE_LEAVE)
+    .gone(keys::RESOLVE_CHANGE)
+    .world_check("cache.rs is main's again, to its last line", |w| {
+        let text = read(w, "src/avatars/cache.rs")?;
+        if text.contains("evict_now") || !text.contains("evict_on_release(); // 2") || !text.ends_with(LAST_LINE) {
+            return Err(format!("cache.rs holds:\n{text}"));
+        }
+        Ok(())
+    })
     // No agent on this computer yet: the button says where to add one.
     .see_in(keys::ASK_AGENT, "No agent harness yet. Add Claude Code or Codex in Settings › Agents.")
     .tap(keys::ASK_AGENT)
@@ -159,14 +224,46 @@ pub fn resolve_conflicts() -> Journey {
     .outside("Claude Code's check finishes", agents::finish)
     .wait_for(keys::AGENT_STATUS, "Claude Code finished")
     .see_in(keys::RESOLVE_PROGRESS, "4 of 4 resolved")
-    .see_in(keys::RESOLVE_LEFT, "No conflicts left")
-    // What it wrote, for review.
+    // What it wrote, for review: nothing is committed until each has been looked at.
+    .see_in(keys::RESOLVE_LEFT, "No conflicts left · 2 to look at")
     .tap(keys::resolve_conflict(1))
     .see_in(keys::resolve_conflict(1), "agent")
     .see_in(keys::RESOLVE_RESULT, "avatars.prefetch(self.visible_rows()); // 44")
     .see_in(keys::RESOLVE_RESULT, "width.animate_to(target).motion(motion::SMOOTH); // 1")
+    .see_in(keys::RESOLVE_LEFT, "1 to look at")
     .mark("agent-done")
-    // Commit merge & push: the merge goes to GitHub, and the window closes.
+    .tap(keys::RESOLVE_LOOK)
+    .see_in(keys::RESOLVE_PLACE, "src/theme/brass.json:5")
+    .see_in(keys::RESOLVE_LEFT, "No conflicts left")
+    .gone(keys::RESOLVE_LOOK)
+    // A tool has staged a file of its own: it isn't committed along with the merge.
+    .outside("a tool stages a file of its own in the worktree", tool_stages)
+    .tap(keys::COMMIT_MERGE)
+    .wait_for(keys::RESOLVE_ERROR, "docs/merge-notes.md (new) changed since you looked.")
+    .see_in(keys::resolve_changed(NOTES), "to look at")
+    .world_check("nothing is committed", |w| {
+        let (head, pushed) = (w.git(&worktree(w), &["rev-parse", "HEAD"]), w.remote_head("github.com", "studio", ATLAS, BRANCH));
+        if head.trim() == pushed.trim() { Ok(()) } else { Err(format!("HEAD is {head}, GitHub has {pushed}")) }
+    })
+    .tap(keys::RESOLVE_LOOK)
+    .see_in(keys::RESOLVE_CHANGE, "Changed since the merge began, and not by git.")
+    .see_in(keys::RESOLVE_CHANGE, "Left here by a tool.")
+    .mark("not-the-merges")
+    .tap(keys::RESOLVE_LEAVE)
+    .see_in(keys::resolve_changed(NOTES), "stays out")
+    // Commit merge & push: the project's own check refuses the push. The merge is here, and
+    // says so.
+    .outside("the project's check before a push starts to fail", |w| {
+        pre_push(w, "echo '1 test failed: sidebar::springs' >&2; exit 1");
+    })
+    .tap(keys::COMMIT_MERGE)
+    .wait_for(keys::RESOLVE_ERROR, "The merge is committed here as")
+    .see_in(keys::RESOLVE_ERROR, "1 test failed: sidebar::springs")
+    .see_in(keys::RESOLVE_FOOTER, "leaves the merge committed here, and not pushed")
+    .mark("push-refused")
+    // Tried again, it goes to GitHub, and the window closes.
+    .outside("the check passes again", |w| pre_push(w, "exit 0"))
+    .see_in(keys::COMMIT_MERGE, "Push again")
     .tap(keys::COMMIT_MERGE)
     .wait_for(keys::TOASTS, "Merged main into perf/avatar-loading and pushed it")
     .gone(keys::RESOLVE_WINDOW)
@@ -178,14 +275,18 @@ pub fn resolve_conflicts() -> Journey {
         if parents.split_whitespace().nth(2) != Some(main.trim()) {
             return Err(format!("{BRANCH} is {parents}, not a merge of main ({main})"));
         }
+        if git::run(w.env(), &remote, &["cat-file", "-e", &format!("{}:{NOTES}", head.trim())]).is_ok() {
+            return Err(format!("{NOTES} was pushed along with it"));
+        }
+        read(w, NOTES).map_err(|e| format!("the tool's file is gone: {e}"))?;
         // git grep finds nothing: it says so by failing.
         match git::run(w.env(), &remote, &["grep", "-n", "-e", "^<<<<<<<", "-e", "^>>>>>>>", head.trim(), "--", "."]) {
             Ok(marked) => Err(format!("conflict markers pushed:\n{marked}")),
             Err(_) => Ok(()),
         }
     })
-    // Back on Work, #118 no longer conflicts.
-    .wait_for(keys::work_tile(&pull), "up to date")
+    // Back on Work, #118 no longer conflicts, and the tool's file is still there to deal with.
+    .wait_for(keys::work_tile(&pull), "±1 file uncommitted")
     .not_see("Resolve conflicts")
     .mark("pushed")
 }
