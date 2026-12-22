@@ -16,6 +16,9 @@ const SHUTDOWN: Duration = Duration::from_secs(2);
 const INTERRUPT: Duration = Duration::from_secs(30);
 const TICK: Duration = Duration::from_millis(25);
 const DRAIN: Duration = Duration::from_millis(200);
+/// How often a working agent's tools are noted, and how soon after it starts one.
+const TRACK: Duration = Duration::from_secs(1);
+const LAUNCH: Duration = Duration::from_millis(100);
 
 pub type Wake = Box<dyn Fn() + Send>;
 
@@ -110,7 +113,8 @@ pub(super) fn spawn(
     }
     let machine = Machine::new(launch.protocol, ongoing);
     std::thread::spawn(move || {
-        Worker { machine, process, feed, lines, write: Some(write), emit, wake, alarms: Vec::new() }.drive();
+        let track = Instant::now();
+        Worker { machine, process, feed, lines, write: Some(write), emit, wake, alarms: Vec::new(), track }.drive();
     });
     Ok(Session { harness, inputs, events, group })
 }
@@ -124,6 +128,8 @@ struct Worker {
     emit: Sender<Event>,
     wake: Wake,
     alarms: Vec<(Instant, String)>,
+    /// When to note the agent's tools next.
+    track: Instant,
 }
 
 impl Worker {
@@ -155,6 +161,9 @@ impl Worker {
                         }
                     }
                     Effect::Emit(event) => {
+                        if matches!(event, Event::Tool(_)) {
+                            self.track = self.track.min(Instant::now() + LAUNCH);
+                        }
                         if self.emit.send(event).is_err() {
                             return;
                         }
@@ -175,6 +184,7 @@ impl Worker {
                 }
             }
             if self.machine.state != before {
+                self.track = Instant::now();
                 deadline = match self.machine.state {
                     State::Starting | State::Waiting => Some(Instant::now() + STARTUP),
                     // An interrupted chat can continue once the provider finishes closing its tools.
@@ -189,6 +199,10 @@ impl Worker {
 
     fn read(&mut self, deadline: Option<Instant>) -> Input {
         loop {
+            if Instant::now() >= self.track {
+                self.process.group.track(self.machine.working());
+                self.track = Instant::now() + TRACK;
+            }
             if deadline.is_some_and(|d| Instant::now() >= d) {
                 return Input::Deadline;
             }

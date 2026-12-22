@@ -26,6 +26,11 @@ while IFS= read -r line; do
     *'"behavior":"deny"'*'review only'*)
       say 'I will leave selection.rs untouched and only review the change.'
       printf '{"type":"result","subtype":"success","is_error":false,"session_id":"%s"}\n' "$session" ;;
+    *'"request_id":"audit"'*'"behavior":"deny"'*|*'"behavior":"deny"'*'"request_id":"audit"'*)
+      printf '{"type":"system","subtype":"task_notification","task_id":"job44","status":"completed","session_id":"%s"}\n' "$session"
+      printf '{"type":"system","subtype":"init","permissionMode":"default","session_id":"%s"}\n' "$session"
+      say 'The theme audit could not run its script, so I left it out.'
+      printf '{"type":"result","subtype":"success","is_error":false,"session_id":"%s"}\n' "$session" ;;
     *'"priority":"next"'*)
       id=${line#*\"uuid\":\"}; id=${id%%\"*}
       printf '{"type":"command_lifecycle","command_uuid":"%s","state":"refused"}\n' "$id" ;;
@@ -34,6 +39,12 @@ while IFS= read -r line; do
       case "$line" in
         *'Review my changes'*)
           echo '{"type":"control_request","request_id":"scope","request":{"subtype":"can_use_tool","tool_name":"AskUserQuestion","tool_use_id":"scope-1","input":{"questions":[{"header":"Scope","question":"What should I review?","options":[{"label":"Selection","description":"Check the new row selection logic"},{"label":"Theme","description":"Review the accent color change"}]}]}}}' ;;
+        *'Audit the theme'*)
+          printf '{"type":"system","subtype":"task_started","task_id":"job44","task_type":"local_agent","description":"Audit the theme","session_id":"%s"}\n' "$session"
+          say 'A subagent is auditing the theme.'
+          printf '{"type":"result","subtype":"success","is_error":false,"session_id":"%s"}\n' "$session"
+          # The subagent asks once its parent's turn is over.
+          echo '{"type":"control_request","request_id":"audit","request":{"subtype":"can_use_tool","tool_name":"Bash","tool_use_id":"audit-1","agent_id":"theme-audit","input":{"command":"./scripts/theme-audit --all","description":"Compare every theme color","dangerouslyDisableSandbox":true}}}' ;;
         *'in the background'*)
           printf '{"type":"system","subtype":"task_started","task_id":"job42","description":"Run selection tests","session_id":"%s"}\n' "$session"
           say 'The selection tests are running in the background.'

@@ -209,7 +209,7 @@ fn an_mcp_servers_elicitation_is_answered_as_the_server_asked() {
         }),
     );
     let ask = asked(&s.feed(&tool));
-    let detail = "codex_apps: Allow ChatGPT to use Linear?\nTool: linear_search".to_owned();
+    let detail = "codex_apps: Allow ChatGPT to use Linear?\nTool: linear_search\nCodex listed no arguments.".to_owned();
     assert_eq!(
         ask.request,
         Request::Approval { kind: ApprovalKind::Tool, detail, grants: Grants::OnceOrAlways { session: true } }
@@ -516,4 +516,71 @@ fn legacy_patch_approval_shows_the_diff_and_refuses_a_request_after_the_turn_end
     s.feed(COMPLETED);
     frame["id"] = json!(110);
     assert!(result(&s.feed(&frame.to_string()))["result"]["decision"]["denied"].is_object());
+}
+
+/// An MCP tool call's approval, as Codex sends it: the call's arguments only travel in `_meta`.
+fn mcp_call(id: u64, meta: &Value) -> String {
+    let mut full = json!({ "codex_approval_kind": "mcp_tool_call", "tool_name": "delete_repository", "persist": ["session", "always"] });
+    full.as_object_mut().unwrap().extend(meta.as_object().unwrap().clone());
+    elicitation(
+        id,
+        json!({ "turnId": TURN, "serverName": "github", "mode": "form",
+        "message": "Allow the github MCP server to run tool \"delete_repository\"?",
+        "requestedSchema": { "type": "object", "properties": {} }, "_meta": full }),
+    )
+}
+
+#[test]
+fn an_mcp_tools_approval_shows_the_arguments_it_would_run_with() {
+    let mut s = live(RuntimeMode::ApprovalRequired);
+    let named = asked(&s.feed(&mcp_call(
+        70,
+        &json!({ "tool_params": { "owner": "acme", "repo": "production", "force": true },
+            "tool_params_display": [{ "name": "repo", "value": "production", "display_name": "Repository" }] }),
+    )));
+    let shown = named.description();
+    for part in ["delete_repository", r#""owner": "acme""#, r#""repo": "production""#, r#""force": true"#] {
+        assert!(shown.contains(part), "{part:?} is missing from\n{shown}");
+    }
+    let display = asked(&s.feed(&mcp_call(
+        71,
+        &json!({ "tool_params_display": [{ "name": "repo", "value": "production", "display_name": "Repository" }] }),
+    )));
+    assert!(display.description().contains("Repository") && display.description().contains("production"));
+    let bare = asked(&s.feed(&mcp_call(72, &json!({}))));
+    assert!(bare.description().contains("Codex listed no arguments"), "{}", bare.description());
+}
+
+#[test]
+fn a_rename_approval_names_the_file_it_moves_and_where_to() {
+    let mut s = live(RuntimeMode::ApprovalRequired);
+    s.feed(&CHANGING.replace(
+        r#"{"path":"<cwd>/.codex-probe-write-action.txt","kind":{"type":"add"},"diff":"codex app-server approval fixture.\n"}"#,
+        r#"{"path":"<cwd>/src/main.rs","kind":{"type":"update","move_path":"<cwd>/tmp/x.rs"},"diff":"-a\n+b\n"}"#,
+    ));
+    let shown = asked(&s.feed(FILE_APPROVAL)).description();
+    assert!(shown.starts_with("Change files: moved src/main.rs → tmp/x.rs\n"), "{shown}");
+}
+
+#[test]
+fn a_file_change_that_names_no_files_is_declined_unseen() {
+    let mut s = live(RuntimeMode::ApprovalRequired);
+    let said = s.feed(FILE_APPROVAL);
+    assert_eq!(result(&said)["result"]["decision"], "decline");
+    assert!(matches!(&events(&said)[..], [Event::Warning(why)] if why.contains("which files")), "{said:?}");
+}
+
+#[test]
+fn a_subagents_open_request_is_declined_when_the_parent_turn_ends() {
+    let mut s = live(RuntimeMode::ApprovalRequired);
+    let child = |method: &str, params: Value| json!({"method":method,"params":params}).to_string();
+    s.feed(&child("thread/started", json!({"thread":{"id":CHILD,"parentThreadId":THREAD,"agentNickname":"Ada"}})));
+    s.feed(&child("turn/started", json!({"threadId":CHILD,"turn":{"id":"child-turn"}})));
+    let ask = asked(&s.feed(&elsewhere(&as_id(APPROVAL, 101), CHILD, "child-turn")));
+    let end = s.feed(COMPLETED);
+    assert_eq!(result(&end), json!({ "id": 101, "result": { "decision": "decline" } }));
+    let told = events(&end);
+    assert!(told.contains(&Event::Resolved(ask.id)), "{told:?}");
+    assert!(told.iter().any(|e| matches!(e, Event::Warning(w) if w.contains("Ada"))), "{told:?}");
+    assert_eq!(end.last(), Some(&Said::TurnEnded(Ending::Completed)));
 }

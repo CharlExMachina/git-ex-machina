@@ -74,7 +74,14 @@ impl Driver for Codex {
     }
 
     fn account_variables(&self) -> &'static [&'static str] {
-        &["OPENAI_API_KEY", "CODEX_API_KEY", "OPENAI_BASE_URL"]
+        &[
+            "OPENAI_API_KEY",
+            "CODEX_API_KEY",
+            "CODEX_ACCESS_TOKEN",
+            "OPENAI_IDENTITY_TOKEN_FILE",
+            "OPENAI_IDENTITY_TOKEN_SOURCE",
+            "OPENAI_BASE_URL",
+        ]
     }
 
     fn config_binding(&self) -> super::ConfigBinding {

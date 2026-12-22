@@ -28,6 +28,11 @@ impl Phase {
     pub fn busy(self) -> bool {
         !matches!(self, Self::Draft | Self::Idle)
     }
+
+    /// Whether the agent hears an answer. A background agent can ask with no turn running.
+    pub fn answers(self) -> bool {
+        matches!(self, Self::Working | Self::Idle | Self::Updating)
+    }
 }
 
 #[derive(Default)]
@@ -49,6 +54,8 @@ pub struct Flow {
     pub error: Option<String>,
     pub last: Option<Ending>,
     pub(super) pending: Option<(usize, Prompt)>,
+    /// The agent began a turn of its own before it could read the pending prompt.
+    pub(super) overtaken: bool,
 }
 
 pub enum Input {
@@ -104,7 +111,7 @@ impl Flow {
     }
 
     pub fn active(&self) -> bool {
-        self.phase.busy() || !self.tasks.is_empty()
+        self.phase.busy() || !self.tasks.is_empty() || !self.asks.is_empty()
     }
 
     pub fn can_send(&self) -> bool {
@@ -146,7 +153,7 @@ impl Flow {
                 self.feed.push(Speaker::Instruction, &text);
                 Some(Effect::Send(Command::Steer(text)))
             }
-            Input::Answer(id, answer) if self.phase == Phase::Working => {
+            Input::Answer(id, answer) if self.phase.answers() => {
                 let ask = self.asks.front_mut()?;
                 if ask.ask.id != id || ask.sending || !ask.ask.accepts(&answer) {
                     return None;
@@ -203,6 +210,7 @@ impl Flow {
         self.error = None;
         self.last = None;
         self.pending = Some((self.feed.entries.len(), prompt.clone()));
+        self.overtaken = false;
         self.feed.prompt(&prompt);
         if self.phase == Phase::Draft {
             self.phase = Phase::Starting;
@@ -237,10 +245,11 @@ impl Flow {
         }
         self.feed.record(&event);
         match event {
-            Event::Continuation if self.phase == Phase::Idle => {
+            Event::Continuation if matches!(self.phase, Phase::Idle | Phase::Updating) => {
                 self.last = None;
                 self.phase = Phase::Working;
             }
+            Event::Continuation => self.overtaken = self.pending.is_some(),
             Event::Started { session } => {
                 if self.history.source().is_some_and(|before| before != session) {
                     self.feed.reset_checkpoints();
@@ -254,7 +263,7 @@ impl Flow {
             Event::Ask(ask) => {
                 self.asks.retain(|r| r.ask.id != ask.id);
                 self.asks.push_back(Response::new(ask));
-                if self.phase != Phase::Interrupting {
+                if self.phase == Phase::Starting {
                     self.phase = Phase::Working;
                 }
             }
@@ -277,11 +286,19 @@ impl Flow {
             Event::SteerRejected { text, .. } if self.prompt.text.is_empty() && self.images.is_empty() => {
                 self.prompt = TextEdit::new(text);
             }
+            Event::PromptRejected(_) if std::mem::take(&mut self.overtaken) => {
+                if let Some((index, prompt)) = self.pending.take() {
+                    self.feed.retract(index);
+                    self.queue.push_front(prompt);
+                }
+            }
             Event::PromptRejected(_) => {
                 self.restore();
                 self.unsent();
                 self.phase = Phase::Idle;
             }
+            // The turn the agent began by itself. The pending prompt is next.
+            Event::TurnEnded(_) if std::mem::take(&mut self.overtaken) => {}
             Event::TurnEnded(ending) => {
                 let send = ending == Ending::Completed && self.phase != Phase::Interrupting;
                 self.finish(ending, Phase::Idle);
@@ -291,6 +308,7 @@ impl Flow {
             }
             Event::Ended(ending) => {
                 self.tasks.clear();
+                self.asks.clear();
                 let ending = if ending == Ending::Completed { self.last.take().unwrap_or(ending) } else { ending };
                 if self.session.is_none() {
                     self.restore();
@@ -322,7 +340,7 @@ impl Flow {
             self.unsent();
         }
         self.pending = None;
-        self.asks.clear();
+        self.overtaken = false;
         self.last = Some(ending);
         self.phase = phase;
     }

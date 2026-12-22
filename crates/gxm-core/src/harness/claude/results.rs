@@ -44,8 +44,8 @@ impl Calls {
         if let ("Edit" | "MultiEdit" | "Write" | "NotebookEdit", Some(path)) =
             (name, input["file_path"].as_str().or(input["notebook_path"].as_str()))
         {
-            let change = if name == "Write" { Change::Added } else { Change::Modified };
-            self.edits.insert(id.to_owned(), (name.to_owned(), FileEdit { path: path.to_owned(), change }));
+            let edit = FileEdit { path: path.to_owned(), change: Change::Modified };
+            self.edits.insert(id.to_owned(), (name.to_owned(), edit));
             return Vec::new();
         }
         if SUBAGENT_TOOLS.contains(&name) {
@@ -100,8 +100,9 @@ impl Calls {
         self.denied.insert(id.to_owned(), why);
     }
 
-    /// Tool results: how each call ended. An edit happened once its result comes back clean.
-    pub fn results(&mut self, content: &Value) -> Vec<Said> {
+    /// Tool results: how each call ended. An edit happened once its result comes back clean, and
+    /// `output` says whether it made the file.
+    pub fn results(&mut self, content: &Value, output: &Value) -> Vec<Said> {
         let mut out = Vec::new();
         for block in content.as_array().into_iter().flatten().filter(|b| b["type"] == "tool_result") {
             let Some(id) = block["tool_use_id"].as_str() else { continue };
@@ -112,8 +113,11 @@ impl Calls {
             }
             let declined = failed && self.declined.remove(id);
             let denied = if failed { self.denied.remove(id) } else { None };
-            if let Some((tool, edit)) = self.edits.remove(id) {
+            if let Some((tool, mut edit)) = self.edits.remove(id) {
                 if !failed {
+                    if output["type"] == "create" {
+                        edit.change = Change::Added;
+                    }
                     out.push(Said::Event(Event::Edit(vec![edit])));
                 } else if !declined && !self.stopping {
                     let why = denied.unwrap_or_else(|| probe::last_words(&text).unwrap_or_default());
