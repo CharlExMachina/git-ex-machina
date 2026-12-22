@@ -110,8 +110,11 @@ pub fn converse(env: &Env, cwd: &Path, o: Options, chat: bool, out: &mut impl Wr
                     pending.extend(events(session.as_ref()));
                     pending.push_back(Input::Gone);
                 }
-                Ok(Msg::Line(id, line)) if id == echo.active() => pending.push_back(Input::Line(line)),
-                Ok(Msg::Line(..)) => continue,
+                Ok(Msg::Line(id, line)) => pending.push_back(match id {
+                    id if id == echo.active() => Input::Line(line),
+                    0 => Input::Message(line),
+                    _ => Input::Stale,
+                }),
                 Ok(Msg::Closed) => pending.push_back(Input::Closed),
                 Ok(Msg::Signal(Signal::Int)) => pending.push_back(Input::Interrupt),
                 Ok(Msg::Signal(_)) => pending.push_back(Input::Terminate),
@@ -213,8 +216,9 @@ impl Signals {
     }
 }
 
-/// Tie hidden input to the active question so a remote cancellation cannot turn an
-/// answer into the next chat prompt. Restore echo even on error or interruption.
+/// Ties each line to the request on screen when it was entered (0 for none), so one that closes
+/// can't turn its answer into the next request's, or into a prompt. Hides what's typed for a
+/// private question, and restores echo even on error or interruption.
 #[derive(Default)]
 struct Echo {
     request: Arc<AtomicU64>,
@@ -227,12 +231,12 @@ impl Echo {
     }
 
     fn sync(&mut self, talk: &Talk) -> Result<(), String> {
-        let id = talk.hidden().map_or(0, |id| id.key());
-        if id == self.active() {
+        let id = talk.asked().map_or(0, |id| id.key());
+        if id == self.active() && talk.hidden() == self.original.is_some() {
             return Ok(());
         }
         self.restore().map_err(|e| format!("Could not restore terminal echo: {e}"))?;
-        if id != 0 {
+        if talk.hidden() {
             let fail = |e| format!("Cannot hide this answer: {e}");
             let original = termios::tcgetattr(std::io::stdin()).map_err(fail)?;
             let mut masked = original.clone();

@@ -300,7 +300,6 @@ impl Stream {
                 window,
             })));
         }
-        self.pending.clear();
         self.current = None;
         self.preview = None;
         self.wrote_text = false;
@@ -326,7 +325,9 @@ impl Protocol for Stream {
 
     fn line(&mut self, line: &str) -> Vec<Said> {
         let Ok(v) = serde_json::from_str::<Value>(line) else { return Vec::new() };
-        let root = !v["parent_tool_use_id"].is_string() && !v["agent_id"].is_string();
+        // A subagent's messages name its call; its permission requests name it inside the request.
+        let root =
+            [&v["parent_tool_use_id"], &v["agent_id"], &v["request"]["agent_id"]].iter().all(|id| !id.is_string());
         if root && !self.delivery.belongs(&v) {
             if v["type"] == "control_request" {
                 return vec![super::control::error(&v["request_id"], "That turn is no longer active")];
@@ -336,7 +337,7 @@ impl Protocol for Stream {
         let mut said = match (v["type"].as_str(), v["subtype"].as_str()) {
             (Some("command_lifecycle"), _) => self.delivery.lifecycle(&v),
             (Some("control_request"), _) => {
-                let said = self.pending.receive(&v);
+                let said = self.pending.receive(&v, !root);
                 self.calls.asked(&said, &v["request"]);
                 said
             }
@@ -369,7 +370,7 @@ impl Protocol for Stream {
                 if self.seen.reply(&v) { Vec::new() } else { self.assistant(&v["message"]) }
             }
             (Some("assistant"), _) => self.calls.child(&v),
-            (Some("user"), _) => self.calls.results(&v["message"]["content"]),
+            (Some("user"), _) => self.calls.results(&v["message"]["content"], &v["tool_use_result"]),
             (Some("result"), _) if root => self.finish(&v),
             _ => Vec::new(),
         };
@@ -393,8 +394,11 @@ impl Protocol for Stream {
         self.prompt.take().is_some()
     }
 
+    fn keeps(&self, id: super::super::AskId) -> bool {
+        self.pending.keeps(id)
+    }
+
     fn interrupt(&mut self) -> Vec<Said> {
-        self.pending.clear();
         self.calls.stopping = true;
         self.delivery.interrupt();
         vec![control("gxm-interrupt", &json!({"subtype":"interrupt","cancel_queued":true}))]

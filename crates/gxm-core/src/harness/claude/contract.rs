@@ -354,3 +354,89 @@ fn first_prompt_waits_for_optional_display_settings_at_most_once() {
         assert!(!s.line(settings).iter().any(|msg| matches!(msg,Said::Reply(text) if text.contains("first"))));
     }
 }
+
+#[test]
+fn a_command_approval_shows_everything_the_command_was_given() {
+    let mut s = Stream::new("Build");
+    let input = json!({"command":"make deploy","description":"Build the site","timeout":600_000,
+        "run_in_background":true,"dangerouslyDisableSandbox":true,"allowed_domains":["example.com"]});
+    let a = ask(&mut s, "bash", &json!({"subtype":"can_use_tool","tool_name":"Bash","input":input}));
+    let shown = a.description();
+    for part in [
+        "make deploy",
+        "Runs outside the sandbox",
+        "Keeps running in the background",
+        "Build the site",
+        "timeout: 600000",
+        r#"allowed_domains: ["example.com"]"#,
+    ] {
+        assert!(shown.contains(part), "{part:?} is missing from\n{shown}");
+    }
+    let granted = response(&s.command(Command::Answer(a.id, Answer::Allow)));
+    assert_eq!(granted["response"]["response"]["updatedInput"], input);
+
+    let plain = json!({"command":"git status","run_in_background":false,"dangerouslyDisableSandbox":false});
+    let b = ask(&mut s, "plain", &json!({"subtype":"can_use_tool","tool_name":"Bash","input":plain}));
+    assert_eq!(b.description(), "Bash\ngit status", "what's off isn't worth a line");
+}
+
+#[test]
+fn a_session_rule_is_offered_only_when_claude_code_would_keep_it() {
+    let mut s = Stream::new("Build");
+    let mut request = json!({"subtype":"can_use_tool","tool_name":"Bash","input":{"command":"make"},
+        "permission_suggestions":[{"type":"addRules","behavior":"allow","destination":"session",
+            "rules":[{"toolName":"Bash","ruleContent":"make"}]}]});
+    assert!(ask(&mut s, "offered", &request).accepts(&Answer::AllowSession));
+    for (id, flag) in [("suppressed", "suppress_always_allow_rule"), ("unchecked", "auto_mode_unchecked")] {
+        request[flag] = json!(true);
+        let a = ask(&mut s, id, &request);
+        assert!(!a.accepts(&Answer::AllowSession), "{flag}");
+        assert!(!a.description().contains("Session rule"), "{flag}");
+        request.as_object_mut().unwrap().remove(flag);
+    }
+}
+
+/// The SDK names the subagent inside the request, so its ask can outlive the turn that began it.
+#[test]
+fn a_background_subagents_request_waits_for_an_answer_after_the_turn_ends() {
+    let mut s = Stream::new("Audit");
+    let frame = |id: &str, agent: Option<&str>| {
+        let mut request =
+            json!({"subtype":"can_use_tool","tool_name":"Bash","input":{"command":"cargo test"},"tool_use_id":id});
+        if let Some(agent) = agent {
+            request["agent_id"] = json!(agent);
+        }
+        json!({"type":"control_request","request_id":id,"user_message_uuid":"an-earlier-prompt","request":request})
+            .to_string()
+    };
+    let said = s.line(&frame("child", Some("a1b2")));
+    let [Said::Event(Event::Ask(child))] = &said[..] else { panic!("the subagent was not heard: {said:?}") };
+    let root = ask(
+        &mut s,
+        "root",
+        &json!({"subtype":"can_use_tool","tool_name":"Bash","input":{"command":"ls"},"tool_use_id":"root"}),
+    );
+    s.line(r#"{"type":"result","subtype":"success"}"#);
+    assert!(s.keeps(child.id) && !s.keeps(root.id));
+    let reply = response(&s.command(Command::Answer(child.id, Answer::Allow)));
+    assert_eq!(reply["response"]["request_id"], "child");
+    assert_eq!(reply["response"]["response"]["behavior"], "allow");
+    assert!(!s.keeps(child.id), "answered once");
+}
+
+#[test]
+fn a_written_file_is_added_or_changed_as_claude_code_reports_it() {
+    use crate::harness::Change;
+    for (result, change) in [
+        (json!({"type":"create","filePath":"a.txt"}), Change::Added),
+        (json!({"type":"update","filePath":"a.txt"}), Change::Modified),
+        (Value::Null, Change::Modified),
+    ] {
+        let mut s = Stream::new("Write");
+        s.line(r#"{"type":"assistant","message":{"id":"m","content":[{"type":"tool_use","id":"w","name":"Write","input":{"file_path":"a.txt","content":"x"}}]}}"#);
+        let done = json!({"type":"user","message":{"content":[{"type":"tool_result","tool_use_id":"w","content":"ok"}]},"tool_use_result":result});
+        let said = s.line(&done.to_string());
+        let [Said::Event(Event::Edit(files))] = &said[..] else { panic!("no edit: {said:?}") };
+        assert_eq!(files[0].change, change, "{result}");
+    }
+}

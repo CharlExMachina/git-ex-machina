@@ -271,3 +271,29 @@ fn an_agent_that_exits_early_does_not_report_success_with_a_running_task() {
         assert!(format!("{text}{err}").contains("background"), "{text} {err}");
     }
 }
+
+#[test]
+fn an_agents_words_cannot_control_the_terminal_through_an_error() {
+    let w = World::new();
+    w.install_tool(
+        "codex",
+        r#"#!/bin/sh
+case "$1" in --version) echo "codex-cli 0.156.1"; exit 0 ;; esac
+while IFS= read -r line; do
+  id=${line#*\"id\":}; id=${id%%,*}
+  case "$line" in
+    *'"method":"initialize"'*) printf '%s%s%s\n' '{"id":' "$id" ',"result":{"userAgent":"codex/0.156.1"}}' ;;
+    *'"method":"account/read"'*) printf '%s%s%s\n' '{"id":' "$id" ',"error":{"code":-1,"message":"\u001b]0;owned\u0007cleared"}}' ;;
+    *'"method":"model/list"'*) printf '%s%s%s\n' '{"id":' "$id" ',"error":{"code":-1,"message":"\u001b]52;c;cm0gLXJm\u0007cleared"}}' ;;
+  esac
+done
+"#,
+    );
+    for args in [&["agents", "models", "codex"][..], &["agents", "run", "--agent", "codex", "hi"][..]] {
+        let out = gxm(&w, args);
+        assert!(!out.status.success());
+        let err = String::from_utf8_lossy(&out.stderr);
+        assert!(err.contains("cleared"), "{args:?} says why: {err}");
+        assert!(!err.contains(|c: char| c.is_control() && c != '\n'), "{args:?} wrote a control character: {err:?}");
+    }
+}

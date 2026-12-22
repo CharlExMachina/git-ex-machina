@@ -15,9 +15,9 @@ Git Ex Machina uses the Codex or Claude Code executable on your computer. The ag
 
 - Press Enter to send, or Shift+Enter for a new line. Attach an image with the paperclip or drop it on the composer.
 - While the agent works, **Queue** saves a follow-up for the next successful turn. **Steer** sends an instruction to the current turn. A refused instruction is marked **Not sent**.
-- Read the full request before allowing a tool. **Allow once** and **Allow for this session** have different scopes. If the provider offers **Always allow**, a second confirmation lets it remember that permission in future sessions. For Claude Code you can give a reason when you deny a tool. Use **Dismiss** to skip a question.
+- Read the full request before allowing a tool. It lists the command and everything the agent asked for with it, such as running outside the sandbox, or a connected tool's arguments. **Allow once** and **Allow for this session** have different scopes. A request for extra permissions offers **Allow for this turn**. If the provider offers **Always allow**, a second confirmation lets it remember that permission in future sessions. For Claude Code you can give a reason when you deny a tool. Use **Dismiss** to skip a question.
 - Use **Show output** to inspect a command's result. Long output is shortened to its last 20 lines. Review it before sharing. **Session tools** shows usage, skills and connected MCP servers when the agent provides them.
-- **Back to Git** lets work continue. Select the running conversation in the sidebar to return to it. **Needs you** means the agent is waiting for an answer. Claude Code's **Tasks** lists background work you can stop individually.
+- **Back to Git** lets work continue. Select the running conversation in the sidebar to return to it. **Needs you** means the agent is waiting for an answer. A background subagent can ask after the turn that started it has finished. **Stop** declines whatever is still waiting. Claude Code's **Tasks** lists background work you can stop individually.
 - **Stop** interrupts the turn. **End session** closes a session that is still stopping. Closing the window ends its agents. Changes already written to disk remain.
 - **Earlier chats** loads history for this folder and profile. Select a conversation to read it, then send a message to resume. **Fork here** copies the conversation through that turn. It leaves the worktree as it is.
 
@@ -43,6 +43,8 @@ Under **Profiles**, choose **Add profile**. Give each account its own config fol
 
 **Save profile** lets you check sign-in and load models before switching. **Use profile** changes the active profile for that agent. Profiles can share a config folder if you just want different model presets. Forgetting a profile leaves the agent's own files and sign-in intact.
 
+A profile with its own folder uses the account signed in there. Git Ex Machina leaves out the API keys, tokens and cloud provider settings in your environment when it runs that profile, so they can't replace its account. The default profile keeps your environment as it is.
+
 ```sh
 gxm agents
 gxm agents profiles
@@ -66,7 +68,7 @@ The provider enforces the mode. Its organization and project settings can restri
 | `auto` | Workspace writes, automatic approval review | Native Auto mode |
 | `full-access` | Full filesystem access, MCP requests still possible | Bypass permissions |
 
-In a terminal, answer with the keys shown. Enter alone never grants approval. Type the full word `always` only if you want the provider to remember a permission across sessions. When Claude Code offers a reason, type `d Please review only` to decline and explain why. To dismiss a question, use `/cancel`. If either input or output is a pipe, Git Ex Machina declines approval prompts and dismisses questions. The agent can still use permissions it already has.
+In a terminal, answer with the keys shown. Enter alone never grants approval. Type the full word `always` only if you want the provider to remember a permission across sessions. When Claude Code offers a reason, type `d Please review only` to decline and explain why. To dismiss a question, use `/cancel`. An answer only counts for the request on your screen: if that request closes while you type, the line isn't sent. If either input or output is a pipe, Git Ex Machina declines approval prompts and dismisses questions. The agent can still use permissions it already has.
 
 ## Continue a conversation
 

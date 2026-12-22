@@ -45,9 +45,20 @@ impl Asking {
     }
 
     pub fn dismiss(&self) -> Answer {
-        match &self.ask.request {
-            Request::Approval { kind: ApprovalKind::Elicitation, .. } | Request::Questions(_) => Answer::Cancel,
-            Request::Approval { .. } => Answer::Deny,
+        self.ask.dismissal()
+    }
+
+    /// Whether a line reads as an answer to this rather than as a message: one of an approval's
+    /// few words, or a question's numbers. Whatever was typed for a private question counts.
+    pub fn could_mean(&self, line: &str) -> bool {
+        let line = line.trim().to_lowercase();
+        let mut words = line.split([' ', ',']);
+        match self.ask.request {
+            Request::Questions(_) => self.hidden() || words.all(|w| w.is_empty() || w.parse::<usize>().is_ok()),
+            Request::Approval { .. } => {
+                matches!(line.as_str(), "a" | "allow" | "s" | "session" | "always")
+                    || matches!(words.next(), Some("d" | "deny"))
+            }
         }
     }
 

@@ -232,6 +232,14 @@ impl Ask {
         matches!(self.request, Request::Approval { kind, .. } if kind != ApprovalKind::Elicitation)
     }
 
+    /// The answer of a person who gives none: no, granting nothing.
+    pub fn dismissal(&self) -> Answer {
+        match &self.request {
+            Request::Approval { kind: ApprovalKind::Elicitation, .. } | Request::Questions(_) => Answer::Cancel,
+            Request::Approval { .. } => Answer::Deny,
+        }
+    }
+
     pub fn accepts(&self, answer: &Answer) -> bool {
         match (&self.request, answer) {
             (_, Answer::DenyWithReason(why)) => self.takes_reason() && !why.trim().is_empty(),

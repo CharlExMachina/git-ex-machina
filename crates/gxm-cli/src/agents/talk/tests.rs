@@ -1,6 +1,6 @@
 use gxm_core::harness::{
-    ApprovalKind, Cause, Choice, Failure, Grants, Notice, Question, Request, RuntimeMode, TaskUpdate, Tool, ToolEnd,
-    ToolStatus,
+    Answer, ApprovalKind, Ask, AskId, Cause, Choice, Failure, Grants, Notice, Question, Request, RuntimeMode,
+    TaskUpdate, Tool, ToolEnd, ToolStatus,
 };
 
 use super::*;
@@ -173,6 +173,8 @@ fn a_request_waits_for_an_explicit_choice_and_can_be_settled_elsewhere() {
     assert!(text.ends_with("  s  allow for the rest of this session\n  d  deny\na, s or d › "), "{text}");
     assert!(acts.is_empty());
 
+    let (text, acts) = feed(&mut t, vec![typed("s")]);
+    assert!(text.contains("nothing was sent") && acts.is_empty(), "it could have been for the first: {text}");
     let (text, acts) = feed(&mut t, vec![typed("s"), ev(Event::Resolved(second.id))]);
     assert_eq!(text, "  allowed for the rest of this session\n");
     assert_eq!(acts, [Out::Send(Command::Answer(second.id, Answer::AllowSession))]);
@@ -542,4 +544,107 @@ fn a_timeout_names_the_background_work_that_will_stop() {
     let (text, acts) = feed(&mut run, vec![Input::Silence]);
     assert!(text.contains("stopping background tasks: b7"), "{text}");
     assert!(matches!(acts.as_slice(), [Out::Exit(Err(_))]));
+}
+
+#[test]
+fn a_line_typed_for_a_request_that_closed_never_answers_the_next_one() {
+    let mut t = talk(Harness::Codex, true, true, true);
+    let (first, second) = (approval("git status", false), approval("rm -rf build", true));
+    let (text, acts) = feed(
+        &mut t,
+        vec![
+            started(),
+            ev(Event::Ask(first.clone())),
+            ev(Event::Ask(second.clone())),
+            // Codex settles the first while the person is typing its answer.
+            ev(Event::Resolved(first.id)),
+            typed("a"),
+        ],
+    );
+    assert!(acts.is_empty(), "nothing approves what wasn't read: {acts:?}");
+    assert!(text.contains("closed before your answer, so nothing was sent"), "{text}");
+    assert!(text.trim_end().ends_with("a, s or d ›") && text.matches("rm -rf build").count() == 2, "{text}");
+    let (_, acts) = feed(&mut t, vec![typed("a")]);
+    assert_eq!(acts, [Out::Send(Command::Answer(second.id, Answer::Allow))]);
+
+    // The terminal knows which request a line was typed under when Enter came first.
+    let third = approval("cargo publish", false);
+    let (text, acts) = feed(&mut t, vec![ev(Event::Ask(third)), Input::Stale]);
+    assert!(acts.is_empty() && text.matches("cargo publish").count() == 2, "{text}");
+}
+
+#[test]
+fn a_line_typed_for_a_request_that_closed_is_not_sent_as_a_message() {
+    let mut t = talk(Harness::Codex, true, true, true);
+    let ask = approval("git status", false);
+    feed(&mut t, vec![started(), ev(Event::Ask(ask.clone())), ev(Event::Resolved(ask.id))]);
+    let (text, _) = feed(&mut t, vec![typed("a")]);
+    assert!(text.contains("nothing was sent"), "{text}");
+    let (text, acts) = feed(&mut t, vec![ev(Event::TurnEnded(Ending::Completed))]);
+    assert!(acts.is_empty(), "no prompt \"a\" was queued: {text} {acts:?}");
+
+    // What can't be an answer to an approval is the message it looks like.
+    let ask = approval("git status", false);
+    let (_, acts) =
+        feed(&mut t, vec![ev(Event::Ask(ask.clone())), ev(Event::Resolved(ask.id)), typed("Also run the tests")]);
+    assert_eq!(acts, [Out::Send(Command::Prompt("Also run the tests".into()))]);
+
+    // A private answer must never become a message.
+    let secret = Question {
+        id: "token".into(),
+        prompt: "Token?".into(),
+        options: Vec::new(),
+        multiple: false,
+        free_text: true,
+        required: true,
+        secret: true,
+    };
+    let secret = Ask { id: AskId::fresh(), request: Request::Questions(vec![secret]) };
+    let (text, acts) =
+        feed(&mut t, vec![ev(Event::Ask(secret.clone())), ev(Event::Resolved(secret.id)), typed("hunter2")]);
+    assert!(acts.is_empty() && !text.contains("hunter2"), "{text} {acts:?}");
+}
+
+#[test]
+fn a_message_sent_as_a_request_arrives_stays_a_message() {
+    let mut t = talk(Harness::Codex, true, true, true);
+    let ask = approval("rm -rf build", false);
+    let (_, acts) = feed(&mut t, vec![started(), ev(Event::Ask(ask.clone())), Input::Message("a".into())]);
+    assert!(acts.is_empty(), "{acts:?}");
+    let (_, acts) = feed(&mut t, vec![typed("d"), ev(Event::TurnEnded(Ending::Completed))]);
+    assert_eq!(acts, [Out::Send(Command::Answer(ask.id, Answer::Deny)), Out::Send(Command::Prompt("a".into()))]);
+}
+
+#[test]
+fn a_background_agents_request_can_be_answered_after_the_turn_ends() {
+    let mut t = talk(Harness::ClaudeCode, true, true, true);
+    let ask = approval("cargo test", false);
+    let (text, _) = feed(&mut t, vec![started(), ev(Event::Ask(ask.clone())), ev(Event::TurnEnded(Ending::Completed))]);
+    assert!(text.ends_with("a or d › "), "still asked: {text}");
+    let (_, acts) = feed(&mut t, vec![typed("a")]);
+    assert_eq!(acts, [Out::Send(Command::Answer(ask.id, Answer::Allow))]);
+}
+
+#[test]
+fn a_prompt_that_meets_the_agents_own_follow_up_is_kept_and_sent_after_it() {
+    let refused = || ev(Event::PromptRejected("Wait for the current operation to finish.".into()));
+    let ready = || {
+        let mut t = talk(Harness::ClaudeCode, true, true, true);
+        feed(&mut t, vec![started(), ev(Event::TurnEnded(Ending::Completed)), typed("Next")]);
+        t
+    };
+    let done = || ev(Event::TurnEnded(Ending::Completed));
+    let mut t = ready();
+    let (text, acts) = feed(&mut t, vec![ev(Event::Continuation), refused()]);
+    assert!(acts.is_empty() && text.contains("queued until this turn ends"), "{text} {acts:?}");
+    let (_, acts) = feed(&mut t, vec![done()]);
+    assert_eq!(acts, [Out::Send(Command::Prompt("Next".into()))]);
+
+    // The follow-up can also end before the agent reads the prompt, which then runs.
+    let mut t = ready();
+    feed(&mut t, vec![ev(Event::Continuation), done(), typed("After that")]);
+    let (_, acts) = feed(&mut t, vec![ev(Event::Text("Working on Next".into()))]);
+    assert!(acts.is_empty(), "the prompt is still running: {acts:?}");
+    let (_, acts) = feed(&mut t, vec![done()]);
+    assert_eq!(acts, [Out::Send(Command::Prompt("After that".into()))]);
 }

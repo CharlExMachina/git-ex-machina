@@ -155,18 +155,19 @@ fn closing_a_session_stops_its_separate_tool_groups_and_leaves_other_sessions_al
     if std::env::var_os("GXM_IN_TOOL_FIXTURE").is_some() {
         // Claude Code starts a shell in a new process group. The shell can in turn run a tool.
         std::process::Command::new("/bin/sh")
-            .args(["-c", "echo ready > running; /bin/sleep 0.8; echo done > finished"])
+            .args(["-c", "echo ready > running; /bin/sleep 1.5; echo done > finished"])
             .process_group(0)
             .status()
             .unwrap_or_else(|e| panic!("launch nested tool: {e}"));
         return;
     }
 
-    let launch = || {
+    // `then`: what the agent does by itself once its tool is running.
+    let launch = |then: &str| {
         let w = World::new();
         let this = std::env::current_exe().unwrap_or_else(|e| panic!("test executable: {e}"));
         std::os::unix::fs::symlink(this, w.env().home.join("tool")).unwrap_or_else(|e| panic!("link tool: {e}"));
-        w.install_tool("claude", r#"#!/bin/sh
+        let script = r#"#!/bin/sh
 while IFS= read -r line; do
     case "$line" in
         *'"subtype":"initialize"'*)
@@ -175,27 +176,32 @@ while IFS= read -r line; do
         *'"type":"user"'*)
             GXM_IN_TOOL_FIXTURE=1 "$HOME/tool" closing_a_session_stops_its_separate_tool_groups > /dev/null &
             while [ ! -f running ]; do /bin/sleep 0.01; done
-            echo '{"type":"system","subtype":"init","session_id":"separate","permissionMode":"default"}' ;;
+            echo '{"type":"system","subtype":"init","session_id":"separate","permissionMode":"default"}'
+            THEN ;;
         *'"subtype":"interrupt"'*)
             # Exit before reporting the interruption. Our tools will have a new parent.
             exit 0 ;;
     esac
 done
-"#);
+"#;
+        w.install_tool("claude", &script.replace("THEN", then));
         let s = start(&w, Harness::ClaudeCode);
         assert!(matches!(s.next_event(Duration::from_secs(5)), Some(Event::Started { .. })));
         (w, s)
     };
-    let (other, _active) = launch();
-    let (first, dropped) = launch();
+    let (other, _active) = launch(":");
+    let (first, dropped) = launch(":");
     drop(dropped);
-    let (second, stopped) = launch();
+    let (second, stopped) = launch(":");
     stopped.stop();
     assert_eq!(drain(&stopped).last(), Some(&Event::Ended(Ending::Stopped)));
-    std::thread::sleep(Duration::from_secs(1));
+    let (third, crashed) = launch("/bin/sleep 0.4; kill -9 $$");
+    assert!(matches!(drain(&crashed).last(), Some(Event::Ended(Ending::Failed(_)))));
+    std::thread::sleep(Duration::from_secs(2));
     assert!(other.code().join("site/finished").exists(), "another session was affected");
     assert!(!first.code().join("site/finished").exists(), "a tool outlived the window");
     assert!(!second.code().join("site/finished").exists(), "a tool outlived Stop");
+    assert!(!third.code().join("site/finished").exists(), "a tool outlived the agent that started it");
 }
 
 #[test]
@@ -282,7 +288,7 @@ fn a_copied_login_uses_the_same_account_as_the_configured_agent() {
         r#"#!/bin/sh
 [ "$1 $2" = "auth login" ] || exit 1
 [ "$CLAUDE_CONFIG_DIR" = "$HOME/Jo's work" ] || exit 2
-[ -z "$ANTHROPIC_API_KEY$ANTHROPIC_BASE_URL$CLAUDE_CODE_OAUTH_TOKEN" ] || exit 3
+[ -z "$ANTHROPIC_API_KEY$ANTHROPIC_BASE_URL$CLAUDE_CODE_OAUTH_TOKEN$CLAUDE_CODE_USE_BEDROCK" ] || exit 3
 "#,
     );
     let mut p = harness::Profile::default_for(Harness::ClaudeCode);
@@ -295,6 +301,7 @@ fn a_copied_login_uses_the_same_account_as_the_configured_agent() {
         .env("ANTHROPIC_API_KEY", "synthetic")
         .env("ANTHROPIC_BASE_URL", "https://example.invalid")
         .env("CLAUDE_CODE_OAUTH_TOKEN", "synthetic")
+        .env("CLAUDE_CODE_USE_BEDROCK", "1")
         .args(["-c", &p.login_command(w.env())])
         .status()
         .unwrap();

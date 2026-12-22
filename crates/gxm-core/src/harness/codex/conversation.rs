@@ -329,7 +329,7 @@ impl Conversation {
             )),
         };
         let Phase::Live(id) = std::mem::replace(&mut self.phase, Phase::Idle) else { return Vec::new() };
-        let mut out = self.asks.end(&id);
+        let mut out = self.asks.end(self.thread.as_deref().unwrap_or_default(), &id);
         self.checkpoint = (ending == Ending::Completed).then(|| id.clone());
         self.ended.insert(id);
         self.turn = Turn::default();
