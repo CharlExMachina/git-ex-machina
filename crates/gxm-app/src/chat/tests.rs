@@ -75,6 +75,23 @@ fn stopping_during_startup_retains_the_writer_until_the_provider_has_exited() {
 }
 
 #[test]
+fn a_process_that_dies_of_being_stopped_was_stopped_and_did_not_fail() {
+    let killed = || Input::Received(Event::Ended(Ending::Failed("the agent was killed".into())));
+    let mut f = Flow::default();
+    f.prompt.text = "Go".into();
+    f.step(Input::Send);
+    f.step(Input::Interrupt);
+    f.step(killed());
+    assert_eq!((f.last.take(), f.error.take()), (Some(Ending::Stopped), None));
+    f.step(Input::Send);
+    f.step(Input::Received(Event::Started { session: "one".into() }));
+    f.step(Input::Received(Event::TurnEnded(Ending::Completed)));
+    f.step(Input::Close);
+    f.step(killed());
+    assert_eq!((f.last.take(), f.error.take()), (Some(Ending::Completed), None), "its turn was over");
+}
+
+#[test]
 fn a_refused_launch_leaves_one_editable_prompt_and_does_not_send_the_queue_later() {
     let mut f = Flow::default();
     f.prompt.text = "inspect".into();

@@ -21,6 +21,15 @@ Git Ex Machina uses the Codex or Claude Code executable on your computer. The ag
 - **Stop** interrupts the turn. **End session** closes a session that is still stopping. Closing the window ends its agents. Changes already written to disk remain.
 - **Earlier chats** loads history for this folder and profile. Select a conversation to read it, then send a message to resume. **Fork here** copies the conversation through that turn. It leaves the worktree as it is.
 
+## Resolve conflicts with an agent
+
+In a pull request's **Resolve conflicts** window, **Ask agent to solve** hands the conflicts that are left to the agent chosen in **Settings → Agents**. It uses the same account and sign-in as **Agent chat**.
+
+- The agent runs in `auto-accept-edits` mode, never with full access. It may edit files in that worktree. Claude Code asks before it runs commands, and Codex asks before it leaves its sandbox. The request appears in the window.
+- Git Ex Machina tells it not to stage, commit or push. Read what it wrote, then choose **Commit merge & push** yourself.
+- **Stop** ends its work. What it already wrote stays for you to review. **Reset** returns a conflict to how git left it. If the agent changed anything else, you choose what goes in the merge.
+- One agent works in a worktree at a time. **Agent chat** for that worktree waits while the conflicts are being resolved, and the other way round.
+
 ## Work in the terminal
 
 The desktop download includes the CLI. Use the example for your system in a Bash or Zsh terminal. Adjust the install path if you moved the app.

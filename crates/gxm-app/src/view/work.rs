@@ -60,7 +60,7 @@ fn summary(s: &App, t: &Theme) -> El {
         line = line.child(text(format!("· {}", parts.join(" · "))).font(ty::CAPTION).color(t.ink_muted));
     }
     line = line.children(super::history::failed(s, t));
-    let mut bar = row()
+    let bar = row()
         .w_full()
         .pt(10.0)
         .pb(10.0)
@@ -73,13 +73,31 @@ fn summary(s: &App, t: &Theme) -> El {
         .border_layout()
         .child(line);
     // With nothing to list, the list itself says why.
-    if let Some(p) = s.work_problem().filter(|_| !rows.is_empty()) {
-        let notice = text(p.clone()).key(keys::WORK_NOTICE).font(ty::CAPTION).color(t.ink_faint).truncate();
-        bar = bar.child(notice.min_w(0.0).help(p));
-    } else if !rows.is_empty() {
-        bar = bar.child(text("Oldest first").font(ty::HINT).color(t.ink_faint));
-    }
-    bar
+    let right = match s.work_problem().filter(|_| !rows.is_empty()) {
+        Some(p) => {
+            let notice = text(p.clone()).key(keys::WORK_NOTICE).font(ty::CAPTION).color(t.ink_faint).truncate();
+            Some(notice.min_w(0.0).help(p))
+        }
+        None => (!rows.is_empty()).then(|| text("Oldest first").font(ty::HINT).color(t.ink_faint)),
+    };
+    // Settings, as beside the history's search: this repository's, and Agents for every one.
+    let settings = ui::button_in(t, Variant::Secondary, Some(&icons::SETTINGS), "", None, s.settings.open)
+        .key(keys::SETTINGS)
+        .label("Settings".to_owned())
+        .help("Settings: this repository's, and the coding agents every repository uses")
+        .on_press(|s: &mut App| s.open_settings());
+    bar.child(row().gap(12.0).center_y().min_w(0.0).children(right).child(settings))
+}
+
+/// The teal mark on a worktree's tile while the resolve window's agent works in it, or waits
+/// there for an answer.
+fn agent_working(t: &Theme, asking: bool) -> El {
+    let said = if asking { "agent needs you" } else { "agent working" };
+    row()
+        .gap(4.0)
+        .center_y()
+        .child(rune::el().size(6.0, 6.0).radius(3.0).fill(t.agent()))
+        .child(text(said).font(ty::TILE_STATE).color(t.agent()))
 }
 
 fn list(s: &App, t: &Theme) -> El {
@@ -141,7 +159,11 @@ fn item(s: &App, r: &Row<'_>, picked: bool, t: &Theme) -> El {
                 r.work.conflict(*n).is_some() || p.mergeable == gxm_core::forge::model::Mergeable::Conflicts;
             let is_here = checkout.as_ref().is_some_and(|(w, _)| s.is_here(w));
             let key = keys::work_pull(&r.repo_name(), *n);
-            let tile = tile(t, checkout, conflicts, is_here, &keys::work_tile(&key), r.entry.section);
+            let agent = s.agent_at.as_ref().filter(|a| checkout.as_ref().is_some_and(|(w, _)| w.path == a.worktree));
+            let mut tile = tile(t, checkout, conflicts, is_here, &keys::work_tile(&key), r.entry.section);
+            if let Some(a) = agent {
+                tile = tile.child(agent_working(t, a.asking));
+            }
             (key, pull_main(s, r, p, t), tile, pull_action(s, r, p, t))
         }
         Item::Worktree(path) => {
@@ -241,10 +263,10 @@ fn pull_action(s: &App, r: &Row<'_>, p: &Pull, t: &Theme) -> El {
             .on_press(move |s: &mut App| s.review_pull(&repo, n));
     }
     match rules::next(p) {
-        Next::ResolveConflicts => ui::button(t, Variant::DangerSoft, None, "Resolve conflicts", None)
-            .key(keys::work_action(&r.repo_name(), n))
-            .help("Coming next: resolve every conflict in one window")
-            .disabled(true),
+        Next::ResolveConflicts => {
+            resolve_button(s, r, p, ui::button(t, Variant::DangerSoft, None, "Resolve conflicts", None))
+                .key(keys::work_action(&r.repo_name(), n))
+        }
         Next::Merge => {
             let running = s.work.running(r.repo, n) == Some(&Action::Merge);
             let label = if running { "Merging…" } else { "Merge" };
@@ -262,6 +284,28 @@ fn pull_action(s: &App, r: &Row<'_>, p: &Pull, t: &Theme) -> El {
         }
         Next::Wait(word) => ui::pill(t, word, Tone::Quiet).key(keys::work_action(&r.repo_name(), n)),
     }
+}
+
+/// Resolve conflicts on `button`: it opens every conflict in a window of its own, merging the
+/// base into the pull request's worktree. Without one that's ready to push from, it says why.
+/// Nor while an agent works there already.
+pub fn resolve_button(s: &App, r: &Row<'_>, p: &Pull, button: El) -> El {
+    let n = p.summary.number;
+    let to = match r.work.push_target(n) {
+        Ok(to) => to,
+        Err(why) => return button.help(why).disabled(true),
+    };
+    if s.chats.running().any(|c| c.dir == to.checkout.path) {
+        let why = format!("Agent chat is at work in {}. Let it finish, or stop it, first.", to.checkout.name);
+        return button.help(why).disabled(true);
+    }
+    let repo = r.repo.to_path_buf();
+    button
+        .help(format!(
+            "Merge {} into {} in its worktree, and resolve every conflict",
+            p.summary.base_ref, p.summary.head_ref
+        ))
+        .on_press(move |s: &mut App| s.open_resolve(&repo, n))
 }
 
 /// The worktree column: a recessed tile with the worktree's name and state, coloured by its

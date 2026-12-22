@@ -96,6 +96,15 @@ impl App {
             let chat = Chat::new(&self.env, dir.clone(), self.chats.waker.clone());
             self.chats.chats.insert(dir, chat);
         }
+        self.hold_chats();
+    }
+
+    /// Holds the chat whose worktree the resolve window's agent has, until it's done there.
+    pub(crate) fn hold_chats(&mut self) {
+        let taken = self.agent_at.as_ref().map(|a| &a.worktree);
+        for (dir, chat) in &mut self.chats.chats {
+            chat.held = taken == Some(dir);
+        }
     }
 
     pub fn back_from_chat(&mut self) {

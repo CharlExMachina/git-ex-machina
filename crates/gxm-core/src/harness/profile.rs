@@ -94,27 +94,7 @@ impl Profile {
     pub(super) fn resolve(&self, env: &Env) -> Result<(Env, PathBuf), String> {
         env.off_ui_thread(&format_args!("finding {}", self.harness.name()));
         let driver = self.harness.driver();
-        let mut context = env.clone();
-        // Empty and relative PATH entries can resolve inside an untrusted checkout.
-        context.path.retain(|p| p.is_absolute());
-        if !env.isolated {
-            extend(&mut context.path, env.login_path.get_or_init(|| login_path(env)).iter().cloned());
-            extend(
-                &mut context.path,
-                [
-                    env.home.join(".local/bin"),
-                    env.home.join(".npm-global/bin"),
-                    env.home.join(".bun/bin"),
-                    env.home.join(".volta/bin"),
-                    env.home.join(".local/share/pnpm"),
-                    env.home.join(".cargo/bin"),
-                    PathBuf::from("/opt/homebrew/bin"),
-                    PathBuf::from("/usr/local/bin"),
-                    PathBuf::from("/usr/bin"),
-                    PathBuf::from("/bin"),
-                ],
-            );
-        }
+        let mut context = with_login_path(env);
         let program = if let Some(path) = &self.binary {
             if !path.is_absolute() || !is_executable(path) {
                 return Err(format!("{} is not an executable. Check the {} profile.", env.tilde(path), self.name));
@@ -179,6 +159,33 @@ fn extend(paths: &mut Vec<PathBuf>, extra: impl IntoIterator<Item = PathBuf>) {
             paths.push(path);
         }
     }
+}
+
+/// The person's tools as their shell finds them: an app opened from Finder or a dock is given
+/// a bare `PATH`.
+pub(crate) fn with_login_path(env: &Env) -> Env {
+    let mut context = env.clone();
+    // Empty and relative PATH entries can resolve inside an untrusted checkout.
+    context.path.retain(|p| p.is_absolute());
+    if !env.isolated {
+        extend(&mut context.path, env.login_path.get_or_init(|| login_path(env)).iter().cloned());
+        extend(
+            &mut context.path,
+            [
+                env.home.join(".local/bin"),
+                env.home.join(".npm-global/bin"),
+                env.home.join(".bun/bin"),
+                env.home.join(".volta/bin"),
+                env.home.join(".local/share/pnpm"),
+                env.home.join(".cargo/bin"),
+                PathBuf::from("/opt/homebrew/bin"),
+                PathBuf::from("/usr/local/bin"),
+                PathBuf::from("/usr/bin"),
+                PathBuf::from("/bin"),
+            ],
+        );
+    }
+    context
 }
 
 fn login_path(env: &Env) -> Vec<PathBuf> {

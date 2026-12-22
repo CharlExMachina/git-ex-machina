@@ -59,6 +59,10 @@ pub struct Chat {
     connection: Option<Session>,
     after: Option<Change>,
     waker: Option<Waker>,
+    /// It uses whichever agent Settings has now, not one picked in the chat.
+    follows: bool,
+    /// Another agent works in its folder: two would write over each other.
+    held: bool,
 }
 
 impl Chat {
@@ -86,8 +90,18 @@ impl Chat {
             connection: None,
             after: None,
             waker,
+            follows: false,
+            held: false,
         };
         chat.refresh();
+        chat
+    }
+
+    /// A chat inside another workflow, with no picker of its own: every look for an agent goes
+    /// by Settings again.
+    pub fn following_settings(env: &Env, dir: PathBuf, waker: Option<Waker>) -> Self {
+        let mut chat = Self::new(env, dir, waker);
+        chat.follows = true;
         chat
     }
 
@@ -112,6 +126,9 @@ impl Chat {
     }
 
     pub fn problem(&self) -> Option<&str> {
+        if self.held {
+            return Some("An agent is resolving conflicts here. Let it finish, or stop it in its window.");
+        }
         let agents = self.agents.as_ref()?;
         let profile = self.profile.as_ref()?;
         if agents.settings.profile(profile.harness, &profile.name).as_ref() != Some(profile) {
@@ -155,7 +172,8 @@ impl Chat {
             && self.flow.feed.entries.is_empty()
             && (self.profile.is_none() || (self.flow.prompt.text.is_empty() && self.flow.images.is_empty()))
         {
-            let selected = self.profile.as_ref().and_then(|p| a.settings.profile(p.harness, &p.name));
+            let picked = self.profile.as_ref().filter(|_| !self.follows);
+            let selected = picked.and_then(|p| a.settings.profile(p.harness, &p.name));
             let choice = a
                 .settings
                 .preferred

@@ -7,6 +7,7 @@
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, OnceLock};
+use std::time::{Duration, Instant};
 
 use jiff::Timestamp;
 use jiff::tz::TimeZone;
@@ -41,6 +42,9 @@ pub struct Env {
     /// bring (`claude`, `codex`) are looked up here, never in the developer's own `PATH` when
     /// isolated.
     pub path: Vec<PathBuf>,
+    /// Where a replayed recording writes its window clock as it goes, for the tool replaying it
+    /// to keep pace (an isolated run only; see `cargo xtask journey --video`).
+    pub clock_file: Option<PathBuf>,
     pub(crate) shell: Option<PathBuf>,
     pub(crate) login_path: Arc<OnceLock<Vec<PathBuf>>>,
     pub(crate) agent_startup: Option<crate::harness::Startup>,
@@ -166,6 +170,8 @@ pub const VERSION_VAR: &str = "GXM_VERSION";
 pub const BUNDLE_VAR: &str = "GXM_BUNDLE";
 /// The tool search path a sandboxed run uses in place of `PATH`.
 pub const PATH_VAR: &str = "GXM_PATH";
+/// Where a sandboxed replay writes its window clock (see [`Env::clock_file`]).
+pub const CLOCK_FILE_VAR: &str = "GXM_CLOCK_FILE";
 
 impl Env {
     /// The real environment, with the `GXM_*` overrides a sandboxed run sets.
@@ -204,6 +210,7 @@ impl Env {
         // An isolated run finds only the tools its sandbox put on its path.
         let path = if isolated { var(PATH_VAR) } else { var("PATH") };
         let path = path.map(|p| std::env::split_paths(&p).collect()).unwrap_or_default();
+        let clock_file = if isolated { var(CLOCK_FILE_VAR).map(PathBuf::from) } else { None };
         let shell = if isolated { None } else { var("SHELL").map(PathBuf::from) };
         Env {
             home,
@@ -216,6 +223,7 @@ impl Env {
             secrets,
             install,
             path,
+            clock_file,
             ui_thread: None,
             shell,
             login_path: Arc::default(),
@@ -249,6 +257,7 @@ impl Env {
             secrets: Secrets::File(home.join(".config/git-ex-machina/secrets.json")),
             install: Install::this_build(),
             path: vec![home.join(".local/bin")],
+            clock_file: None,
             shell: None,
             login_path: Arc::default(),
             agent_startup: None,
@@ -269,6 +278,21 @@ impl Env {
     pub fn off_ui_thread(&self, what: &dyn std::fmt::Display) {
         if cfg!(debug_assertions) && self.ui_thread == Some(std::thread::current().id()) {
             panic!("{what} on the UI thread; run it on a background job (see gxm-app's load.rs)");
+        }
+    }
+
+    /// Writes the window clock `t` where a replay's tool reads it, when it asks to, and waits
+    /// until that much time has really gone by: a replay of several windows draws as fast as it
+    /// can, and would press a button before what it's on had been read. Tooling for recordings
+    /// only, so it stays on the window's thread.
+    pub fn tell_clock(&self, t: f64) {
+        static STARTED: OnceLock<(Instant, f64)> = OnceLock::new();
+        if let Some(f) = &self.clock_file {
+            let (started, from) = STARTED.get_or_init(|| (Instant::now(), t));
+            let due = Duration::try_from_secs_f64(t - from).unwrap_or_default();
+            std::thread::sleep(due.saturating_sub(started.elapsed()));
+            // A tool that stopped listening isn't the app's problem.
+            std::fs::write(f, format!("{t}")).ok();
         }
     }
 

@@ -309,7 +309,12 @@ impl Flow {
             Event::Ended(ending) => {
                 self.tasks.clear();
                 self.asks.clear();
-                let ending = if ending == Ending::Completed { self.last.take().unwrap_or(ending) } else { ending };
+                // Asked to stop, its process can die before it says so.
+                let ending = match ending {
+                    Ending::Completed => self.last.take().unwrap_or(ending),
+                    Ending::Failed(_) if self.phase == Phase::Closing => self.last.take().unwrap_or(Ending::Stopped),
+                    ending => ending,
+                };
                 if self.session.is_none() {
                     self.restore();
                 }

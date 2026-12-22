@@ -35,7 +35,9 @@ pub use interaction::{
 };
 pub use notice::Notice;
 pub use outcome::{Tail, ToolEnd, ToolStatus};
+pub(crate) use probe::command;
 pub use process::{Startup, emergency_shutdown};
+pub(crate) use profile::with_login_path;
 pub use profile::{Profile, Settings, choice, configure, prefer, settings};
 pub use run::{Session, Wake};
 

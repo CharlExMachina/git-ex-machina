@@ -208,3 +208,30 @@ pub fn codex_chat(w: &World) {
 pub fn claude_chat(w: &World) {
     w.install_tool("claude", include_str!("agents/claude.sh"));
 }
+
+/// Installs a signed-in Claude Code that resolves conflicts: it keeps both sides of each, then
+/// asks to run `cargo check`, which lasts until [`finish_check`].
+pub fn claude_resolver(w: &World) {
+    let fifo = w.env().home.join(CHECK);
+    if !fifo.exists() {
+        let made = std::process::Command::new("mkfifo").arg(&fifo).status();
+        assert!(made.is_ok_and(|s| s.success()), "mkfifo {}", fifo.display());
+    }
+    w.install_tool("claude", include_str!("agents/resolver.sh"));
+}
+
+/// Where [`claude_resolver`]'s `cargo check` waits for its end: a FIFO in the world's home.
+const CHECK: &str = ".agent-check";
+
+/// Ends the `cargo check` that [`claude_resolver`] was allowed to run.
+pub fn finish_check(w: &World) {
+    let fifo = w.env().home.join(CHECK);
+    // Opening a FIFO to write waits for its reader: give up, loudly, if the agent never comes.
+    let (done, wait) = std::sync::mpsc::channel();
+    std::thread::spawn(move || done.send(std::fs::write(&fifo, "done\n")).ok());
+    match wait.recv_timeout(std::time::Duration::from_secs(20)) {
+        Ok(Ok(())) => {}
+        Ok(Err(e)) => panic!("end the agent's check: {e}"),
+        Err(_) => panic!("the agent never waited on its check"),
+    }
+}
