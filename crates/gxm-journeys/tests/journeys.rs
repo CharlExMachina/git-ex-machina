@@ -71,9 +71,19 @@ fn update_app() {
 }
 
 #[test]
+fn agents_settings() {
+    journey("agents_settings");
+}
+
+#[test]
 fn every_journey_is_tested() {
     let tested = include_str!("journeys.rs");
     for j in catalog::all() {
         assert!(tested.contains(&format!("fn {}()", j.name)), "journey {:?} has no test in tests/journeys.rs", j.name);
     }
+}
+
+#[test]
+fn agent_conversation() {
+    journey("agent_conversation");
 }

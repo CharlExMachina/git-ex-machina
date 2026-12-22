@@ -264,6 +264,15 @@ pub const SETTINGS_STATUS: &str = "settings-status";
 pub const SETTINGS_NOTICE: &str = "settings-notice";
 /// The section's content.
 pub const SETTINGS_PAGE: &str = "settings-page";
+/// Settings › Agents with no agent harness installed: how to add one.
+pub const AGENTS_EMPTY: &str = "agents-empty";
+/// An agent profile's account in its editor: whether it's signed in, and the provider's own
+/// sign-in command for it.
+pub const AGENT_ACCOUNT: &str = "agent-account";
+/// The profile editor's model and effort, with what the provider's catalog says about them.
+pub const AGENT_MODELS: &str = "agent-models";
+/// The profile editor's buttons, with why one is held off or what forgetting keeps.
+pub const AGENT_PROFILE_ACTIONS: &str = "agent-profile-actions";
 
 /// A section in the dialog's sidebar: `settings-section-pull-requests`.
 pub fn settings_section(title: &str) -> String {

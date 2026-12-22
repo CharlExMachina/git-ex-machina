@@ -3,7 +3,7 @@
 
 use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD;
-use crypto_box::SecretKey;
+use dryoc::dryocbox::{StackKeyPair, VecBox};
 use jiff::Timestamp;
 use serde_json::{Value, json};
 
@@ -14,8 +14,8 @@ use super::rest::{Answer, created, done, invalid, not_found, ok};
 
 /// The key the world's repositories seal secrets with. Fixed, so a world is deterministic; it
 /// only has to prove the app sealed for this key.
-fn key() -> SecretKey {
-    SecretKey::from([0x42; 32])
+fn key() -> StackKeyPair {
+    StackKeyPair::from_secret_key([0x42; 32].into())
 }
 
 pub const KEY_ID: &str = "3380204578043523366";
@@ -61,13 +61,17 @@ pub(super) fn answer(
             ok(json!({ "total_count": secrets.len(), "secrets": secrets }))
         }
         ("GET", [_, "secrets", "public-key"]) => {
-            ok(json!({ "key_id": KEY_ID, "key": STANDARD.encode(key().public_key().as_bytes()) }))
+            ok(json!({ "key_id": KEY_ID, "key": STANDARD.encode(&key().public_key) }))
         }
         ("PUT", [scope, "secrets", name]) => {
             if body["key_id"].as_str() != Some(KEY_ID) {
                 return invalid("key_id doesn't match the repository's public key");
             }
-            let opened = STANDARD.decode(text("encrypted_value")).ok().and_then(|sealed| key().unseal(&sealed).ok());
+            let opened = STANDARD
+                .decode(text("encrypted_value"))
+                .ok()
+                .and_then(|sealed| VecBox::from_sealed_bytes(&sealed).ok())
+                .and_then(|sealed| sealed.open_to_vec(&key()).ok());
             let Some(value) = opened.and_then(|v| String::from_utf8(v).ok()) else {
                 return invalid("encrypted_value isn't sealed with the repository's public key");
             };

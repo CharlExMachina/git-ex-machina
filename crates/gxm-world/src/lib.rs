@@ -117,6 +117,31 @@ impl World {
         gxm_core::auth::sign_out(&self.env).unwrap_or_else(|e| fail("sign Ana out", e));
     }
 
+    /// Puts an executable `name` on the world's tool path (`~/.local/bin`), running `script`
+    /// (a `#!/bin/sh` script), replacing any there: how a world installs a command-line tool.
+    pub fn install_tool(&self, name: &str, script: &str) -> PathBuf {
+        let bin = self.env.home.join(".local/bin");
+        std::fs::create_dir_all(&bin).unwrap_or_else(|e| fail("make ~/.local/bin", e));
+        let path = bin.join(name);
+        // Written aside and moved in, so a run of the old one never reads half the new one.
+        let fresh = bin.join(format!(".{name}.new"));
+        // Running tests fork concurrently. If a fork inherits a write handle on this file,
+        // Linux can refuse the next exec with ETXTBSY even after we close our own handle.
+        let mut writer = std::process::Command::new("/bin/sh")
+            .args(["-c", r#"cat > "$0" && chmod 755 "$0""#])
+            .arg(&fresh)
+            .stdin(std::process::Stdio::piped())
+            .spawn()
+            .unwrap_or_else(|e| fail("start tool installer", e));
+        if let Some(mut input) = writer.stdin.take() {
+            std::io::Write::write_all(&mut input, script.as_bytes()).unwrap_or_else(|e| fail("write tool", e));
+        }
+        let status = writer.wait().unwrap_or_else(|e| fail("install tool", e));
+        assert!(status.success(), "install {name}: {status}");
+        std::fs::rename(&fresh, &path).unwrap_or_else(|e| fail(&format!("install {name}"), e));
+        path
+    }
+
     /// What the world's app runs from, which an update replaces: `~/Applications/`[`INSTALLED`].
     pub fn installed(&self) -> PathBuf {
         self.env.home.join("Applications").join(INSTALLED)
