@@ -387,6 +387,23 @@ pub const RESOLVE_RESULT: &str = "resolve-result";
 pub const RESOLVE_EDITED: &str = "resolve-edited";
 pub const RESOLVE_RESET: &str = "resolve-reset";
 pub const MARK_RESOLVED: &str = "mark-resolved";
+/// Puts back what the person had for a conflict before someone else changed it.
+pub const RESOLVE_USE_MINE: &str = "resolve-use-mine";
+/// What's to be said about the conflict shown before its sides: it changed outside the window,
+/// its file was deleted, a result lost its place, a lockfile can be written again.
+pub const RESOLVE_NOTICE: &str = "resolve-notice";
+/// A conflicted file someone deleted: write it again, or let the merge delete it.
+pub const RESOLVE_PUT_BACK: &str = "resolve-put-back";
+pub const RESOLVE_LET_DELETE: &str = "resolve-let-delete";
+/// The person has what they need of the results that lost their place in the file.
+pub const RESOLVE_LET_GO: &str = "resolve-let-go";
+/// Has its tool write a conflicted lockfile again.
+pub const RESOLVE_REWRITE: &str = "resolve-rewrite";
+/// A file changed besides the conflicts: what changed, and whether the merge takes it.
+pub const RESOLVE_CHANGE: &str = "resolve-change";
+pub const RESOLVE_INCLUDE: &str = "resolve-include";
+pub const RESOLVE_LEAVE: &str = "resolve-leave";
+pub const RESOLVE_LEAVE_ALL: &str = "resolve-leave-all";
 /// `Why main changed this: #129 …`.
 pub const RESOLVE_WHY: &str = "resolve-why";
 /// The strip down the right edge, a tick per conflict.
@@ -395,10 +412,14 @@ pub const RESOLVE_FOOTER: &str = "resolve-footer";
 pub const ABORT_MERGE: &str = "abort-merge";
 /// `2 conflicts left`.
 pub const RESOLVE_LEFT: &str = "resolve-left";
+/// Shows the next thing to look at before the merge can be committed.
+pub const RESOLVE_LOOK: &str = "resolve-look";
+/// Where the merge is pushed, and the earlier commits that go with it.
+pub const RESOLVE_PUSHES: &str = "resolve-pushes";
 pub const COMMIT_MERGE: &str = "commit-merge";
 /// What went wrong last: the merge wouldn't start, a write, the commit or the push failed.
 pub const RESOLVE_ERROR: &str = "resolve-error";
-/// Dismisses a merge that wouldn't start.
+/// Dismisses a merge that wouldn't start, is over, or is committed and not pushed.
 pub const RESOLVE_CLOSE: &str = "resolve-close";
 /// The agent at work: who, how many, since when, its latest event, and Stop.
 pub const AGENT_STATUS: &str = "agent-status";
@@ -407,6 +428,11 @@ pub const AGENT_STOP: &str = "agent-stop";
 /// A conflicted file in the resolve window's sidebar, by its path.
 pub fn resolve_file(path: &str) -> String {
     format!("resolve-file-{}", sanitize(path))
+}
+
+/// A file changed besides the conflicts, in the resolve window's sidebar, by its path.
+pub fn resolve_changed(path: &str) -> String {
+    format!("resolve-changed-{}", sanitize(path))
 }
 
 /// A conflict in the resolve window, counting every file's from 0.

@@ -6,7 +6,7 @@ use std::sync::Arc;
 
 use gxm_core::forge::{self, Forge};
 use gxm_core::remote::Remote;
-use gxm_core::resolve::{Side, Target, merge};
+use gxm_core::resolve::{By, Side, Target, merge};
 use gxm_world::World;
 use gxm_world::hub;
 
@@ -52,7 +52,7 @@ fn ana_merges_main_into_118_aborts_then_resolves_and_pushes() {
         ("src/theme/motion.rs", 10, Some("mod springs")),
     ];
     assert_eq!(places, want.map(|(p, l, s)| (p.to_owned(), l, s.map(str::to_owned))));
-    assert_eq!(merge.head, head);
+    assert_eq!(merge.began.head, head);
     // Main's side of the first came with #129; the others with a commit straight on main.
     let (_, cache) = merge.conflict(0).unwrap_or_else(|| panic!("a first conflict"));
     let why = cache.why.as_ref().unwrap_or_else(|| panic!("why main changed cache.rs"));
@@ -72,7 +72,7 @@ fn ana_merges_main_into_118_aborts_then_resolves_and_pushes() {
     let again = merge::begin(env, &t, None).unwrap_or_else(|e| panic!("begin again: {e}"));
     assert_eq!(again.total(), 4);
 
-    merge::abort(env, &t, &merge.head).unwrap_or_else(|e| panic!("abort: {e}"));
+    assert_eq!(merge::abort(env, &t, &merge), Ok(Vec::new()));
     assert_eq!(w.git(&t.worktree, &["status", "--porcelain"]), "");
     assert_eq!(w.git(&t.worktree, &["rev-parse", "HEAD"]).trim(), head);
 
@@ -80,13 +80,15 @@ fn ana_merges_main_into_118_aborts_then_resolves_and_pushes() {
     let mut merge = merge::begin(env, &t, None).unwrap_or_else(|e| panic!("begin: {e}"));
     for n in 0..merge.total() {
         let c = merge.conflict_mut(n).unwrap_or_else(|| panic!("conflict {n}"));
-        c.resolution =
-            Some(gxm_core::resolve::Resolution { text: c.side(Side::Both), by: gxm_core::resolve::By::Hand });
+        c.resolve(c.side(Side::Both), By::Side(Side::Both));
     }
-    assert!(merge::commit_and_push(env, &t, &merge.files).is_err(), "nothing written yet: markers are still there");
-    merge::write(env, &t, &merge.files).unwrap_or_else(|e| panic!("write: {e}"));
-    merge::commit_and_push(env, &t, &merge.files).unwrap_or_else(|e| panic!("commit and push: {e:?}"));
+    assert!(merge::commit(env, &t, &merge).is_err(), "nothing is saved yet: markers are still there");
+    let saved = merge::sync(env, &t, &merge).unwrap_or_else(|e| panic!("save: {}", e.why()));
+    assert_eq!((saved.changes, saved.elsewhere), (vec![], vec![]));
+    let done = merge::commit(env, &t, &merge).unwrap_or_else(|e| panic!("commit: {}", e.why()));
+    merge::push(env, &t, &merge.began.remote, &done.commit).unwrap_or_else(|e| panic!("push: {e}"));
     let pushed = w.remote_head("github.com", "studio", "atlas-web", "perf/avatar-loading");
+    assert_eq!(pushed, done.commit);
     let parents = w.git(&w.remote("github.com", "studio", "atlas-web"), &["rev-list", "--parents", "-n", "1", &pushed]);
     let main = w.remote_head("github.com", "studio", "atlas-web", "main");
     assert_eq!(parents.split_whitespace().collect::<Vec<_>>(), [pushed.as_str(), head.as_str(), main.as_str()]);

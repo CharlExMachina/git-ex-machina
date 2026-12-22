@@ -116,6 +116,12 @@ pub fn has_markers(text: &str) -> bool {
     text.split_inclusive('\n').any(|l| is_marker(l, '<') || is_marker(l, '>'))
 }
 
+/// Whether any line of a file that has no conflict looks like one of git's markers, the divider
+/// included: a seven-letter Markdown title underlined, say.
+pub fn has_lookalikes(text: &str) -> bool {
+    text.split_inclusive('\n').any(|l| ['<', '|', '=', '>'].iter().any(|m| is_marker(l, *m)))
+}
+
 /// Lines in `text`, counting a last line without its newline.
 pub fn line_count(text: &str) -> usize {
     text.split_inclusive('\n').count()
@@ -185,6 +191,7 @@ mod tests {
         assert!(!has_conflicts(stray));
         assert!(has_markers(stray), "but it still looks unfinished");
         assert!(!has_markers("=======\n"), "a lone rule is text");
+        assert!(has_lookalikes("Welcome\n=======\n") && !has_lookalikes("Hello\n=====\n"));
         let crlf = "<<<<<<< HEAD\r\nours\r\n=======\r\ntheirs\r\n>>>>>>> main\r\n";
         let [h] = conflicts(crlf).try_into().unwrap();
         assert_eq!(h.ours, "ours\r\n");

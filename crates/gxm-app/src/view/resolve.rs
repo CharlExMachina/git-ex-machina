@@ -1,13 +1,14 @@
 //! The resolve-conflicts window: the title bar with its progress, the conflicted files down the
-//! left with their conflicts, the conflict shown in the middle ([`super::resolve_panes`]), a
-//! tick per conflict down the right edge, and Abort merge and Commit merge & push at the foot.
+//! left with their conflicts and what else changed ([`super::resolve_changes`]), the conflict
+//! shown in the middle ([`super::resolve_panes`]), a tick per conflict down the right edge, and
+//! Abort merge and Commit merge & push at the foot.
 //! While the coding agent works, a strip under the title bar says so.
 
 use gxm_core::resolve::flow::{Agent, Phase};
-use gxm_core::resolve::{By, Merge};
+use gxm_core::resolve::{By, Conflict, File, Merge};
 use rune::{Cx, El, ScrollSpec, col, icon, row, text};
 
-use super::resolve_panes;
+use super::{resolve_changes, resolve_panes};
 use crate::icons;
 use crate::keys;
 use crate::resolve_window::ResolveWindow;
@@ -21,7 +22,11 @@ pub fn window(s: &ResolveWindow, cx: &mut Cx<ResolveWindow>) -> El {
     let Some(target) = &s.flow.target else { return root };
     let root = root.child(title_bar(s, &t));
     let body = match (&s.flow.phase, &s.flow.merge) {
-        (Phase::Failed(why), _) => failed(&t, why),
+        (Phase::Failed(why), _) => message(&t, "The merge didn't start", why),
+        (Phase::Over(why), _) => message(&t, "This merge is over", why),
+        (Phase::Committed { unseen, .. }, _) if !unseen.is_empty() => {
+            resolve_changes::added(&t, unseen).grow(1.0).min_h(0.0)
+        }
         (_, Some(m)) => row()
             .w_full()
             .grow(1.0)
@@ -37,7 +42,7 @@ pub fn window(s: &ResolveWindow, cx: &mut Cx<ResolveWindow>) -> El {
         ),
     };
     let mut root = root.children(agent_strip(s, &t)).child(body);
-    if let Some(m) = &s.flow.merge {
+    if let Some(m) = s.flow.merge.as_ref().filter(|_| !matches!(s.flow.phase, Phase::Over(_))) {
         root = root.child(footer(s, &t, m));
     }
     root
@@ -84,20 +89,33 @@ fn title_bar(s: &ResolveWindow, t: &Theme) -> El {
     bar
 }
 
-fn failed(t: &Theme, why: &str) -> El {
+/// Why there's nothing to resolve here, and Close.
+fn message(t: &Theme, title: &str, why: &str) -> El {
     col()
         .w_full()
         .grow(1.0)
         .center()
         .gap(12.0)
         .padding(40.0)
-        .child(text("The merge didn't start").font(ty::TITLE).color(t.ink))
+        .child(text(title.to_owned()).font(ty::TITLE).color(t.ink))
         .child(text(why.to_owned()).key(keys::RESOLVE_ERROR).font(ty::BODY).color(t.ink_muted).wrap())
-        .child(
-            ui::button(t, Variant::Secondary, None, "Close", None)
-                .key(keys::RESOLVE_CLOSE)
-                .on_press_tx(|s: &mut ResolveWindow, tx| s.send(Event::Close, Some(tx))),
-        )
+        .child(close(t))
+}
+
+fn close(t: &Theme) -> El {
+    ui::button(t, Variant::Secondary, None, "Close", None)
+        .key(keys::RESOLVE_CLOSE)
+        .on_press_tx(|s: &mut ResolveWindow, tx| s.send(Event::Close, Some(tx)))
+}
+
+/// Where a conflict stands, as its dot and tick show it: open, resolved but still to be looked
+/// at, or settled.
+fn stands(t: &Theme, f: &File, i: usize, c: &Conflict) -> rune::Color {
+    match () {
+        () if f.conflict_settled(i) => t.added,
+        () if c.resolution.is_some() => t.accent,
+        () => t.removed,
+    }
 }
 
 /// How long ago, for the agent's strip: `12s ago`, `3m ago`.
@@ -160,14 +178,21 @@ fn agent_strip(s: &ResolveWindow, t: &Theme) -> Option<El> {
 }
 
 /// Every conflicted file, with what's left in it, and its conflicts under it: the line, then
-/// what it sits in. Lockfiles written again, and files to resolve elsewhere, at the end.
+/// what it sits in. Files to resolve elsewhere, and what else changed, at the end.
 fn sidebar(s: &ResolveWindow, t: &Theme, m: &Merge) -> El {
     let mut list =
         col().w_full().px(10.0).pt(12.0).pb(12.0).gap(2.0).child(ui::label(t, "Conflicted files").mb(6.0).ml(6.0));
     let mut n = 0;
     for file in &m.files {
         let open = file.open();
-        let state = if open == 0 {
+        let settled = file.answered() && (0..file.conflicts.len()).all(|i| file.conflict_settled(i));
+        let state = if open == 0 && !settled {
+            row()
+                .gap(5.0)
+                .center_y()
+                .child(rune::el().size(6.0, 6.0).radius(3.0).fill(t.accent))
+                .child(text("to look at").font(ty::CAPTION).color(t.accent))
+        } else if open == 0 {
             row()
                 .gap(4.0)
                 .center_y()
@@ -192,8 +217,8 @@ fn sidebar(s: &ResolveWindow, t: &Theme, m: &Merge) -> El {
                 .child(state),
         );
         for (i, c) in file.conflicts.iter().enumerate() {
-            let here = n == s.flow.current;
-            let dot = if c.resolution.is_some() { t.added } else { t.removed };
+            let here = n == s.flow.current && s.flow.looking.is_none();
+            let dot = stands(t, file, i, c);
             let at = n;
             let mut line = row()
                 .key(keys::resolve_conflict(n))
@@ -216,25 +241,25 @@ fn sidebar(s: &ResolveWindow, t: &Theme, m: &Merge) -> El {
                 )
                 .on_press_tx(move |s: &mut ResolveWindow, tx| s.send(Event::Go(at), Some(tx)));
             if let Some(r) = &c.resolution {
-                if r.by == By::Agent {
-                    line = line.child(text("agent").font(ty::CAPTION).color(t.agent()));
+                line = match r.by {
+                    By::Agent => line.child(text("agent").font(ty::CAPTION).color(t.agent())),
+                    By::Tool => line.child(text("tool").font(ty::CAPTION).color(t.ink_faint)),
+                    By::Outside => line.child(text("outside").font(ty::CAPTION).color(t.ink_faint)),
+                    By::Side(_) | By::Hand => line,
+                };
+                if file.conflict_settled(i) {
+                    line = line.child(icon(&icons::CHECK, 12.0).color(t.added));
                 }
-                line = line.child(icon(&icons::CHECK, 12.0).color(t.added));
             }
             line = if here { line.fill(t.raised).box_shadow(t.ring_here()) } else { line.hover(t.control_hover) };
             list = list.child(line);
             n += 1;
         }
     }
-    for r in &m.regenerated {
-        list = list.child(side_note(t, &r.path, &format!("base's, written again with {}", r.with), true));
+    for e in &m.elsewhere {
+        list = list.child(elsewhere(t, &e.path, &format!("Resolve it in a terminal: {}", e.why)));
     }
-    for (path, tool) in &m.lockfiles {
-        list = list.child(side_note(t, path, &format!("a lockfile: {tool} isn't installed to write it again"), false));
-    }
-    for path in &m.elsewhere {
-        list = list.child(side_note(t, path, "can't be shown here: resolve it in a terminal", false));
-    }
+    list = list.children(resolve_changes::section(s, t, m));
     let hint = row()
         .w_full()
         .px(16.0)
@@ -253,9 +278,8 @@ fn sidebar(s: &ResolveWindow, t: &Theme, m: &Merge) -> El {
         .child(hint)
 }
 
-/// A file the sidebar lists without conflicts to walk: a lockfile, or one to resolve elsewhere.
-fn side_note(t: &Theme, path: &str, note: &str, done: bool) -> El {
-    let glyph = if done { icon(&icons::CHECK, 12.0).color(t.added) } else { icon(&icons::X, 12.0).color(t.accent) };
+/// A conflicted file the window can't show, and why.
+fn elsewhere(t: &Theme, path: &str, note: &str) -> El {
     col()
         .key(keys::resolve_file(path))
         .w_full()
@@ -267,7 +291,7 @@ fn side_note(t: &Theme, path: &str, note: &str, done: bool) -> El {
                 .gap(8.0)
                 .center_y()
                 .child(text(path.to_owned()).font(ty::MONO_SM).color(t.ink).truncate().grow(1.0).min_w(0.0))
-                .child(glyph),
+                .child(icon(&icons::X, 12.0).color(t.accent)),
         )
         .child(text(note.to_owned()).font(ty::CAPTION).color(t.ink_faint).wrap())
 }
@@ -289,8 +313,8 @@ fn minimap(s: &ResolveWindow, t: &Theme, m: &Merge) -> El {
     let mut ticks = col().gap(8.0).center();
     let mut n = 0;
     for file in &m.files {
-        for c in &file.conflicts {
-            let color = if c.resolution.is_some() { t.added } else { t.removed };
+        for (i, c) in file.conflicts.iter().enumerate() {
+            let color = stands(t, file, i, c);
             let (w, h) = if n == s.flow.current { (10.0, 6.0) } else { (6.0, 3.0) };
             let at = n;
             ticks = ticks.child(
@@ -307,75 +331,109 @@ fn minimap(s: &ResolveWindow, t: &Theme, m: &Merge) -> El {
     strip
 }
 
-/// Abort merge, with what it does; then what's left, and Commit merge & push.
+/// Abort merge, with what it does; then what's left, and Commit merge & push. Once it's
+/// committed: Close, and Push.
 fn footer(s: &ResolveWindow, t: &Theme, m: &Merge) -> El {
     let f = &s.flow;
-    let aborting = matches!(f.phase, Phase::Aborting(_));
-    let help = "git merge --abort: the worktree goes back to its last commit";
-    let abort = if f.editable() {
+    let committed = matches!(f.phase, Phase::Committed { .. });
+    let changed = !m.changes.is_empty();
+    let (first, does) = match &f.phase {
+        Phase::Committed { pushing: None, .. } => (close(t), "leaves the merge committed here, and not pushed"),
+        _ if committed => (ui::button_disabled(t, None, "Close").key(keys::RESOLVE_CLOSE), ""),
+        _ if changed => (abort(s, t), "puts the worktree back; tracked files changed since then go in a stash"),
+        _ => (abort(s, t), "puts the worktree back exactly as it was"),
+    };
+    let mut foot = col().w_full();
+    if let Some(e) = &f.error {
+        foot = foot.child(row().w_full().px(20.0).pt(10.0).child(
+            text(e.clone()).key(keys::RESOLVE_ERROR).font(ty::CAPTION).color(t.removed).wrap().grow(1.0).min_w(0.0),
+        ));
+    }
+    let mut line = row()
+        .w_full()
+        .px(20.0)
+        .py(12.0)
+        .gap(12.0)
+        .center_y()
+        .child(first)
+        .child(text(does).font(ty::CAPTION).color(t.ink_faint).truncate().min_w(0.0))
+        .child(rune::el().grow(1.0));
+    if !committed {
+        let (left, ink) = left(s, t, m);
+        line = line.child(text(left).key(keys::RESOLVE_LEFT).font(ty::CAPTION_STRONG).color(ink));
+        if m.open() == 0 && f.editable() && !m.todo(0).is_empty() {
+            line = line.child(
+                ui::button(t, Variant::Secondary, None, "Show next", None)
+                    .key(keys::RESOLVE_LOOK)
+                    .help("The next thing to look at before the merge can be committed")
+                    .on_press_tx(|s: &mut ResolveWindow, tx| s.send(Event::Next, Some(tx))),
+            );
+        }
+    }
+    let also = m.began.unpushed.len();
+    if also > 0 {
+        line = line.child(
+            text(format!("also pushes {}", plural(also, "earlier commit")))
+                .key(keys::RESOLVE_PUSHES)
+                .font(ty::CAPTION)
+                .color(t.ink_muted)
+                .help(m.began.unpushed.join("\n")),
+        );
+    }
+    foot.key(keys::RESOLVE_FOOTER)
+        .fill(t.chrome)
+        .border_sides([1.0, 0.0, 0.0, 0.0], t.line)
+        .border_layout()
+        .child(line.child(commit(s, t, m)))
+}
+
+fn abort(s: &ResolveWindow, t: &Theme) -> El {
+    if s.flow.editable() {
         ui::button(t, Variant::Secondary, None, "Abort merge", None)
             .on_press_tx(|s: &mut ResolveWindow, tx| s.send(Event::Abort, Some(tx)))
-    } else if aborting {
+    } else if matches!(s.flow.phase, Phase::Aborting(_)) {
         ui::button_in(t, Variant::Secondary, None, "Aborting…", None, true).disabled(true)
     } else {
         ui::button_disabled(t, None, "Abort merge")
     }
     .key(keys::ABORT_MERGE)
-    .help(help);
-    let open = m.open();
-    let left = match open {
-        0 if m.elsewhere.is_empty() => "No conflicts left".to_owned(),
-        0 => plural(m.elsewhere.len(), "file") + " to resolve elsewhere",
-        n => format!("{} left", plural(n, "conflict")),
-    };
-    let committed = matches!(f.phase, Phase::Committed(_));
-    let busy = matches!(f.phase, Phase::Committing(_) | Phase::Committed(Some(_)));
-    let label = match f.phase {
-        Phase::Committing(_) => "Committing…",
-        Phase::Committed(Some(_)) => "Pushing…",
-        Phase::Committed(None) => "Push again",
-        _ => "Commit merge & push",
-    };
-    let mut commit = ui::button_in(t, Variant::Primary, Some(&icons::PUSH), label, None, busy).key(keys::COMMIT_MERGE);
-    commit = if committed && !busy {
-        commit
-            .help("The merge is committed: push it")
-            .on_press_tx(|s: &mut ResolveWindow, tx| s.send(Event::Push, Some(tx)))
-    } else if f.committable() {
-        let branch = f.target.as_ref().map(|t| t.branch.clone()).unwrap_or_default();
-        commit
-            .help(format!("Commit the merge and push {branch}"))
-            .on_press_tx(|s: &mut ResolveWindow, tx| s.send(Event::Commit, Some(tx)))
-    } else if busy {
-        commit.disabled(true)
-    } else {
-        ui::button_disabled(t, Some(&icons::PUSH), label).key(keys::COMMIT_MERGE).help("Resolve every conflict first")
-    };
-    let mut foot = col().w_full();
-    if let Some(e) = &f.error {
-        foot = foot.child(
-            row()
-                .w_full()
-                .px(20.0)
-                .pt(10.0)
-                .child(text(e.clone()).key(keys::RESOLVE_ERROR).font(ty::CAPTION).color(t.removed).wrap()),
-        );
+    .help("git merge --abort: the worktree goes back to its last commit")
+}
+
+/// What's left before the merge can be committed.
+fn left(s: &ResolveWindow, t: &Theme, m: &Merge) -> (String, rune::Color) {
+    let look = m.todo(0).len();
+    match m.open() {
+        n if n > 0 => (format!("{} left", plural(n, "conflict")), t.ink_muted),
+        _ if s.edited() => ("Mark your edit resolved, or reset it".to_owned(), t.accent),
+        _ if !m.elsewhere.is_empty() => (plural(m.elsewhere.len(), "file") + " to resolve in a terminal", t.accent),
+        _ if look > 0 => (format!("No conflicts left · {look} to look at"), t.accent),
+        _ => ("No conflicts left".to_owned(), t.added),
     }
-    foot.key(keys::RESOLVE_FOOTER).fill(t.chrome).border_sides([1.0, 0.0, 0.0, 0.0], t.line).border_layout().child(
-        row()
-            .w_full()
-            .px(20.0)
-            .py(12.0)
-            .gap(12.0)
-            .center_y()
-            .child(abort)
-            .child(text("puts the worktree back exactly as it was").font(ty::CAPTION).color(t.ink_faint))
-            .child(rune::el().grow(1.0))
-            .child(text(left).key(keys::RESOLVE_LEFT).font(ty::CAPTION_STRONG).color(if open == 0 {
-                t.added
-            } else {
-                t.ink_muted
-            }))
-            .child(commit),
-    )
+}
+
+/// Commit merge & push; once it's committed, Push.
+fn commit(s: &ResolveWindow, t: &Theme, m: &Merge) -> El {
+    let f = &s.flow;
+    let at = |label: &str, busy: bool| ui::button_in(t, Variant::Primary, Some(&icons::PUSH), label, None, busy);
+    let to = f.target.as_ref().map(|t| format!("{}/{}", m.began.remote, t.branch)).unwrap_or_default();
+    match &f.phase {
+        Phase::Committing(_) => at("Committing…", true).disabled(true),
+        _ if f.about_to_commit() => at("Saving…", true).disabled(true),
+        Phase::Committed { pushing: Some(_), .. } => at("Pushing…", true).disabled(true),
+        Phase::Committed { commit, unseen, .. } => {
+            let short: String = commit.chars().take(7).collect();
+            at(if unseen.is_empty() { "Push again" } else { "Push" }, false)
+                .help(format!("Push {short}, and nothing after it, to {to}"))
+                .on_press_tx(|s: &mut ResolveWindow, tx| s.send(Event::Push, Some(tx)))
+        }
+        _ if f.committable() && !s.edited() => at("Commit merge & push", false)
+            .help(format!("Commit the merge, and push that commit to {to}"))
+            .on_press_tx(|s: &mut ResolveWindow, tx| s.send(Event::Commit, Some(tx))),
+        _ => {
+            let why = if m.open() > 0 { "Resolve every conflict first" } else { "Look at what's left first" };
+            ui::button_disabled(t, Some(&icons::PUSH), "Commit merge & push").help(why)
+        }
+    }
+    .key(keys::COMMIT_MERGE)
 }

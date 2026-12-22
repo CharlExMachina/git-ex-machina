@@ -100,7 +100,7 @@ pub fn build(target: &Target, merge: &Merge) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::resolve::{By, File, Resolution, WhyPull};
+    use crate::resolve::{By, File, WhyPull};
 
     #[test]
     fn the_prompt_names_each_open_conflict_both_sides_and_why() {
@@ -130,15 +130,8 @@ mod tests {
             }),
         });
         let mut done = File::parse("src/other.rs", "<<<<<<< HEAD\na\n=======\nb\n>>>>>>> x\n");
-        done.conflicts[0].resolution = Some(Resolution { text: "a\n".to_owned(), by: By::Hand });
-        let merge = Merge {
-            head: "h".to_owned(),
-            base_commit: "b".to_owned(),
-            files: vec![done, file],
-            regenerated: Vec::new(),
-            lockfiles: Vec::new(),
-            elsewhere: Vec::new(),
-        };
+        done.conflicts[0].resolve("a\n".to_owned(), By::Hand);
+        let merge = Merge { files: vec![done, file], ..Merge::default() };
         let p = build(&target, &merge);
         for want in [
             "`origin/main` (`main`, just fetched) is being merged into `perf/avatar-loading`, the branch of pull request #118 \"Load avatars in parallel\"",

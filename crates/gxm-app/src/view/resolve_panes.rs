@@ -3,10 +3,11 @@
 //! offers; the result, editable; and why the base changed these lines.
 
 use gxm_core::resolve::flow::Agent;
-use gxm_core::resolve::{Conflict, File, Merge, Side, Target, Why, markers};
+use gxm_core::resolve::{By, Conflict, File, Merge, Side, Target, Why, markers};
 use gxm_core::time;
 use rune::{El, ScrollSpec, col, row, text, text_input};
 
+use super::{resolve_changes, resolve_notices};
 use crate::icons;
 use crate::keys;
 use crate::resolve_window::ResolveWindow;
@@ -16,11 +17,17 @@ use gxm_core::resolve::Event;
 
 pub fn centre(s: &ResolveWindow, t: &Theme, m: &Merge) -> El {
     let Some(target) = &s.flow.target else { return col() };
+    if let Some(change) = s.flow.inspected() {
+        return resolve_changes::pane(s, t, change);
+    }
     let n = s.flow.current;
     let Some((f, c)) = m.conflict(n) else {
-        return col()
-            .center()
-            .child(text("Nothing to resolve: main merged cleanly.").font(ty::BODY).color(t.ink_muted));
+        let said = if m.elsewhere.is_empty() {
+            format!("Nothing to resolve: {} merged cleanly.", target.base)
+        } else {
+            "None of these conflicts can be shown here: resolve them in a terminal.".to_owned()
+        };
+        return col().center().child(text(said).font(ty::BODY).color(t.ink_muted));
     };
     let i = f.conflicts.iter().position(|x| std::ptr::eq(x, c)).unwrap_or(0);
     let panes = row()
@@ -37,6 +44,7 @@ pub fn centre(s: &ResolveWindow, t: &Theme, m: &Merge) -> El {
             .min_h(0.0)
             .padding(16.0)
             .gap(12.0)
+            .children(resolve_notices::all(s, t, m, f, c))
             .child(panes)
             .child(result(s, t))
             .child(why(s, t, target, c)),
@@ -204,25 +212,12 @@ fn pane(s: &ResolveWindow, t: &Theme, target: &Target, f: &File, i: usize, c: &C
 fn result(s: &ResolveWindow, t: &Theme) -> El {
     let editable = s.flow.editable();
     let edited = s.edited();
-    let resolved =
-        s.flow.merge.as_ref().and_then(|m| m.conflict(s.flow.current)).is_some_and(|(_, c)| c.resolution.is_some());
+    let resolution = s.conflict().and_then(|c| c.resolution.as_ref());
     let marked = markers::has_markers(&s.result.text);
     let mut reset = ui::button(t, Variant::Ghost, Some(&icons::RESTART), "Reset", None).key(keys::RESOLVE_RESET);
-    reset = if editable && (edited || resolved) {
-        reset.help("Back to the conflict, markers and all").on_press_tx(|s: &mut ResolveWindow, tx| {
-            if s.edited()
-                && s.flow
-                    .merge
-                    .as_ref()
-                    .and_then(|m| m.conflict(s.flow.current))
-                    .is_some_and(|(_, c)| c.resolution.is_none())
-            {
-                // Only the pane changed: put back what it was filled with.
-                s.result = rune::TextEdit::new(s.filled.clone());
-            } else {
-                s.send(Event::Reset, Some(tx));
-            }
-        })
+    reset = if editable && (edited || resolution.is_some()) {
+        let help = if edited { "Drop this edit" } else { "Back to the conflict, markers and all" };
+        reset.help(help).on_press_tx(|s: &mut ResolveWindow, tx| s.send(Event::Reset, Some(tx)))
     } else {
         ui::button_disabled(t, Some(&icons::RESTART), "Reset").key(keys::RESOLVE_RESET)
     };
@@ -234,7 +229,7 @@ fn result(s: &ResolveWindow, t: &Theme) -> El {
     } else {
         ui::button(t, Variant::Primary, None, label, None)
             .key(keys::MARK_RESOLVED)
-            .help("Resolve it with this, and go to the next open conflict")
+            .help("Resolve it with this, and go to the next one to look at")
             .on_press_tx(|s: &mut ResolveWindow, tx| s.send(Event::Resolve(s.result.text.clone()), Some(tx)))
     };
     let mut head = row()
@@ -246,8 +241,15 @@ fn result(s: &ResolveWindow, t: &Theme) -> El {
         .border_sides([0.0, 0.0, 1.0, 0.0], t.line)
         .border_layout()
         .child(ui::label(t, "Result"));
+    let from = resolution.filter(|r| !r.by.person()).map(|r| match r.by {
+        By::Agent => ("written by your agent", t.agent()),
+        By::Tool => ("written by its tool", t.accent),
+        By::Outside | By::Hand | By::Side(_) => ("changed outside this window", t.accent),
+    });
     if edited {
         head = head.child(text("edited").key(keys::RESOLVE_EDITED).font(ty::CAPTION_STRONG).color(t.accent));
+    } else if let Some((said, ink)) = from {
+        head = head.child(text(said).font(ty::CAPTION).color(ink));
     }
     head = head.child(rune::el().grow(1.0)).child(reset).child(mark);
     let field = text_input(&s.result, ty::MONO)

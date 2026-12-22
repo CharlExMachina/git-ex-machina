@@ -11,8 +11,7 @@ use gxm_core::env::Env;
 use gxm_core::forge;
 use gxm_core::harness::{self, Event as AgentEvent, Harness, RuntimeMode, Session, Start};
 use gxm_core::remote::Remote;
-use gxm_core::resolve::merge::{self, NotPushed};
-use gxm_core::resolve::{By, Effect, Event, File, Flow, Merge, Target, flow};
+use gxm_core::resolve::{Conflict, Effect, Event, Flow, Target, flow};
 use rune::{AppSpec, Key, KeyEvent, Latest, TextEdit, Tx, Waker, WindowHandle};
 
 use crate::tag_window::Mailbox;
@@ -56,15 +55,12 @@ pub struct ResolveLink {
     pub window: Arc<OnceLock<WindowHandle>>,
 }
 
-/// The machine's work off the UI thread, each answer with the attempt that asked.
+/// The machine's work off the UI thread.
 #[derive(Default)]
 pub struct Jobs {
-    merge: Latest<(u64, Result<Merge, String>)>,
-    write: Latest<Result<(), String>>,
-    commit: Latest<(u64, Result<String, NotPushed>)>,
-    push: Latest<(u64, Result<(), String>)>,
-    abort: Latest<(u64, Result<(), String>)>,
-    reread: Latest<(u64, Result<Vec<File>, String>)>,
+    /// Its git and its files ([`Effect::run`]): the machine asks for one thing at a time, so no
+    /// answer is ever superseded.
+    git: Latest<Option<Event>>,
     /// The agent to use, and whether any is installed.
     agent: Latest<(Option<Harness>, bool)>,
     start: Latest<Result<Session, String>>,
@@ -72,25 +68,13 @@ pub struct Jobs {
 
 impl Jobs {
     fn set_waker(&self, waker: &Waker) {
-        self.merge.set_waker(waker.clone());
-        self.write.set_waker(waker.clone());
-        self.commit.set_waker(waker.clone());
-        self.push.set_waker(waker.clone());
-        self.abort.set_waker(waker.clone());
-        self.reread.set_waker(waker.clone());
+        self.git.set_waker(waker.clone());
         self.agent.set_waker(waker.clone());
         self.start.set_waker(waker.clone());
     }
 
     fn busy(&self) -> bool {
-        self.merge.is_pending()
-            || self.write.is_pending()
-            || self.commit.is_pending()
-            || self.push.is_pending()
-            || self.abort.is_pending()
-            || self.reread.is_pending()
-            || self.agent.is_pending()
-            || self.start.is_pending()
+        self.git.is_pending() || self.agent.is_pending() || self.start.is_pending()
     }
 }
 
@@ -147,9 +131,17 @@ impl ResolveWindow {
         self.result.text != self.filled
     }
 
-    /// Feeds `event` to the machine and carries out what it asks for.
+    /// The conflict in the panes.
+    pub fn conflict(&self) -> Option<&Conflict> {
+        self.flow.merge.as_ref()?.conflict(self.flow.current).map(|(_, c)| c)
+    }
+
+    /// Feeds `event` to the machine and carries out what it asks for. What's typed in the result
+    /// pane goes first, so nothing that happens next can lose it.
     pub fn send(&mut self, event: Event, tx: Option<&mut Tx>) {
         let mut tx = tx;
+        let typed = self.edited().then(|| self.result.text.clone());
+        flow::step(&mut self.flow, Event::Typed(typed));
         for effect in flow::step(&mut self.flow, event) {
             self.effect(effect, tx.as_deref_mut());
         }
@@ -165,35 +157,14 @@ impl ResolveWindow {
                     window.open();
                 }
             }
-            Effect::Merge(a, target) => {
-                let origin = self.origin.clone();
-                self.jobs.merge.request((env, target, origin), move |(env, target, origin)| {
-                    let forge = origin.and_then(|o| forge::connect(&env, &o).ok());
-                    (a, merge::begin(&env, &target, forge.as_deref()))
-                });
-            }
-            Effect::Write(target, files) => {
-                self.jobs.write.request((env, target, files), |(env, t, files)| merge::write(&env, &t, &files));
-            }
-            Effect::CommitAndPush(a, target, files) => {
-                self.jobs.commit.request((env, target, files), move |(env, t, files)| {
-                    (a, merge::commit_and_push(&env, &t, &files))
-                });
-            }
-            Effect::Push(a, target) => {
-                self.jobs.push.request((env, target), move |(env, t)| {
-                    let pushed = merge::push(&env, &t).map_err(|e| match e {
-                        NotPushed::Commit(why) | NotPushed::Push(why) => why,
-                    });
-                    (a, pushed)
-                });
-            }
-            Effect::Abort(a, target, head) => {
-                self.jobs.abort.request((env, target, head), move |(env, t, head)| (a, merge::abort(&env, &t, &head)));
-            }
-            Effect::Reread(a, target, files) => {
-                self.jobs.reread.request((env, target, files), move |(env, t, files)| {
-                    (a, merge::reread(&env, &t, &files, By::Agent))
+            Effect::Merge(..)
+            | Effect::Sync(..)
+            | Effect::Rewrite(..)
+            | Effect::Commit(..)
+            | Effect::Push(..)
+            | Effect::Abort(..) => {
+                self.jobs.git.request((env, effect, self.origin.clone()), |(env, work, origin)| {
+                    work.run(&env, || origin.and_then(|o| forge::connect(&env, &o).ok()))
                 });
             }
             Effect::StartAgent(target, prompt) => {
@@ -226,17 +197,15 @@ impl ResolveWindow {
         }
     }
 
-    /// The result pane, filled afresh with the conflict shown as it stands.
+    /// The result pane, filled afresh with the conflict shown as it stands, or with what was
+    /// typed for it. What already says the same keeps its caret.
     fn refill(&mut self) {
-        let text = self
-            .flow
-            .merge
-            .as_ref()
-            .and_then(|m| m.conflict(self.flow.current))
-            .map(|(_, c)| c.text().to_owned())
-            .unwrap_or_default();
-        self.result = TextEdit::new(text.clone());
-        self.filled = text;
+        let (stands, typed) = self.conflict().map(|c| (c.text().to_owned(), c.draft.clone())).unwrap_or_default();
+        let text = typed.unwrap_or_else(|| stands.clone());
+        if self.result.text != text {
+            self.result = TextEdit::new(text);
+        }
+        self.filled = stands;
     }
 
     /// Takes what the main window asked for and what finished off the UI thread. True when
@@ -253,28 +222,8 @@ impl ResolveWindow {
             self.send(Event::Open(target), Some(tx));
             changed = true;
         }
-        if let Some((a, m)) = self.jobs.merge.take() {
-            self.send(Event::Merged(a, m), Some(tx));
-            changed = true;
-        }
-        if let Some(wrote) = self.jobs.write.take() {
-            self.send(Event::Wrote(wrote), Some(tx));
-            changed = true;
-        }
-        if let Some((a, r)) = self.jobs.commit.take() {
-            self.send(Event::Committed(a, r), Some(tx));
-            changed = true;
-        }
-        if let Some((a, r)) = self.jobs.push.take() {
-            self.send(Event::Pushed(a, r), Some(tx));
-            changed = true;
-        }
-        if let Some((a, r)) = self.jobs.abort.take() {
-            self.send(Event::Aborted(a, r), Some(tx));
-            changed = true;
-        }
-        if let Some((a, r)) = self.jobs.reread.take() {
-            self.send(Event::Reread(a, r), Some(tx));
+        if let Some(answer) = self.jobs.git.take().flatten() {
+            self.send(answer, Some(tx));
             changed = true;
         }
         if let Some((found, installed)) = self.jobs.agent.take() {
@@ -375,6 +324,12 @@ pub fn app(link: ResolveLink) -> rune::App<ResolveWindow> {
         )
     })
     .init(move || ResolveWindow::new(Env::from_process(), init_link))
+    // Back from an editor or a terminal: what changed there shows before anything's pressed.
+    .on_focus(|s, focused, tx| {
+        if focused && s.shown {
+            s.send(Event::Look, Some(tx));
+        }
+    })
     .chrome(crate::CHROME)
     .font_smoothing(crate::FONT_SMOOTHING)
 }
@@ -383,10 +338,7 @@ pub fn app(link: ResolveLink) -> rune::App<ResolveWindow> {
 /// request. Returns the link the main window's state keeps.
 pub fn add_to<S: 'static>(main: &mut rune::App<S>) -> ResolveLink {
     let link = ResolveLink::default();
-    let window = app(link.clone()).on_close(|s: &mut ResolveWindow, _| {
-        s.shown = false;
-        flow::step(&mut s.flow, Event::Close);
-    });
+    let window = app(link.clone()).on_close(|s: &mut ResolveWindow, _| s.send(Event::Close, None));
     let hidden = rune::WindowOptions { visible: false, min_size: Some(MIN_SIZE), ..Default::default() };
     let spec = rune::WindowSpec::from_app(KEY, window).options(hidden);
     let (_, handle) = main.window(spec);

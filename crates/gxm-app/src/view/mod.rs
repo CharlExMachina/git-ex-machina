@@ -14,6 +14,8 @@ mod picker;
 mod pull;
 mod pull_parts;
 mod resolve;
+mod resolve_changes;
+mod resolve_notices;
 mod resolve_panes;
 mod settings;
 mod sheet;

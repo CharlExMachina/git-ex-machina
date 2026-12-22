@@ -1,34 +1,49 @@
 //! Resolving a pull request's conflicts with its base: its base, freshly fetched, is merged into
 //! its branch inside its worktree, so every conflict shows at once; each is resolved (by taking
 //! a side, by hand, or by the person's coding agent); then the merge is committed and pushed, or
-//! aborted, which puts the worktree back exactly as it was.
+//! aborted, which puts the worktree back as it was.
+//!
+//! It works on the person's behalf, so it never commits, pushes, aborts or overwrites anything
+//! they didn't see and choose: every step is checked against what the merge [`Began`] as.
 //!
 //! - [`markers`] reads git's conflict markers, [`scope`] names what a conflict sits in, and
-//!   [`File`] keeps a file's conflicts and what each was resolved with.
-//! - [`merge`] runs git: [`begin`](merge::begin), [`write`](merge::write),
-//!   [`commit_and_push`](merge::commit_and_push), [`abort`](merge::abort).
+//!   [`File`] keeps a file's conflicts and what each was resolved with, following them
+//!   ([`align`]) when someone changes the file.
+//! - [`merge`] runs git: [`begin`](merge::begin), [`sync`](merge::sync) (save, and see what
+//!   changed), [`commit`](merge::commit), [`push`](merge::push), [`abort`](merge::abort).
+//! - [`changes`] finds what else changed since the merge began, for the person to take or leave.
 //! - [`why`] finds the commits on the base that changed each conflict's lines, and their pull
-//!   requests; [`lockfile`] handles generated lockfiles.
+//!   requests; [`lockfile`] writes a generated lockfile again when it's asked to.
 //! - [`flow`] is the whole of it as a machine, and [`prompt`] what an agent is asked.
 //!
 //! Everything that runs git or reads files blocks, so the app runs it off the UI thread.
 
+mod align;
+pub mod began;
+pub mod changes;
+mod disk;
 pub mod file;
 pub mod flow;
+mod index;
 pub mod lockfile;
 pub mod markers;
 pub mod merge;
 pub mod prompt;
 pub mod scope;
+mod start;
 pub mod why;
 
 use std::path::PathBuf;
+use std::sync::Arc;
 
 use jiff::Timestamp;
 
-pub use file::File;
+pub use began::{Began, Elsewhere, Refused};
+pub use changes::{Change, Choice};
+pub use file::{File, Gone, Kept};
 pub use flow::{Agent, Effect, Event, Flow, Phase};
-pub use lockfile::Lockfile;
+pub use index::Entry;
+pub use lockfile::{Lockfile, Rewrite};
 pub use markers::Hunk;
 
 /// The pull request whose conflicts are resolved, and where.
@@ -66,12 +81,30 @@ pub struct Conflict {
     /// Why the base changed these lines, when its history says.
     pub why: Option<Why>,
     pub resolution: Option<Resolution>,
+    /// What stands in the file for it on disk, as last read or saved.
+    pub disk: String,
+    /// What the person has typed for it and not marked resolved yet.
+    pub draft: Option<String>,
+    /// What the person had for it when someone else changed it: theirs to put back or let go.
+    pub yours: Option<String>,
 }
 
 impl Conflict {
     /// What stands in the file for it: its resolution, or its markers.
     pub fn text(&self) -> &str {
         self.resolution.as_ref().map_or(self.hunk.raw.as_str(), |r| r.text.as_str())
+    }
+
+    /// Resolved, seen by the person, and nothing of theirs waiting to be dealt with.
+    pub fn settled(&self) -> bool {
+        self.resolution.as_ref().is_some_and(|r| r.seen) && self.yours.is_none() && self.draft.is_none()
+    }
+
+    /// The person resolves it with `text`, which settles it.
+    pub fn resolve(&mut self, text: String, by: By) {
+        self.resolution = Some(Resolution { text, by, seen: true });
+        self.draft = None;
+        self.yours = None;
     }
 
     /// The text taking `side` gives.
@@ -106,6 +139,8 @@ pub struct Resolution {
     /// What replaces the conflict's markers.
     pub text: String,
     pub by: By,
+    /// The person has seen it: always, when it's theirs.
+    pub seen: bool,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -115,6 +150,17 @@ pub enum By {
     Hand,
     /// Written by the coding agent.
     Agent,
+    /// Written by a lockfile's tool.
+    Tool,
+    /// Changed on disk by something else: an editor, say.
+    Outside,
+}
+
+impl By {
+    /// Whether the person resolved it, in this window.
+    pub fn person(self) -> bool {
+        matches!(self, By::Side(_) | By::Hand)
+    }
 }
 
 /// Why the base changed a conflict's lines: the newest commit on it that did, since the branch
@@ -139,27 +185,26 @@ pub struct WhyPull {
     pub merged: Option<Timestamp>,
 }
 
-/// A lockfile that took the base's side and was written again by its tool.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct Regenerated {
-    pub path: String,
-    pub with: String,
+/// A merge under way: what it began as, every conflicted file, and what else changed since.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Merge {
+    pub began: Arc<Began>,
+    pub files: Vec<File>,
+    /// Conflicts with no text to show, still to resolve in a terminal.
+    pub elsewhere: Vec<Elsewhere>,
+    /// What isn't as git merged it, besides the conflicts.
+    pub changes: Vec<Change>,
+    /// Conflicted lockfiles, and how each can be written again.
+    pub lockfiles: Vec<Rewrite>,
 }
 
-/// A merge under way: the commit it started from, and every conflicted file.
+/// Something the person still has to look at before the merge can be committed.
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub struct Merge {
-    /// HEAD before the merge, which aborting returns to.
-    pub head: String,
-    /// The base's commit merged in.
-    pub base_commit: String,
-    pub files: Vec<File>,
-    pub regenerated: Vec<Regenerated>,
-    /// Conflicted lockfiles left as conflicts, and the tool that would have written them.
-    pub lockfiles: Vec<(String, &'static str)>,
-    /// Conflicted files with no markers to show (deleted on one side, binary): they're
-    /// resolved outside the window.
-    pub elsewhere: Vec<String>,
+pub enum Todo {
+    /// Conflict `n`, counting across files: open, not seen yet, or with an edit not settled.
+    Conflict(usize),
+    /// A file changed besides the conflicts, by its path.
+    Change(String),
 }
 
 impl Merge {
@@ -187,18 +232,32 @@ impl Merge {
         Some(&mut self.files[f].conflicts[c])
     }
 
-    /// The file conflict `n` is in.
-    pub fn file_of(&self, n: usize) -> Option<usize> {
-        self.all().get(n).map(|(f, _)| *f)
+    /// Finds again what changed around the conflicts: after a file is read, or chosen about.
+    pub(super) fn look_beside(&mut self) {
+        self.changes.retain(|c| !c.beside());
+        self.changes.extend(self.files.iter().filter_map(Change::beside_conflicts));
     }
 
-    /// The first open conflict at or after `from`, wrapping around.
-    pub fn next_open(&self, from: usize) -> Option<usize> {
+    pub fn change(&self, path: &str) -> Option<&Change> {
+        self.changes.iter().find(|c| c.path == path)
+    }
+
+    /// What's left to look at: every conflict that isn't settled, from `from` on and wrapping
+    /// around, then every other change not decided.
+    pub fn todo(&self, from: usize) -> Vec<Todo> {
         let all = self.all();
         let n = all.len();
-        (0..n).map(|i| (from + i) % n).find(|&i| {
+        let conflicts = (0..n).map(|i| (from + i) % n).filter(|&i| {
             let (f, c) = all[i];
-            self.files[f].conflicts[c].resolution.is_none()
-        })
+            // What's to be said about the file itself is said beside its first conflict.
+            !self.files[f].conflict_settled(c) || (c == 0 && !self.files[f].answered())
+        });
+        let changes = self.changes.iter().filter(|c| c.choice.is_none());
+        conflicts.map(Todo::Conflict).chain(changes.map(|c| Todo::Change(c.path.clone()))).collect()
+    }
+
+    /// Whether the person has seen and chosen everything a commit would hold.
+    pub fn decided(&self) -> bool {
+        self.elsewhere.is_empty() && self.todo(0).is_empty() && self.files.iter().all(File::accepted)
     }
 }
