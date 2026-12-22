@@ -13,6 +13,7 @@ use rune::{El, ScrollSpec, col, rich, row, text, text_input};
 use super::{bar, pull_parts};
 use crate::icons;
 use crate::keys;
+use crate::pulls::Fetch;
 use crate::review::{Composer, Target};
 use crate::state::App;
 use crate::theme::{Theme, size, ty};
@@ -125,7 +126,10 @@ fn diff(s: &App, t: &Theme) -> El {
         return col().w_full().grow(1.0).min_h(0.0).scroll(ScrollSpec { stick_bottom: false }).child(body);
     }
     let body = match s.pull_details().map(|d| &d.changes) {
-        None | Some(None) => note("Reading the diff…".to_owned(), t.ink_faint),
+        None | Some(None) => match &s.pulls.machine.details {
+            Fetch::Failed(e) => note(format!("Couldn't read the pull request: {e}"), t.removed),
+            Fetch::Idle | Fetch::Loading(_) => note("Reading the diff…".to_owned(), t.ink_faint),
+        },
         Some(Some(Err(e))) => note(format!("Git couldn't show this pull request's changes: {e}"), t.removed),
         Some(Some(Ok(changes))) => match s.cockpit_file() {
             None => note("This pull request changes no files.".to_owned(), t.ink_faint),

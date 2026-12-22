@@ -7,7 +7,7 @@
 //! disk, so a pull request shows at once and refreshes behind the scenes.
 
 use std::collections::HashMap;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use gxm_core::env::Env;
@@ -420,19 +420,7 @@ impl Pulls {
                 let pull = self.details.get(&n).map(|d| d.pull.clone());
                 let job = move |()| {
                     let result = match (pull, payload) {
-                        (Some(pull), Some(Payload::Headline(h))) => {
-                            let merged = forge.squash_merge(&pull, &h).map_err(|e| e.to_string());
-                            // Set to delete merged branches here too: the local copy goes when it
-                            // holds nothing the merge didn't take. Best effort: the merge stands.
-                            let s = &pull.summary;
-                            if merged.is_ok()
-                                && let Some(branch) = s.local_branch()
-                                && gxm_core::local::read(&env, &repo).is_ok_and(|l| l.delete_merged)
-                            {
-                                gxm_core::tidy::after_merge(&env, &repo, branch, &s.head_sha).ok();
-                            }
-                            merged
-                        }
+                        (Some(pull), Some(Payload::Headline(h))) => squash(&env, &repo, &*forge, &pull, &h),
                         _ => Err("the pull request isn't loaded yet".to_owned()),
                     };
                     (a, n, result)
@@ -506,6 +494,20 @@ fn fetch_details(
     cache::save(env, key, &format!("pull-{n}"), &pull);
     let changes = local::changes(env, repo, &pull.summary).map_err(|e| e.to_string());
     Ok(Box::new(Details { pull, changes: Some(changes) }))
+}
+
+/// Squash-merges `pull` on the provider with `headline` as its commit's message. With merged
+/// branches set to be deleted here too, the local copy goes when it holds nothing the merge
+/// didn't take. That part is best effort: the merge stands.
+pub fn squash(env: &Env, repo: &Path, forge: &dyn Forge, pull: &Pull, headline: &str) -> Result<(), String> {
+    forge.squash_merge(pull, headline).map_err(|e| e.to_string())?;
+    let s = &pull.summary;
+    if let Some(branch) = s.local_branch()
+        && gxm_core::local::read(env, repo).is_ok_and(|l| l.delete_merged)
+    {
+        gxm_core::tidy::after_merge(env, repo, branch, &s.head_sha).ok();
+    }
+    Ok(())
 }
 
 #[cfg(test)]

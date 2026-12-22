@@ -96,7 +96,7 @@ fn heading(s: &App, d: &Details, t: &Theme, byline: bool) -> El {
     let mut h = col().w_full().gap(8.0);
     match &d.subject {
         Subject::Head(id) | Subject::Commit(id) => {
-            let kicker = match (&d.subject, s.repo().and_then(|r| r.summary.status.branch.as_deref())) {
+            let kicker = match (&d.subject, s.status().and_then(|st| st.branch.as_deref())) {
                 (Subject::Head(_), Some(branch)) => format!("Head of {branch}"),
                 (Subject::Head(_), None) => "Head".to_owned(),
                 _ => "Commit".to_owned(),
@@ -140,7 +140,7 @@ fn heading(s: &App, d: &Details, t: &Theme, byline: bool) -> El {
         }
         Subject::Worktree => {
             let n = d.files.len();
-            let staged = s.repo().map_or(0, |r| r.summary.status.staged as usize);
+            let staged = s.status().map_or(0, |st| st.staged as usize);
             let files = if n == 1 { "1 file".to_owned() } else { format!("{n} files") };
             let note = if s.all_staged() {
                 if n == 1 {
@@ -291,7 +291,7 @@ fn files(s: &App, d: &Details, t: &Theme) -> El {
         d.files.iter().fold((0, 0), |(a, r), f| (a + f.added.unwrap_or(0), r + f.removed.unwrap_or(0)));
     let n = d.files.len();
     let stat = format!("{n} {} · +{added} −{removed}", if n == 1 { "file" } else { "files" });
-    let staged = s.repo().map_or(0, |r| r.summary.status.staged);
+    let staged = s.status().map_or(0, |st| st.staged);
     let label = match &d.subject {
         Subject::Worktree if s.all_staged() => "Staged",
         Subject::Worktree if staged == 0 => "Not staged",

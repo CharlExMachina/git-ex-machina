@@ -1,3 +1,4 @@
+use gxm_app::keys;
 use gxm_world::World;
 use gxm_world::fixtures::agents;
 
@@ -19,6 +20,7 @@ pub fn agent_conversation() -> Journey {
         "Ana asks Codex about the checked-out repository, reviews a command in context, follows up, and returns to an earlier conversation. She tries Claude Code, answers a question, turns down a subagent that asks after its turn is over, and stops a turn.",
         ready,
     )
+    .tap(keys::VIEW_HISTORY)
     .see("atlas-web")
     .mark("repository")
     .tap("agent-chat")

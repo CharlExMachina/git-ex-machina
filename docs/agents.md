@@ -11,7 +11,7 @@ Git Ex Machina uses the Codex or Claude Code executable on your computer. The ag
 
 ## Work in the desktop app
 
-Check the folder at the top of the chat. Each worktree has its own conversation and draft. Choose the agent, profile, model, effort and permissions before sending. Loading models can run the agent's startup hooks.
+**Agent chat** opens in the checkout chosen at the left of the toolbar. Check the folder at the top of the chat. Each worktree has its own conversation and draft. Choose the agent, profile, model, effort and permissions before sending. Loading models can run the agent's startup hooks.
 
 - Press Enter to send, or Shift+Enter for a new line. Attach an image with the paperclip or drop it on the composer.
 - While the agent works, **Queue** saves a follow-up for the next successful turn. **Steer** sends an instruction to the current turn. A refused instruction is marked **Not sent**.

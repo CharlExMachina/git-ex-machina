@@ -6,7 +6,7 @@ use std::path::PathBuf;
 
 use jiff::Timestamp;
 
-pub use reasons::{Next, Reason, next, review_state, stuck};
+pub use reasons::{Next, Reason, held_back, next, review_state, stuck};
 
 use super::Local;
 use crate::forge::model::{Check, CheckState, Event, Pull, PullState, ReviewStatus, Thread, User};
@@ -85,6 +85,15 @@ impl Staleness {
             2..5 => Staleness::Settled,
             5..10 => Staleness::Aging,
             _ => Staleness::Stale,
+        }
+    }
+
+    /// A count's tone when this is its oldest: red once stale, amber while aging.
+    pub fn tone(self) -> Tone {
+        match self {
+            Staleness::Stale => Tone::Bad,
+            Staleness::Aging => Tone::Warn,
+            Staleness::Fresh | Staleness::Settled => Tone::Quiet,
         }
     }
 }

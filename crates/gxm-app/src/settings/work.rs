@@ -187,6 +187,7 @@ impl App {
             self.fill_drafts();
             if reload {
                 self.reload_repo();
+                self.read_work();
             }
         }
         if let Some(code) = self.settings_jobs.code.take() {
