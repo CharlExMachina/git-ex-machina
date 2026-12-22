@@ -69,7 +69,9 @@ pub fn worktree(w: &Worktree, base: &str, place: &str, unproposed: bool) -> Stri
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::forge::model::{Check, Comment, HeadRepository, Mergeable, PullState, PullSummary, Side, Thread, User};
+    use crate::forge::model::{
+        Check, Comment, HeadRepository, MergeState, Mergeable, PullState, PullSummary, Side, Thread, User,
+    };
 
     fn user(login: &str, name: &str) -> User {
         User { login: login.to_owned(), name: name.to_owned() }
@@ -98,7 +100,10 @@ mod tests {
             created: then,
             commits: 3,
             mergeable: Mergeable::Conflicts,
+            decision: None,
+            merge_state: MergeState::Blocked,
             reviewers: Vec::new(),
+            teams: Vec::new(),
             checks_error: None,
             checks: vec![Check {
                 name: "e2e / safari".to_owned(),
@@ -118,6 +123,7 @@ mod tests {
                 resolved: false,
                 comments: vec![Comment { author: kenji, body: "Fall back when busy?".to_owned(), at: then }],
             }],
+            threads_error: None,
             conversation: Vec::new(),
         };
         let conflict =

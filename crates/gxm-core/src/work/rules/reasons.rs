@@ -51,6 +51,30 @@ pub fn next(pull: &Pull) -> Next {
     }
 }
 
+/// What keeps `pull` from being merged now, or None when nothing does. A missing approval counts
+/// only where the repository asks for one: elsewhere that's the person's call.
+pub fn held_back(pull: &Pull) -> Option<Reason> {
+    let running = running(pull);
+    let failing = pull.failing().count();
+    Some(if pull.mergeable == Mergeable::Conflicts {
+        Reason::Conflicts(Conflict { base: pull.summary.base_ref.clone(), files: Vec::new(), since: None })
+    } else if pull.summary.state == PullState::Draft {
+        Reason::Draft
+    } else if let Some(who) = changes_asked(pull) {
+        Reason::ChangesAsked(who)
+    } else if pull.checks_error.is_some() {
+        Reason::ChecksUnavailable
+    } else if failing > 0 {
+        Reason::Failing(failing)
+    } else if running > 0 {
+        Reason::Running(running)
+    } else if pull.decision == Some(Decision::ReviewRequired) {
+        Reason::ReviewRequired { approvals: pull.approvals() }
+    } else {
+        return held(pull);
+    })
+}
+
 /// Whose request for changes stands: commenting since, or being asked again, doesn't lift it.
 /// None when no one's does.
 fn changes_asked(pull: &Pull) -> Option<String> {

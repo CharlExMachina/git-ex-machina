@@ -9,6 +9,7 @@
 use std::path::{Path, PathBuf};
 
 use gxm_core::env::Env;
+use gxm_core::forge::model::JobId;
 use gxm_core::forge::{self, NotConnected};
 use gxm_core::remote::Remote;
 use gxm_core::work::{Entry, Item, Local, Open, Work};
@@ -55,8 +56,8 @@ impl Job {
 pub enum Action {
     /// Squash and merge, with the pull request's title and number as the commit's headline.
     Merge,
-    /// Run this failed check again.
-    Rerun(String),
+    /// Run this failed check's job again. `check` is what the person calls it.
+    Rerun { job: JobId, check: String },
     /// Run every failed check again.
     RerunFailed,
 }
@@ -203,7 +204,14 @@ fn read_one(env: &Env, repo: &Path, origin: Option<&Remote>) -> RepoWork {
     };
     let (open, problem) = match forge {
         Ok(f) => match Open::read(env, &local, &*f) {
-            Ok(open) => (Some(open), None),
+            Ok(open) => {
+                let why = open
+                    .branches
+                    .as_ref()
+                    .err()
+                    .map(|e| format!("Couldn't check for the worktrees' pull requests: {e}"));
+                (Some(open), why.map(|why| Problem { why, expected: false }))
+            }
             Err(e) => {
                 let why = format!("Couldn't read pull requests from {}: {e}", f.provider().name());
                 (None, Some(Problem { why, expected: false }))
@@ -349,7 +357,7 @@ impl App {
                 Effect::Done(job) => {
                     let said = match &job.action {
                         Action::Merge => format!("Merged #{}", job.number),
-                        Action::Rerun(check) => format!("Running {check} again"),
+                        Action::Rerun { check, .. } => format!("Running {check} again"),
                         Action::RerunFailed => format!("Running #{}'s failed checks again", job.number),
                     };
                     if let Some(tx) = tx.as_deref_mut() {
@@ -364,7 +372,8 @@ impl App {
                 Effect::Refused(job) => {
                     let what = match &job.action {
                         Action::Merge => format!("#{} wasn't merged", job.number),
-                        Action::Rerun(_) | Action::RerunFailed => format!("#{}'s checks didn't run again", job.number),
+                        Action::Rerun { check, .. } => format!("{check} didn't run again"),
+                        Action::RerunFailed => format!("#{}'s checks didn't run again", job.number),
                     };
                     if let Some(tx) = tx.as_deref_mut() {
                         self.toasts.show(&what, tx);
@@ -390,10 +399,7 @@ impl App {
                         let headline = format!("{} (#{})", pull.summary.title, pull.summary.number);
                         return crate::pulls::squash(&env, &job.repo, &*forge, &pull, &headline);
                     }
-                    Action::Rerun(name) => match pull.checks.iter().find(|c| c.name == *name) {
-                        Some(check) => forge.rerun_check(check),
-                        None => return Err(format!("#{} has no check named {name}", job.number)),
-                    },
+                    Action::Rerun { job, .. } => forge.rerun_check(job),
                     Action::RerunFailed => forge.rerun_failed(&pull),
                 };
                 done.map_err(|e| e.to_string())
@@ -423,7 +429,7 @@ impl App {
     fn leave_missing_checkout(&mut self, tx: &mut Tx) {
         let Some(picked) = &self.checkout else { return };
         let work = self.repo().and_then(|r| self.work.of(&r.summary.path)?.work.as_ref());
-        if work.is_none_or(|w| w.local.worktrees.iter().any(|w| w.path == *picked)) {
+        if work.is_none_or(|w| w.local.worktrees.iter().any(|w| w.path == *picked && w.unavailable.is_none())) {
             return;
         }
         let name = folder(picked);

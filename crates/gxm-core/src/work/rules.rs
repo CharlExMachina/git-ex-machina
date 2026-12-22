@@ -6,7 +6,7 @@ use std::path::PathBuf;
 
 use jiff::Timestamp;
 
-pub use reasons::{Next, Reason, next, review_state, stuck};
+pub use reasons::{Next, Reason, held_back, next, review_state, stuck};
 
 use super::Local;
 use crate::forge::model::{Check, CheckState, Event, Pull, PullState, ReviewStatus, Thread, User};

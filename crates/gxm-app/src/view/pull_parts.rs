@@ -2,6 +2,7 @@
 //! the description, reviewers, the merge box.
 
 use gxm_core::forge::model::{CheckState, Mergeable, Pull, PullState, ReviewStatus, User};
+use gxm_core::work::rules::{self, Reason};
 use rune::text::Span;
 use rune::{Color, El, col, icon, rich, row, text};
 
@@ -115,9 +116,10 @@ pub fn review_signal(t: &Theme, status: ReviewStatus) -> El {
     }
 }
 
-/// `Reviewers`: the label, then a 28-tall row per reviewer: who, `(you)`, their state.
+/// `Reviewers`: the label, then a 28-tall row per reviewer: who, `(you)`, their state; the teams
+/// asked come last.
 pub fn reviewers(s: &App, p: &Pull, t: &Theme) -> El {
-    if p.reviewers.is_empty() {
+    if p.reviewers.is_empty() && p.teams.is_empty() {
         return rune::el();
     }
     let me = s.pulls.viewer().map(|v| v.login.as_str());
@@ -129,6 +131,21 @@ pub fn reviewers(s: &App, p: &Pull, t: &Theme) -> El {
             line = line.child(text("(you)").font(ty::CAPTION).color(t.ink_faint));
         }
         c = c.child(line.child(rune::el().grow(1.0)).child(review_signal(t, r.status)));
+    }
+    for team in &p.teams {
+        let name = team.name.clone().unwrap_or_else(|| "A team".to_owned());
+        c = c.child(
+            row()
+                .w_full()
+                .h(28.0)
+                .px(8.0)
+                .gap(6.0)
+                .center_y()
+                .child(ui::avatar(t, &name, t.ink_muted))
+                .child(text(name).font(ty::BODY).color(t.ink))
+                .child(rune::el().grow(1.0))
+                .child(review_signal(t, ReviewStatus::Requested)),
+        );
     }
     c
 }
@@ -150,6 +167,14 @@ pub fn merge_box(s: &App, p: &Pull, t: &Theme) -> El {
         let title = format!("Merged into {base}");
         return card.child(fact(&icons::MERGE, t.lane(6), title, plural(p.commits as usize, "commit")));
     }
+    if p.checks_error.is_some() {
+        card = card.child(fact(
+            &icons::X,
+            t.removed,
+            "Checks unavailable".to_owned(),
+            "Some couldn't be read. Open it again to try again.".to_owned(),
+        ));
+    }
     let failing: Vec<_> = p.failing().collect();
     let running = p.checks.iter().filter(|c| c.state == CheckState::Pending).count();
     if let Some(first) = failing.first() {
@@ -170,10 +195,14 @@ pub fn merge_box(s: &App, p: &Pull, t: &Theme) -> El {
     }
     let approvals = p.approvals();
     let me = s.pulls.viewer().map(|v| v.login.as_str()).unwrap_or_default();
-    let ready = match (p.review_of(me), failing.is_empty() && running == 0) {
-        (Some(ReviewStatus::Requested), _) => "your review is requested",
-        (_, false) => "ready once checks pass",
-        (_, true) => "ready to merge",
+    let ready = match (p.review_of(me), rules::held_back(p)) {
+        (Some(ReviewStatus::Requested), _) => "your review is requested".to_owned(),
+        (_, None) => "ready to merge".to_owned(),
+        (_, Some(Reason::Conflicts(_))) => "resolve them before it can merge".to_owned(),
+        (_, Some(Reason::Failing(_) | Reason::Running(_) | Reason::ChecksUnavailable)) => {
+            "ready once checks pass".to_owned()
+        }
+        (_, Some(why)) => why.sentence(s.env.now()),
     };
     let approved = if approvals == 0 { "No approvals yet".to_owned() } else { plural(approvals, "approval") };
     let detail = format!("{approved} · {ready}");
@@ -185,23 +214,12 @@ pub fn merge_box(s: &App, p: &Pull, t: &Theme) -> El {
     card.child(merge_controls(s, p, t))
 }
 
-/// Whether the provider would merge it now: open, every check passed, no conflicts.
-pub fn ready_to_merge(p: &Pull) -> bool {
-    p.summary.state == PullState::Open
-        && p.checks.iter().all(|c| matches!(c.state, CheckState::Passed | CheckState::Skipped))
-        && p.mergeable == Mergeable::Clean
-}
-
-/// Why it can't be merged yet, for the disabled button's tooltip.
-pub fn why_not_merge(p: &Pull) -> &'static str {
-    if p.failing().next().is_some() {
-        "Waits until every check passes"
-    } else if p.checks.iter().any(|c| c.state == CheckState::Pending) {
-        "Waits for the checks to finish"
-    } else if p.mergeable == Mergeable::Conflicts {
-        "Resolve the conflicts first"
-    } else {
-        "Waits for GitHub to check for conflicts"
+/// Why it can't be merged now, for the disabled button's tooltip, or None when it can.
+pub fn why_not_merge(s: &App, p: &Pull) -> Option<String> {
+    match p.summary.state {
+        PullState::Merged => Some("It's merged already".to_owned()),
+        PullState::Closed => Some("It's closed".to_owned()),
+        PullState::Open | PullState::Draft => rules::held_back(p).map(|why| why.sentence(s.env.now())),
     }
 }
 
@@ -237,22 +255,14 @@ fn merge_controls(s: &App, p: &Pull, t: &Theme) -> El {
                 ),
             );
         }
-        None if ready_to_merge(p) => {
-            c = c.child(
-                row()
-                    .gap(8.0)
-                    .child(
-                        ui::button(t, Variant::Primary, Some(&icons::MERGE), "Squash and merge", None)
-                            .key(keys::MERGE_START)
-                            .help("Squash its commits into one on the base branch")
-                            .on_press(|s: &mut App| s.start_merge()),
-                    )
-                    .child(other),
-            );
-        }
         None => {
-            let wait = ui::button_disabled(t, Some(&icons::MERGE), "Squash and merge").help(why_not_merge(p));
-            c = c.child(row().gap(8.0).child(wait.key(keys::MERGE_START)).child(other));
+            let start = match why_not_merge(s, p) {
+                None => ui::button(t, Variant::Primary, Some(&icons::MERGE), "Squash and merge", None)
+                    .help("Squash its commits into one on the base branch")
+                    .on_press(|s: &mut App| s.start_merge()),
+                Some(why) => ui::button_disabled(t, Some(&icons::MERGE), "Squash and merge").help(why),
+            };
+            c = c.child(row().gap(8.0).child(start.key(keys::MERGE_START)).child(other));
         }
     }
     if let Some(message) = failed {

@@ -2,7 +2,7 @@
 //! Push and History act on. Closed, it names the checkout, its folder and its state; open, it
 //! lists the main checkout, then every worktree with its branch, pull request and state.
 
-use gxm_core::work::{Tone, Work, Worktree};
+use gxm_core::work::{Tone, Work, Worktree, worktree::Midway};
 use rune::{El, col, icon, row, text};
 
 use crate::icons;
@@ -76,15 +76,23 @@ pub fn control(s: &App, t: &Theme) -> El {
     c
 }
 
-/// A checkout's state in a few marks: `clean · ↑4`, `±3`, `2 conflicted · ↓1`.
+/// A checkout's state in a few marks: `clean · ↑4`, `±3`, `2 conflicted · ↓1`, `rebasing · ±3`.
 fn compact(w: &Worktree) -> String {
-    let mut parts = vec![if w.conflicted > 0 {
+    if w.unavailable.is_some() {
+        return "unavailable".to_owned();
+    }
+    let mut parts = match w.midway {
+        Some(Midway::Rebase) => vec!["rebasing".to_owned()],
+        Some(Midway::Bisect) => vec!["bisecting".to_owned()],
+        None => Vec::new(),
+    };
+    parts.push(if w.conflicted > 0 {
         format!("{} conflicted", w.conflicted)
     } else if w.changed > 0 {
         format!("±{}", w.changed)
     } else {
         "clean".to_owned()
-    }];
+    });
     if w.unpushed > 0 {
         parts.push(format!("↑{}", w.unpushed));
     }
@@ -141,6 +149,9 @@ pub fn menu(s: &App, t: &Theme) -> Vec<El> {
             el = el.fill(t.accent_soft).child(icon(&icons::CHECK, 14.0).color(t.accent));
         } else {
             el = el.hover(t.control_hover);
+        }
+        if let Some(why) = &w.unavailable {
+            return el.help(format!("Not available: {why}")).disabled(true).opacity(0.6);
         }
         let path = w.path.clone();
         el.on_press(move |s: &mut App| s.pick_checkout(Some(path.clone())))

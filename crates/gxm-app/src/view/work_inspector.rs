@@ -158,7 +158,7 @@ fn checks(s: &App, r: &Row<'_>, p: &Pull, t: &Theme) -> Option<El> {
     }
     box_ = box_.child(strip);
     if cs.all_passed() {
-        let names: Vec<&str> = cs.rows.iter().map(|c| c.name.as_str()).collect();
+        let names: Vec<String> = cs.rows.iter().map(|c| rules::check_label(c, &p.checks)).collect();
         let took: u32 = cs.rows.iter().filter_map(|c| c.seconds).sum();
         return Some(
             box_.child(
@@ -175,6 +175,7 @@ fn checks(s: &App, r: &Row<'_>, p: &Pull, t: &Theme) -> Option<El> {
     }
     let busy = s.work.running(r.repo, n).is_some();
     for c in &cs.rows {
+        let name = rules::check_label(c, &p.checks);
         let (glyph, color) = match c.state {
             CheckState::Failed => (&icons::X, t.removed),
             CheckState::Pending => (&icons::CLOCK, t.accent),
@@ -193,22 +194,21 @@ fn checks(s: &App, r: &Row<'_>, p: &Pull, t: &Theme) -> Option<El> {
             .center_y()
             .radius(size::RADIUS_SM)
             .child(icon(glyph, 14.0).color(color))
-            .child(text(c.name.clone()).font(ty::MONO_SM).color(t.ink).truncate().grow(1.0).min_w(0.0))
+            .child(text(name.clone()).font(ty::MONO_SM).color(t.ink).truncate().grow(1.0).min_w(0.0))
             .child(text(took).font(ty::MONO_11).color(t.ink_faint));
         if c.state == CheckState::Failed {
-            let label = format!("Re-run {}", c.name);
-            let pressed = s.work.running(r.repo, n) == Some(&Action::Rerun(c.name.clone()));
-            let mut again = ui::icon_button(t, Variant::Secondary, &icons::REFRESH, None, &label, pressed)
-                .key(keys::rerun(&c.name));
-            again = if c.job.is_none() {
-                again.disabled(true).opacity(0.6).help(format!("{} can only run again on GitHub", c.name))
-            } else if busy {
-                again.disabled(true)
-            } else {
-                let (repo, name) = (r.repo.to_path_buf(), c.name.clone());
-                again.on_press(move |s: &mut App| {
-                    s.ask_provider(Job { repo: repo.clone(), number: n, action: Action::Rerun(name.clone()) });
-                })
+            let action = c.rerunnable().map(|job| Action::Rerun { job: job.clone(), check: name.clone() });
+            let pressed = action.is_some() && s.work.running(r.repo, n) == action.as_ref();
+            let label = format!("Re-run {name}");
+            let mut again =
+                ui::icon_button(t, Variant::Secondary, &icons::REFRESH, None, &label, pressed).key(keys::rerun(&name));
+            again = match action {
+                None => again.disabled(true).opacity(0.6).help(format!("{name} can only run again on GitHub")),
+                Some(_) if busy => again.disabled(true),
+                Some(action) => {
+                    let job = Job { repo: r.repo.to_path_buf(), number: n, action };
+                    again.on_press(move |s: &mut App| s.ask_provider(job.clone()))
+                }
             };
             line = line.fill(t.removed_soft).child(again);
         }
@@ -222,13 +222,13 @@ fn checks(s: &App, r: &Row<'_>, p: &Pull, t: &Theme) -> Option<El> {
                 .w_full()
                 .justify_center()
                 .mt(6.0);
-        all = if busy {
+        all = if !p.failing().any(|c| c.run.is_some()) {
+            all.disabled(true).help("These checks can only run again on GitHub")
+        } else if busy {
             all.disabled(true)
         } else {
-            let repo = r.repo.to_path_buf();
-            all.on_press(move |s: &mut App| {
-                s.ask_provider(Job { repo: repo.clone(), number: n, action: Action::RerunFailed });
-            })
+            let job = Job { repo: r.repo.to_path_buf(), number: n, action: Action::RerunFailed };
+            all.on_press(move |s: &mut App| s.ask_provider(job.clone()))
         };
         box_ = box_.child(all);
     }

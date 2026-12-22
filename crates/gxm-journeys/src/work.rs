@@ -9,8 +9,10 @@ use gxm_world::hub::Hub;
 
 use crate::Journey;
 
+/// The mockup, except that GitHub no longer has brand-tokens where Ana's copy looks for it.
 fn mockup_world(w: &World) {
     gxm_world::fixtures::mockup(w);
+    std::fs::remove_dir_all(w.root().join("remotes/github.com/studio/brand-tokens.git")).expect("it has a remote");
 }
 
 const ATLAS: &str = "atlas-web";
@@ -195,8 +197,9 @@ pub fn work_queue() -> Journey {
     // Every repository at once: dotfiles' pull request joins atlas-web's.
     .tap(keys::ALL_WORK)
     .see_in(keys::WORK_SUMMARY, "All open work · 2 repositories")
-    // Bitbucket and GitLab can't be asked yet. GitHub has no copy of three, which is worth saying.
-    .see_in(keys::WORK_NOTICE, "3 repositories: Couldn't read pull requests from GitHub")
+    // Bitbucket and GitLab can't be asked yet. GitHub doesn't find brand-tokens, which is worth
+    // saying.
+    .see_in(keys::WORK_NOTICE, "brand-tokens: Couldn't read pull requests from GitHub")
     .see_in(keys::work_pull("dotfiles", 12), "Shorter zsh prompt")
     .see_in(keys::work_pull("dotfiles", 12), "dotfiles")
     .see_in(pull(118), "atlas-web")
