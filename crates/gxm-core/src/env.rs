@@ -7,6 +7,7 @@
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, OnceLock};
+use std::time::{Duration, Instant};
 
 use jiff::Timestamp;
 use jiff::tz::TimeZone;
@@ -280,10 +281,16 @@ impl Env {
         }
     }
 
-    /// Writes the window clock `t` where a replay's tool reads it, when it asks to. Tooling for
-    /// recordings only: a few bytes, so it stays on the window's thread.
+    /// Writes the window clock `t` where a replay's tool reads it, when it asks to, and waits
+    /// until that much time has really gone by: a replay of several windows draws as fast as it
+    /// can, and would press a button before what it's on had been read. Tooling for recordings
+    /// only, so it stays on the window's thread.
     pub fn tell_clock(&self, t: f64) {
+        static STARTED: OnceLock<(Instant, f64)> = OnceLock::new();
         if let Some(f) = &self.clock_file {
+            let (started, from) = STARTED.get_or_init(|| (Instant::now(), t));
+            let due = Duration::try_from_secs_f64(t - from).unwrap_or_default();
+            std::thread::sleep(due.saturating_sub(started.elapsed()));
             // A tool that stopped listening isn't the app's problem.
             std::fs::write(f, format!("{t}")).ok();
         }

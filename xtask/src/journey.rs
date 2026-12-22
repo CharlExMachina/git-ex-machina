@@ -25,8 +25,8 @@ fn replay_with_outside(
     let mut child = c.spawn().map_err(|e| format!("{shown}: {e}"))?;
     let acts = j.outside_acts();
     if let Some(clock) = clock {
-        // The replay of several windows runs slower than the clock on a software renderer, so
-        // each step waits for the app's own clock to reach its mark.
+        // The replay of several windows can't be faster than the clock (`Env::tell_clock`), but on
+        // a software renderer it's slower, so each step waits for the app's own to reach its mark.
         let started = std::time::Instant::now();
         for (n, act) in acts.iter().enumerate() {
             let name = gxm_journeys::outside_mark(n);
