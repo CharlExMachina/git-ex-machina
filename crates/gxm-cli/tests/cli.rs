@@ -191,14 +191,55 @@ fn someone_reads_their_open_work_from_the_terminal() {
     let twice = gxm(&w, &["work", &calc]);
     assert!(checkout(&twice).contains("parse feat/parse clean · up to date "), "{twice}");
 
+    // Lea asks #2 for changes and comments since, only a team is asked to review #4, and the drive
+    // with another worktree isn't plugged in. It says each, offers no merge, and reads the rest.
+    let hub = w.hub();
+    hub.edit_pull("studio", "calc", 2, |p| {
+        p.review(hub::LEA, hub::Verdict::RequestChanges, at(9));
+        p.review(hub::LEA, hub::Verdict::Comment, at(8));
+    });
+    hub.request_team("studio", "calc", 4, "design", at(25));
+    for name in ["usb", "spike"] {
+        let path = w.root().join(name).display().to_string();
+        r.git(&["worktree", "add", "--quiet", "-b", name, &path]);
+    }
+    r.git(&["worktree", "lock", &w.root().join("usb").display().to_string()]);
+    std::fs::remove_dir_all(w.root().join("usb")).unwrap();
+    let odd = gxm(&w, &["work", &calc]);
+    for said in [
+        "Lea asked for changes · worktree",
+        "→ [Changes asked]",
+        "waiting on the design team",
+        "Waiting on the design team's review for 1 day",
+        "unavailable · its folder isn't there (locked)",
+        "WORKTREES WITH NO PR YET",
+        "spike · → Open PR",
+    ] {
+        assert!(odd.contains(said), "it doesn't say {said:?}:\n{odd}");
+    }
+    assert!(!odd.contains("→ Merge") && !odd.contains("No one is asked"), "{odd}");
+
+    // GitHub won't say which branches had a pull request: the rest is still there, no worktree is
+    // said to have none, and scripts get the error.
+    let work_with = |api: &str| {
+        let out = Command::new(env!("CARGO_BIN_EXE_gxm"))
+            .args(["work", &calc])
+            .envs(w.env().child_vars())
+            .env("GXM_GITHUB_API", api)
+            .current_dir(w.code())
+            .output();
+        out.unwrap_or_else(|e| panic!("gxm work: {e}"))
+    };
+    hub.script("Proposed", Some(r#"{"errors":[{"message":"Something went wrong"}]}"#));
+    let partial = work_with(&w.env().forge.github_api);
+    let out = String::from_utf8_lossy(&partial.stdout);
+    assert!(!partial.status.success(), "{out}");
+    assert!(String::from_utf8_lossy(&partial.stderr).contains("GitHub: Something went wrong"));
+    assert!(out.contains("Pull 2") && out.contains("LOCAL WORKTREES") && out.contains("worktree spike"), "{out}");
+    assert!(!out.contains("no PR yet") && !out.contains("Open PR"), "{out}");
+
     // A provider outage still leaves the local data usable, with an error for scripts.
-    let unavailable = Command::new(env!("CARGO_BIN_EXE_gxm"))
-        .args(["work", &calc])
-        .envs(w.env().child_vars())
-        .env("GXM_GITHUB_API", format!("{}/offline", w.env().forge.github_api))
-        .current_dir(w.code())
-        .output()
-        .unwrap_or_else(|e| panic!("gxm work: {e}"));
+    let unavailable = work_with(&format!("{}/offline", w.env().forge.github_api));
     let out = String::from_utf8_lossy(&unavailable.stdout);
     assert!(!unavailable.status.success(), "{out}");
     assert!(String::from_utf8_lossy(&unavailable.stderr).contains("GitHub"));

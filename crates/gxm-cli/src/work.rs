@@ -21,13 +21,14 @@ pub fn work(env: &Env, args: &[String], out: &mut impl Write) -> Result<(), Stri
     let summary = RepoSummary::read(env, &path).map_err(|e| e.to_string())?;
     let forge = summary.origin.as_ref().and_then(|o| forge::connect(env, o).ok());
     let local = Local::read(env, &summary.path).map_err(|e| e.to_string())?;
-    let remote = forge
-        .as_deref()
-        .map(|f| Open::read(env, &local, f).map_err(|e| format!("{}: {e}", f.provider().name())))
-        .transpose();
+    let remote = forge.as_deref().map(|f| (f.provider().name(), Open::read(env, &local, f)));
     let (open, status) = match remote {
-        Ok(open) => (open, Ok(())),
-        Err(error) => (None, Err(error)),
+        Some((provider, Ok(open))) => {
+            let status = open.branches.as_ref().map(drop).map_err(|e| format!("{provider}: {e}"));
+            (Some(open), status)
+        }
+        Some((provider, Err(e))) => (None, Err(format!("{provider}: {e}"))),
+        None => (None, Ok(())),
     };
     let text = render(env, &summary.name, &Work::new(local, open));
     out.write_all(text.as_bytes()).map_err(|e| e.to_string())?;
@@ -35,13 +36,14 @@ pub fn work(env: &Env, args: &[String], out: &mut impl Write) -> Result<(), Stri
 }
 
 fn render(env: &Env, name: &str, work: &Work) -> String {
-    let mut s = if work.open.is_some() {
-        let count = match work.count(Section::Unproposed) {
-            1 => "1 worktree".to_owned(),
-            n => format!("{n} worktrees"),
+    let mut s = if let Some(open) = &work.open {
+        let worktrees = match work.count(Section::Unproposed) {
+            _ if open.branches.is_err() => "couldn't check the worktrees' pull requests".to_owned(),
+            1 => "1 worktree with no PR yet".to_owned(),
+            n => format!("{n} worktrees with no PR yet"),
         };
         format!(
-            "{name} · {} to review · {} yours · {count} with no PR yet\n",
+            "{name} · {} to review · {} yours · {worktrees}\n",
             work.count(Section::Review),
             work.count(Section::Yours)
         )
