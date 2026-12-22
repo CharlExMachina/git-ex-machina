@@ -26,6 +26,7 @@ fn approvals_follow_the_request_and_only_success_releases_the_next_prompt() {
         matches!(f.step(Input::Answer(b.id,Answer::Allow)),Some(Effect::Send(Command::Answer(id,Answer::Allow))) if id==b.id)
     );
     assert!(f.step(Input::Answer(b.id, Answer::Allow)).is_none());
+    f.step(Input::Received(Event::Resolved(b.id)));
     f.step(Input::Received(Event::Delta { item: "1".into(), text: "Draft".into() }));
     f.step(Input::Received(Event::Message { item: "1".into(), text: "Ready".into() }));
     assert_eq!(f.feed.entries.len(), 2);
@@ -120,6 +121,78 @@ fn a_late_refusal_never_displaces_the_next_draft_or_resends_a_prompt() {
     assert!(f.queue.is_empty());
     assert!(f.feed.entries.iter().all(|e| e.speaker != super::Speaker::You || e.text != "image too large"));
     assert!(f.feed.entries.iter().any(|e| e.text.contains("Not sent · image too large")));
+}
+
+/// A conversation with one turn behind it.
+fn settled() -> Flow {
+    let mut f = Flow::default();
+    f.prompt.text = "go".into();
+    f.step(Input::Send);
+    f.step(Input::Received(Event::Started { session: "one".into() }));
+    f.step(Input::Received(Event::TurnEnded(Ending::Completed)));
+    assert!(f.phase == Phase::Idle);
+    f
+}
+
+#[test]
+fn a_background_agents_request_is_answered_without_a_turn_to_stop() {
+    let ask = Ask {
+        id: AskId::fresh(),
+        request: Request::Approval { kind: ApprovalKind::Command, detail: "make".into(), grants: Grants::Once },
+    };
+    // It can ask during the turn and still wait once it ends, or ask between turns.
+    for during in [true, false] {
+        let mut f = settled();
+        if during {
+            f.prompt.text = "audit".into();
+            f.step(Input::Send);
+            f.step(Input::Received(Event::Ask(ask.clone())));
+            f.step(Input::Received(Event::TurnEnded(Ending::Completed)));
+        } else {
+            f.step(Input::Received(Event::Ask(ask.clone())));
+        }
+        assert_eq!(f.asks.len(), 1);
+        assert!(f.phase == Phase::Idle && f.active(), "nothing closes a session that's waiting for the person");
+        assert!(f.step(Input::Interrupt).is_none(), "there's no turn to stop");
+        assert!(f.phase == Phase::Idle, "{}", f.status());
+        assert!(matches!(f.step(Input::Answer(ask.id, Answer::Deny)), Some(Effect::Send(_))));
+        f.step(Input::Received(Event::Resolved(ask.id)));
+        assert!(!f.active());
+    }
+}
+
+#[test]
+fn a_prompt_that_meets_the_agents_own_follow_up_is_kept_and_sent_after_it() {
+    let refused = || Event::PromptRejected("Wait for the current operation to finish.".into());
+    let done = || Input::Received(Event::TurnEnded(Ending::Completed));
+    let mut f = settled();
+    f.prompt.text = "next".into();
+    f.step(Input::Send);
+    f.step(Input::Received(Event::Continuation));
+    f.step(Input::Received(refused()));
+    assert!(f.phase == Phase::Working, "the agent is still working: {}", f.status());
+    assert!(f.queue.iter().map(|p| p.text.as_str()).eq(["next"]));
+    assert!(matches!(f.step(done()), Some(Effect::Send(Command::Prompt(p))) if p.text == "next"));
+
+    // The follow-up can also end before the agent reads the prompt, which then runs.
+    let mut f = settled();
+    f.prompt.text = "next".into();
+    f.step(Input::Send);
+    f.step(Input::Received(Event::Continuation));
+    assert!(f.step(done()).is_none());
+    assert!(f.phase == Phase::Working, "leaving now would end the running prompt: {}", f.status());
+    f.step(done());
+    assert!(f.phase == Phase::Idle);
+}
+
+#[test]
+fn a_follow_up_turn_during_a_settings_change_is_shown_as_work() {
+    let mut f = settled();
+    f.step(Input::Mode(gxm_core::harness::RuntimeMode::AutoAcceptEdits));
+    f.step(Input::Received(Event::Continuation));
+    assert!(f.phase == Phase::Working);
+    f.step(Input::Received(Event::ModeChanged(gxm_core::harness::RuntimeMode::AutoAcceptEdits)));
+    assert!(f.phase == Phase::Working, "{}", f.status());
 }
 
 fn drive(chat: &mut super::Chat, until: impl Fn(&super::Chat) -> bool) {

@@ -47,7 +47,7 @@ impl Desk {
 
 impl Chat {
     fn release_if_idle(&mut self) {
-        if self.flow.phase == Phase::Idle && self.flow.tasks.is_empty() && self.supports(Capability::Resume) {
+        if self.flow.phase == Phase::Idle && !self.flow.active() && self.supports(Capability::Resume) {
             self.input(Input::Close);
         }
     }

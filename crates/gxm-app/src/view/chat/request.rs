@@ -8,7 +8,7 @@ use crate::ui::{self, Variant};
 
 pub(super) fn card<S: Host>(chat: &Chat, form: &Response, t: &Theme) -> El {
     let id = form.ask.id;
-    let open = chat.flow.phase == Phase::Working && !form.sending;
+    let open = chat.flow.phase.answers() && !form.sending;
     let provider = chat.harness().map_or("The agent", |h| h.name());
     let mut detail = col().w_full().gap(12.);
     let mut actions = row().gap(8.).center_y().w_full().flex_wrap();
@@ -91,10 +91,11 @@ pub(super) fn card<S: Host>(chat: &Chat, form: &Response, t: &Theme) -> El {
                 ));
             }
             if grants.once() {
-                actions =
-                    actions.child(button::<S>(t, "agent-allow", "Allow once", Variant::Primary, open, move |c| {
-                        c.input(Input::Answer(id, Answer::Allow));
-                    }));
+                // Codex keeps a permission until the turn ends, for every command in it.
+                let label = if *kind == ApprovalKind::Permissions { "Allow for this turn" } else { "Allow once" };
+                actions = actions.child(button::<S>(t, "agent-allow", label, Variant::Primary, open, move |c| {
+                    c.input(Input::Answer(id, Answer::Allow));
+                }));
             }
             match kind {
                 ApprovalKind::Command => "run a command",
@@ -161,21 +162,17 @@ pub(super) fn card<S: Host>(chat: &Chat, form: &Response, t: &Theme) -> El {
         .child(head)
         .child(detail)
         .child(context);
-    let interrupting = chat.flow.phase == Phase::Interrupting;
-    let label = if interrupting { "End session" } else { "Stop turn" };
-    let stop = button::<S>(t, "agent-stop", label, Variant::Ghost, chat.flow.phase != Phase::Closing, move |c| {
-        c.input(if interrupting { Input::Close } else { Input::Interrupt });
-    });
-    col()
-        .gap(14.)
-        .key("agent-request")
-        .w_full()
-        .max_w(820.)
-        .pt(20.)
-        .grow(1.)
-        .min_h(0.)
-        .child(content)
-        .child(col().w_full().gap(6.).pt(12.).border_sides([1., 0., 0., 0.], t.line).child(actions).child(stop))
+    let mut foot = col().w_full().gap(6.).pt(12.).border_sides([1., 0., 0., 0.], t.line).child(actions);
+    // A background agent asks with no turn to stop.
+    if matches!(chat.flow.phase, Phase::Working | Phase::Interrupting | Phase::Closing) {
+        let interrupting = chat.flow.phase == Phase::Interrupting;
+        let label = if interrupting { "End session" } else { "Stop turn" };
+        let enabled = chat.flow.phase != Phase::Closing;
+        foot = foot.child(button::<S>(t, "agent-stop", label, Variant::Ghost, enabled, move |c| {
+            c.input(if interrupting { Input::Close } else { Input::Interrupt });
+        }));
+    }
+    col().gap(14.).key("agent-request").w_full().max_w(820.).pt(20.).grow(1.).min_h(0.).child(content).child(foot)
 }
 
 fn question<S: Host>(t: &Theme, form: &Response, n: usize, q: &Question) -> El {
