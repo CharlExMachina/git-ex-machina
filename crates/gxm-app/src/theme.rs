@@ -2,6 +2,7 @@
 //! here, by name (the names follow CSS custom properties: `--accent`, `--shadow-raised`). New UI
 //! uses these names; a new look starts as a new token here, never a literal in a view.
 
+use gxm_core::work::{Staleness, Tone};
 use rune::{Color, Shadow, TextStyle};
 
 /// The colour tokens, dark or light.
@@ -285,6 +286,25 @@ impl Theme {
         }
     }
 
+    pub fn chat_markdown(&self) -> rune_kit::markdown::MarkdownStyle {
+        rune_kit::markdown::MarkdownStyle::neutral(self.dark)
+            .text(self.ink)
+            .muted(self.ink_muted)
+            .link(self.accent)
+            .quote_rule(self.edge)
+            .rule(self.line)
+            .body_font(ty::CONVERSATION)
+            .code_block_font(ty::MONO)
+            .heading_font(1, ty::NOTES_H2)
+            .heading_font(2, ty::NOTES_H3)
+            .heading_font(3, ty::TITLE)
+            .heading_font(4, ty::BODY_SEMI)
+            .code_block(self.well, self.line)
+            .inline_code_bg(self.control)
+            .diff(self.added_soft, self.removed_soft)
+            .diff_text(self.added, self.removed)
+    }
+
     pub fn shadow_well(&self) -> [Shadow; 2] {
         let [shade, ring] = self.shadows.well;
         [inset(0.0, 0.0, 0.0, 1.0, ring), inset(0.0, 1.0, 2.0, 0.0, shade)]
@@ -300,6 +320,61 @@ impl Theme {
             outer(0.0, 0.0, 0.0, 1.0, ring),
             inset(0.0, 1.0, 0.0, 0.0, hi),
         ]
+    }
+
+    /// A tone's ink and the soft ground it sits on: removed, accent and added for red, amber
+    /// and green; muted ink on a control's hover for a quiet one.
+    pub fn tone(&self, tone: Tone) -> (Color, Color) {
+        match tone {
+            Tone::Bad => (self.removed, self.removed_soft),
+            Tone::Warn => (self.accent, self.accent_soft),
+            Tone::Good => (self.added, self.added_soft),
+            Tone::Quiet => (self.ink_muted, self.control_hover),
+        }
+    }
+
+    /// An age's ink, by how long the work has waited: faint while fresh, muted after two days,
+    /// accent after five, removed after ten.
+    pub fn staleness(&self, s: Staleness) -> Color {
+        match s {
+            Staleness::Fresh => self.ink_faint,
+            Staleness::Settled => self.ink_muted,
+            Staleness::Aging => self.accent,
+            Staleness::Stale => self.removed,
+        }
+    }
+
+    /// `--danger-soft-hover`: the danger-soft button under the pointer, a step towards removed.
+    pub fn danger_soft_hover(&self) -> Color {
+        mix(self.removed, 0.12, self.removed_soft)
+    }
+
+    /// `--shadow-danger-soft`: `inset 0 1px 0 <highlight>, 0 0 0 1px <removed at 35%>`.
+    pub fn shadow_danger_soft(&self) -> [Shadow; 2] {
+        let highlight = if self.dark { rgba(0xffffff, 0.04) } else { rgba(0xffffff, 0.5) };
+        [outer(0.0, 0.0, 0.0, 1.0, self.removed.alpha(0.35)), inset(0.0, 1.0, 0.0, 0.0, highlight)]
+    }
+
+    /// `--agent`: what a coding agent is doing, in the second lane's teal.
+    pub fn agent(&self) -> Color {
+        self.lanes[1]
+    }
+
+    /// `--agent-soft`: the ground of the agent's status strip.
+    pub fn agent_soft(&self) -> Color {
+        mix(self.agent(), if self.dark { 0.12 } else { 0.1 }, self.raised)
+    }
+
+    /// A side of a conflict, in its lane's colour: the branch's in the third lane, the base's in
+    /// the first (main's, as the history draws it). The ink, and the tint its changed lines sit on.
+    pub fn side(&self, base: bool) -> (Color, Color) {
+        let lane = if base { self.lanes[0] } else { self.lanes[2] };
+        (lane, mix(lane, if self.dark { 0.14 } else { 0.12 }, self.well))
+    }
+
+    /// `--ring-here`: the checkout being worked on, ringed in the accent.
+    pub fn ring_here(&self) -> Shadow {
+        outer(0.0, 0.0, 0.0, 1.0, self.accent)
     }
 
     /// `inset 0 0 0 <width> <color>`: a ring inside the box that takes no layout space.
@@ -338,6 +413,23 @@ pub mod size {
     pub const ROW_REPO: f32 = 36.0;
     pub const ROW_COMMIT: f32 = 30.0;
     pub const ROW_FILE: f32 = 28.0;
+    /// A work list row's columns: the age, the worktree tile and the action.
+    pub const WORK_AGE: f32 = 40.0;
+    pub const WORK_TILE: f32 = 200.0;
+    pub const WORK_ACTION: f32 = 140.0;
+    /// The checkout control in the toolbar, and its menu.
+    pub const CHECKOUT_W: f32 = 260.0;
+    /// The resolve window: its file list, the tick strip down its right edge, the progress bar
+    /// in its title bar, and the result pane's height.
+    pub const RESOLVE_SIDEBAR: f32 = 272.0;
+    pub const RESOLVE_MINIMAP: f32 = 16.0;
+    pub const RESOLVE_PROGRESS: f32 = 140.0;
+    /// The most of the agent's own summary the resolve window shows at once: it scrolls.
+    pub const AGENT_SUMMARY: f32 = 72.0;
+    pub const RESOLVE_RESULT: f32 = 210.0;
+    /// A line number's column in a pane.
+    pub const LINE_NO: f32 = 34.0;
+    pub const CHECKOUT_MENU_W: f32 = 400.0;
 }
 
 pub const SANS: &str = "Hanken Grotesk";
@@ -360,6 +452,7 @@ pub mod ty {
         TextStyle::new(size, weight).mono().lh(lh)
     }
 
+    pub const CONVERSATION: TextStyle = sans(14.0, 400.0, 21.0);
     /// `body`: 400 13px/18px.
     pub const BODY: TextStyle = sans(13.0, 400.0, 18.0);
     /// `--text-body-strong`: 500 13px/18px.
@@ -406,6 +499,11 @@ pub mod ty {
     pub const BODY_SEMI: TextStyle = sans(13.0, 600.0, 18.0);
     /// 400 11px on the body's 18px line: the review cockpit's comment counts.
     pub const SMALL: TextStyle = sans(11.0, 400.0, 18.0);
+    /// A work item's age, a bare number: 650 18px/20px.
+    pub const AGE: TextStyle = sans(18.0, 650.0, 20.0);
+    /// A worktree tile's name, 600 12px/16px, and its state, 400 10.5px/14px.
+    pub const TILE_NAME: TextStyle = sans(12.0, 600.0, 16.0);
+    pub const TILE_STATE: TextStyle = sans(10.5, 400.0, 14.0);
     /// `.state`: a pull request's state pill, 600 11.5px/20px.
     pub const STATE: TextStyle = sans(11.5, 600.0, 20.0);
     /// 400 12.5px/18px: a pull request's description.

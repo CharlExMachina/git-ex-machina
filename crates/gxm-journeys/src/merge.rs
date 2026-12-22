@@ -4,12 +4,14 @@
 
 use gxm_app::keys::{self, setting};
 use gxm_world::World;
-use gxm_world::hub::Hub;
+use gxm_world::hub::{Hub, KENJI, Verdict};
 
 use crate::Journey;
 
+/// The mockup, with Kenji asking for changes on #12.
 fn mockup_world(w: &World) {
     gxm_world::fixtures::mockup(w);
+    Hub::of(w).edit_pull("personal", "dotfiles", 12, |p| p.review(KENJI, Verdict::RequestChanges, w.env().now()));
 }
 
 const SQUASHED: &str = "Shorter zsh prompt (#12)";
@@ -20,6 +22,8 @@ pub fn merge_pull_request() -> Journey {
         "Someone opens their own green pull request from its commit, squashes and merges it, and sees the squash commit arrive in the history.",
         mockup_world,
     )
+    // The app opens on Work; this journey is about the history, one click away.
+    .tap(keys::VIEW_HISTORY)
     // First, dotfiles deletes merged branches: on GitHub, and the local copy too.
     .tap(keys::repo("dotfiles"))
     .tap(keys::SETTINGS)
@@ -29,14 +33,25 @@ pub fn merge_pull_request() -> Journey {
     .tap(setting("delete-local-merged"))
     .wait_for(keys::SETTINGS_STATUS, "Saved")
     .tap(keys::SETTINGS_CLOSE)
-    // The branch's tip belongs to #12, which is ready: every check green, no conflicts.
+    // The branch's tip belongs to #12. Every check is green and nothing conflicts, but Kenji asked
+    // for changes, so it doesn't offer to merge.
     .tap_text("Add the branch to the right prompt")
     .tap(keys::TAB_OVERVIEW)
     .wait_for(keys::PULL_REQUEST_ROW, "#12 Shorter zsh prompt")
     .tap(keys::SEE_PULL_REQUEST)
     .wait_for(keys::MERGE_BOX, "All checks passed")
+    .see_in(keys::MERGE_BOX, "No approvals yet · Kenji asked for changes")
+    .not_see("ready to merge")
+    .mark("changes-asked")
+    // Kenji takes it back on GitHub. Opened again, it's ready.
+    .outside("dismisses Kenji's request for changes", |w| {
+        Hub::of(w).edit_pull("personal", "dotfiles", 12, |p| p.reviews.clear());
+    })
+    .tap(keys::CLOSE_PULL_REQUEST)
+    .tap(keys::SEE_PULL_REQUEST)
+    .wait_for(keys::MERGE_BOX, "No approvals yet · ready to merge")
+    .see_in(keys::MERGE_BOX, "All checks passed")
     .see_in(keys::MERGE_BOX, "No conflicts with main")
-    .see_in(keys::MERGE_BOX, "No approvals yet · ready to merge")
     .see_in(keys::PULL_BANNER, "#12 2 commits · Ana Ruiz")
     .not_see("failing")
     .mark("ready")

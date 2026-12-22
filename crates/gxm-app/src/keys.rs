@@ -264,6 +264,15 @@ pub const SETTINGS_STATUS: &str = "settings-status";
 pub const SETTINGS_NOTICE: &str = "settings-notice";
 /// The section's content.
 pub const SETTINGS_PAGE: &str = "settings-page";
+/// Settings › Agents with no agent harness installed: how to add one.
+pub const AGENTS_EMPTY: &str = "agents-empty";
+/// An agent profile's account in its editor: whether it's signed in, and the provider's own
+/// sign-in command for it.
+pub const AGENT_ACCOUNT: &str = "agent-account";
+/// The profile editor's model and effort, with what the provider's catalog says about them.
+pub const AGENT_MODELS: &str = "agent-models";
+/// The profile editor's buttons, with why one is held off or what forgetting keeps.
+pub const AGENT_PROFILE_ACTIONS: &str = "agent-profile-actions";
 
 /// A section in the dialog's sidebar: `settings-section-pull-requests`.
 pub fn settings_section(title: &str) -> String {
@@ -293,4 +302,148 @@ fn slug(s: &str) -> String {
 /// Toast `id` in [`TOASTS`].
 pub fn toast(id: u64) -> String {
     format!("toast-{id}")
+}
+
+// The main view: Work (the work list) or History (the graph), and the Work view's parts.
+pub const VIEW_WORK: &str = "view-work";
+pub const VIEW_HISTORY: &str = "view-history";
+pub const WORK_LIST: &str = "work-list";
+/// The line over the list: `atlas-web · 3 to review · 4 yours · …`.
+pub const WORK_SUMMARY: &str = "work-summary";
+/// Why the list holds no pull requests (signed out, no provider, an error).
+pub const WORK_NOTICE: &str = "work-notice";
+pub const WORK_INSPECTOR: &str = "work-inspector";
+pub const WORK_TITLE: &str = "work-title";
+pub const WORK_STUCK: &str = "work-stuck";
+pub const WORK_CHECKS: &str = "work-checks";
+pub const WORK_THREADS: &str = "work-threads";
+pub const RERUN_FAILED: &str = "rerun-failed";
+/// Why the last write on a pull request failed, in the work inspector.
+pub const WORK_ERROR: &str = "work-error";
+pub const RESOLVE_CONFLICTS: &str = "resolve-conflicts";
+pub const COPY_BRIEF: &str = "copy-brief";
+pub const OPEN_TERMINAL: &str = "open-terminal";
+pub const NEW_WORKTREE: &str = "new-worktree";
+/// The sidebar's entry for every repository's open work at once.
+pub const ALL_WORK: &str = "all-work";
+/// The checkout control at the toolbar's left, its menu, and the menu's last two items.
+pub const CHECKOUT_PICKER: &str = "checkout-picker";
+pub const CHECKOUT_MENU: &str = "checkout-menu";
+pub const CHECKOUT_NEW_WORKTREE: &str = "checkout-new-worktree";
+pub const CHECKOUT_SWITCH_BRANCH: &str = "checkout-switch-branch";
+
+/// A section of the work list: `work-section-review`.
+pub fn work_section(id: &str) -> String {
+    format!("work-section-{id}")
+}
+
+/// A pull request's row in the work list, by its repository's name and its number, and the
+/// button that ends the row: `work-pull-atlas-web-118`, `work-action-atlas-web-118`.
+pub fn work_pull(repo: &str, number: u64) -> String {
+    format!("work-pull-{}-{number}", sanitize(repo))
+}
+
+pub fn work_action(repo: &str, number: u64) -> String {
+    format!("work-action-{}-{number}", sanitize(repo))
+}
+
+/// A worktree's row in the work list, by its repository's name and its folder's:
+/// `work-worktree-atlas-web-sidebar-badges`.
+pub fn work_worktree(repo: &str, name: &str) -> String {
+    format!("work-worktree-{}-{}", sanitize(repo), sanitize(name))
+}
+
+/// A row's worktree tile, by the row's key: `work-tile-work-pull-atlas-web-118`.
+pub fn work_tile(row: &str) -> String {
+    format!("work-tile-{row}")
+}
+
+/// A failed check's ↻ in the work inspector, by the check's name.
+pub fn rerun(check: &str) -> String {
+    format!("rerun-{}", slug(check))
+}
+
+/// A checkout in the checkout menu, by its folder's name.
+pub fn checkout_item(name: &str) -> String {
+    format!("checkout-item-{}", sanitize(name))
+}
+
+// The resolve-conflicts window (`resolve_window`): its bars, sidebar, panes and footer.
+pub const RESOLVE_WINDOW: &str = "resolve-window";
+pub const RESOLVE_TITLE: &str = "resolve-title";
+/// `Merging main into perf/avatar-loading · worktree avatar-loading`.
+pub const RESOLVE_SUBTITLE: &str = "resolve-subtitle";
+/// `3 of 5 resolved`, with its bar.
+pub const RESOLVE_PROGRESS: &str = "resolve-progress";
+/// The sidebar: every conflicted file, and its conflicts under it.
+pub const RESOLVE_FILES: &str = "resolve-files";
+/// `‹ Conflict 4 of 5 ›`, and its two buttons.
+pub const RESOLVE_NAV: &str = "resolve-nav";
+pub const RESOLVE_PREV: &str = "resolve-prev";
+pub const RESOLVE_NEXT: &str = "resolve-next";
+/// `path:line` of the conflict shown.
+pub const RESOLVE_PLACE: &str = "resolve-place";
+pub const ASK_AGENT: &str = "ask-agent";
+/// The two sides, side by side, and what each offers.
+pub const RESOLVE_YOURS: &str = "resolve-yours";
+pub const RESOLVE_THEIRS: &str = "resolve-theirs";
+pub const USE_YOURS: &str = "use-yours";
+pub const USE_MAIN: &str = "use-main";
+pub const USE_BOTH: &str = "use-both";
+/// The resolution, editable, and what marks it edited by hand.
+pub const RESOLVE_RESULT: &str = "resolve-result";
+pub const RESOLVE_EDITED: &str = "resolve-edited";
+pub const RESOLVE_RESET: &str = "resolve-reset";
+pub const MARK_RESOLVED: &str = "mark-resolved";
+/// Puts back what the person had for a conflict before someone else changed it.
+pub const RESOLVE_USE_MINE: &str = "resolve-use-mine";
+/// What's to be said about the conflict shown before its sides: it changed outside the window,
+/// its file was deleted, a result lost its place, a lockfile can be written again.
+pub const RESOLVE_NOTICE: &str = "resolve-notice";
+/// A conflicted file someone deleted: write it again, or let the merge delete it.
+pub const RESOLVE_PUT_BACK: &str = "resolve-put-back";
+pub const RESOLVE_LET_DELETE: &str = "resolve-let-delete";
+/// The person has what they need of the results that lost their place in the file.
+pub const RESOLVE_LET_GO: &str = "resolve-let-go";
+/// Has its tool write a conflicted lockfile again.
+pub const RESOLVE_REWRITE: &str = "resolve-rewrite";
+/// A file changed besides the conflicts: what changed, and whether the merge takes it.
+pub const RESOLVE_CHANGE: &str = "resolve-change";
+pub const RESOLVE_INCLUDE: &str = "resolve-include";
+pub const RESOLVE_LEAVE: &str = "resolve-leave";
+pub const RESOLVE_LEAVE_ALL: &str = "resolve-leave-all";
+/// `Why main changed this: #129 …`.
+pub const RESOLVE_WHY: &str = "resolve-why";
+/// The strip down the right edge, a tick per conflict.
+pub const RESOLVE_MINIMAP: &str = "resolve-minimap";
+pub const RESOLVE_FOOTER: &str = "resolve-footer";
+pub const ABORT_MERGE: &str = "abort-merge";
+/// `2 conflicts left`.
+pub const RESOLVE_LEFT: &str = "resolve-left";
+/// Shows the next thing to look at before the merge can be committed.
+pub const RESOLVE_LOOK: &str = "resolve-look";
+/// Where the merge is pushed, and the earlier commits that go with it.
+pub const RESOLVE_PUSHES: &str = "resolve-pushes";
+pub const COMMIT_MERGE: &str = "commit-merge";
+/// What went wrong last: the merge wouldn't start, a write, the commit or the push failed.
+pub const RESOLVE_ERROR: &str = "resolve-error";
+/// Dismisses a merge that wouldn't start, is over, or is committed and not pushed.
+pub const RESOLVE_CLOSE: &str = "resolve-close";
+/// The agent at work: who, how many, since when, its latest event, and Stop.
+pub const AGENT_STATUS: &str = "agent-status";
+pub const AGENT_STOP: &str = "agent-stop";
+
+/// A conflicted file in the resolve window's sidebar, by its path.
+pub fn resolve_file(path: &str) -> String {
+    format!("resolve-file-{}", sanitize(path))
+}
+
+/// A file changed besides the conflicts, in the resolve window's sidebar, by its path.
+pub fn resolve_changed(path: &str) -> String {
+    format!("resolve-changed-{}", sanitize(path))
+}
+
+/// A conflict in the resolve window, counting every file's from 0.
+pub fn resolve_conflict(n: usize) -> String {
+    format!("resolve-conflict-{n}")
 }

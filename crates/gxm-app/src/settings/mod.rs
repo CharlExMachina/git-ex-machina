@@ -1,17 +1,22 @@
 //! The repository settings dialog: every setting of the selected repository, on its provider
 //! (GitHub's settings pages, all of them) and on this computer (its `.git/config`, its large
-//! files), and tidying up its merged branches.
+//! files), tidying up its merged branches, and the app's own settings for every repository (the
+//! agent harness it drives).
 //!
 //! One machine ([`Model`], [`step`]): opening reads the repository, picking a section reads what
 //! it shows, and every change is an [`Action`] carried out off the UI thread, one at a time, in
 //! order. Each action reads back what it changed, so the dialog always shows what the provider
 //! and git hold; a checkbox flips at once and settles when the answer lands.
 
+mod agents;
 mod work;
+
+pub use agents::{Account, Agents, ProfileDraft};
 
 use std::collections::{HashMap, HashSet, VecDeque};
 
 use gxm_core::forge::admin::{Page, Reading, Repo, Role, Scope, Write};
+use gxm_core::harness::{Catalog, Harness, Profile};
 use gxm_core::local::{Lfs, LocalChange, LocalSettings, RemoteChange, RemoteEntry, Signing};
 use gxm_core::tidy::Branch;
 use rune::TextEdit;
@@ -37,11 +42,12 @@ pub enum Section {
     Remotes,
     Identity,
     LargeFiles,
+    Agents,
     DangerZone,
 }
 
 impl Section {
-    pub const ALL: [Section; 17] = [
+    pub const ALL: [Section; 18] = [
         Section::General,
         Section::Branches,
         Section::PullRequests,
@@ -58,6 +64,7 @@ impl Section {
         Section::Remotes,
         Section::Identity,
         Section::LargeFiles,
+        Section::Agents,
         Section::DangerZone,
     ];
 
@@ -79,6 +86,7 @@ impl Section {
             Section::Remotes => "Remotes",
             Section::Identity => "Identity",
             Section::LargeFiles => "Large files",
+            Section::Agents => "Agents",
             Section::DangerZone => "Danger zone",
         }
     }
@@ -90,13 +98,14 @@ impl Section {
             Section::Actions => Some("Automation"),
             Section::CodeSecurity => Some("Security"),
             Section::Remotes => Some("This computer"),
+            Section::Agents => Some("Every repository"),
             _ => None,
         }
     }
 
     /// It lives on the provider (and needs a connection to it).
     pub fn on_provider(self) -> bool {
-        !matches!(self, Section::Remotes | Section::Identity | Section::LargeFiles)
+        !matches!(self, Section::Remotes | Section::Identity | Section::LargeFiles | Section::Agents)
     }
 
     /// What it reads to show itself.
@@ -120,6 +129,7 @@ impl Section {
             Section::Remotes => vec![What::Remotes, What::Local],
             Section::Identity => vec![What::Local],
             Section::LargeFiles => vec![What::Lfs],
+            Section::Agents => vec![What::Agents],
         }
     }
 }
@@ -136,6 +146,9 @@ pub enum What {
     Branches,
     /// `origin`'s branches, to pick a default branch or a Pages branch from.
     RemoteBranches,
+    /// The agent harnesses on this computer, and the one chosen.
+    Agents,
+    Models(Harness),
 }
 
 /// What a read found.
@@ -147,6 +160,9 @@ pub enum Found {
     Lfs(Lfs),
     Branches(Vec<Branch>),
     RemoteBranches(Vec<String>),
+    Agents(Agents),
+    /// An account's models, or why it couldn't list them.
+    Models(Account, Result<Catalog, String>),
 }
 
 /// Each read's answer, in the order asked.
@@ -162,6 +178,17 @@ pub enum Action {
     Untrack(String),
     /// Deletes these branches, done ones only, here and on origin.
     DeleteBranches(Vec<Branch>),
+    /// Makes this the agent harness the app drives.
+    PreferAgent(Harness),
+    /// Saves a profile in place of the one named `was` (a new one when None); `activate` makes
+    /// it the one its harness runs.
+    SaveProfile {
+        profile: Profile,
+        was: Option<String>,
+        activate: bool,
+    },
+    /// Takes a saved profile off the list. Its files and sign-in stay.
+    ForgetProfile(Profile),
 }
 
 impl Action {
@@ -179,6 +206,7 @@ impl Action {
             Action::Remote(_) => vec![What::Remotes],
             Action::Track(_) | Action::Untrack(_) => vec![What::Lfs],
             Action::DeleteBranches(_) => vec![What::Branches, What::RemoteBranches],
+            Action::PreferAgent(_) | Action::SaveProfile { .. } | Action::ForgetProfile(_) => vec![What::Agents],
         }
     }
 
@@ -190,6 +218,9 @@ impl Action {
             Action::Local(_) | Action::Remote(_) => "Saved in .git/config".to_owned(),
             Action::Track(_) | Action::Untrack(_) => "Saved in .gitattributes".to_owned(),
             Action::DeleteBranches(_) => "Deleted".to_owned(),
+            Action::PreferAgent(_) | Action::SaveProfile { .. } | Action::ForgetProfile(_) => {
+                "Saved for every repository".to_owned()
+            }
         }
     }
 }
@@ -253,6 +284,7 @@ pub struct Model {
     /// The repository was deleted on its provider.
     pub deleted: bool,
     pub drafts: Drafts,
+    pub profile: ProfileDraft,
 }
 
 /// The dialog's fields. They outlive a section, so a half-written secret survives a look at
@@ -314,6 +346,7 @@ impl Default for Model {
             step_up: StepUp::None,
             deleted: false,
             drafts: Drafts::default(),
+            profile: ProfileDraft::default(),
         }
     }
 }
@@ -324,6 +357,7 @@ pub enum Event {
     Close,
     Pick(Section),
     Scope(Scope),
+    LoadModels(Harness),
     Do(Action),
     Read(Answers),
     Wrote(Action, Result<Answers, String>),
@@ -352,6 +386,9 @@ pub fn step(m: &mut Model, event: Event, provider: &str) -> Vec<Effect> {
             vec![]
         }
         Event::Pick(section) => {
+            if section == Section::Agents {
+                m.found.retain(|what, _| !matches!(what, What::Models(_)));
+            }
             m.section = section;
             m.confirm = Confirm::None;
             read(m, section.reads(m.scope))
@@ -359,6 +396,10 @@ pub fn step(m: &mut Model, event: Event, provider: &str) -> Vec<Effect> {
         Event::Scope(scope) => {
             m.scope = scope;
             read(m, vec![What::Forge(Page::Secrets(scope))])
+        }
+        Event::LoadModels(h) => {
+            m.found.remove(&What::Models(h));
+            read(m, vec![What::Models(h)])
         }
         Event::Do(action) => {
             optimistic(m, &action);
@@ -447,6 +488,11 @@ fn optimistic(m: &mut Model, action: &Action) {
                 }
             }
         }
+        Action::PreferAgent(h) => {
+            if let Some(Found::Agents(a)) = m.found.get_mut(&What::Agents) {
+                a.settings.preferred = Some(*h);
+            }
+        }
         _ => {}
     }
 }
@@ -484,6 +530,19 @@ impl Model {
             Some(Found::Branches(b)) => Some(b),
             _ => None,
         }
+    }
+
+    pub fn agents(&self) -> Option<&Agents> {
+        match self.found.get(&What::Agents) {
+            Some(Found::Agents(a)) => Some(a),
+            _ => None,
+        }
+    }
+
+    /// The saved profile open in Settings › Agents, as it's saved.
+    pub fn editing(&self) -> Option<Profile> {
+        let (h, name) = (self.profile.harness?, self.profile.saved.as_deref()?);
+        self.agents()?.settings.profile(h, name)
     }
 
     pub fn remote_branches(&self) -> &[String] {

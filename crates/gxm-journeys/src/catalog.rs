@@ -9,7 +9,7 @@ use crate::{Journey, Press};
 pub fn all() -> Vec<Journey> {
     vec![
         get_started(),
-        sign_in(),
+        crate::sign_in::sign_in(),
         first_look(),
         push_and_pull(),
         shape_history(),
@@ -19,6 +19,10 @@ pub fn all() -> Vec<Journey> {
         crate::settings::repository_settings(),
         crate::settings::settings_without_admin(),
         crate::update::update_app(),
+        crate::agents::agents_settings(),
+        crate::work::work_queue(),
+        crate::chat::agent_conversation(),
+        crate::resolve::resolve_conflicts(),
     ]
 }
 
@@ -134,8 +138,11 @@ pub fn get_started() -> Journey {
     .see_in(keys::INIT_README_TEXT, "# Lantern")
     .mark("make-it-a-repo")
     .tap(keys::INIT_CONFIRM)
-    .wait_for(keys::BRANCH_SUMMARY, "main · no commits yet")
+    // It opens on Work, with nothing waiting yet; its history is one click away.
+    .wait_for(keys::WORK_LIST, "This repository has no remote on GitHub, GitLab or Bitbucket.")
     .gone(keys::SHEET)
+    .tap(keys::VIEW_HISTORY)
+    .wait_for(keys::BRANCH_SUMMARY, "main · no commits yet")
     .see_in(keys::repo("lantern"), "main · local")
     // Everything waits uncommitted, to look over first; Godot's cache stays out.
     .see_in(keys::INSPECTOR, "WORKING TREE")
@@ -268,12 +275,14 @@ pub fn first_look() -> Journey {
         "Someone opens git-ex-machina on their workspace, reads atlas-web's history, inspects a few commits and jumps to another repository.",
         mockup_world,
     )
+    // The app opens on Work; this journey is about the history, one click away.
+    .tap(keys::VIEW_HISTORY)
     // The pinned repository opens first, with its branch, how far it is ahead, and the graph.
     .see_in(keys::repo("atlas-web"), "atlas-web")
     .see_in(keys::repo("atlas-web"), "↑4")
     .see_in(keys::repo("payments-api"), "release/2.3 · studio")
     .see_in(keys::repo("infra-terraform"), "↓1")
-    .see_in(keys::BRANCH_SUMMARY, "main ↑4 · 1,284 commits · fetched 2 minutes ago")
+    .see_in(keys::BRANCH_SUMMARY, "main ↑4 · 1,297 commits · fetched 2 minutes ago")
     .see_in(keys::PUSH, "Push 4")
     .see("Uncommitted changes")
     .see_in(keys::HISTORY, "3 files changed")
@@ -391,11 +400,13 @@ pub fn push_and_pull() -> Journey {
         "Someone pushes their merged work, catches up a repository that fell behind, fetches, and sees why a pull on a diverged branch can't go through.",
         diverged_world,
     )
+    // The app opens on Work; this journey is about the history, one click away.
+    .tap(keys::VIEW_HISTORY)
     // atlas-web is four ahead: Push sends them, and the badges go.
     .see_in(keys::PUSH, "Push 4")
     .see_in(keys::BRANCH_SUMMARY, "main ↑4")
     .tap(keys::PUSH)
-    .wait_for(keys::BRANCH_SUMMARY, "main · 1,284 commits")
+    .wait_for(keys::BRANCH_SUMMARY, "main · 1,297 commits")
     .see_in(keys::PUSH, "Push")
     .not_see("↑4")
     .world_check("the remote's main is the local merge", |w| {
@@ -434,6 +445,8 @@ pub fn shape_history() -> Journey {
         "Someone commits their work in progress, cherry-picks a fix, reverts a commit, checks out a branch, and sets another repository's changes aside.",
         mockup_world,
     )
+    // The app opens on Work; this journey is about the history, one click away.
+    .tap(keys::VIEW_HISTORY)
     // The uncommitted row offers staging; staging everything offers the commit.
     .tap(keys::WORKTREE_ROW)
     .see_in(keys::INSPECTOR, "3 files changed, nothing staged")
@@ -505,83 +518,4 @@ pub fn shape_history() -> Journey {
         if stashes.contains(gxm_core::ops::DISCARD_STASH) { Ok(()) } else { Err(format!("stash list: {stashes:?}")) }
     })
     .mark("discarded")
-}
-
-/// The demo workspace, signed out of GitHub. The first sign-in is approved on github.com, the
-/// second declined.
-fn signed_out_world(w: &World) {
-    gxm_world::fixtures::mockup(w);
-    w.sign_out();
-    w.hub().answer_sign_ins(&[gxm_world::hub::Answer::Approve, gxm_world::hub::Answer::Decline]);
-}
-
-/// Signing in to GitHub with a one-time code, seeing who's signed in, signing out, and a
-/// sign-in declined on github.com.
-pub fn sign_in() -> Journey {
-    Journey::new(
-        "sign_in",
-        "Someone signs in to GitHub with a one-time code, sees who they're signed in as, signs out, and sees a declined sign-in explained.",
-        signed_out_world,
-    )
-    .see_in(keys::ACCOUNT, "Sign in to GitHub")
-    // Signed out, a commit in a pull request can't say which one.
-    .tap_text("Evict avatars by last paint, not insert")
-    .tap(keys::TAB_OVERVIEW)
-    .see_in(keys::PULL_NOTICE, "Sign in to GitHub to see pull requests.")
-    .mark("signed-out")
-    // Sign in asks GitHub for a code and shows it, with where to enter it.
-    .tap(keys::ACCOUNT)
-    .wait_for(keys::SIGNIN_CODE, gxm_world::hub::USER_CODE)
-    .copied(gxm_world::hub::USER_CODE)
-    .see_in(keys::SHEET, "Sign in to GitHub")
-    .see_in(keys::SHEET, "github.com/login/device")
-    .see_in(keys::SIGNIN_OPEN, "Approve on GitHub")
-    .tap(keys::SIGNIN_OPEN)
-    .opened("https://github.com/login/device")
-    .mark("code")
-    // Copy code darkens while held, at full size, copies the code again, and says so in the corner.
-    .mouse_down(keys::SIGNIN_COPY)
-    .mark("copy-held")
-    .mouse_up()
-    .copied(gxm_world::hub::USER_CODE)
-    .see_in(keys::TOASTS, "Code copied")
-    .mark("copied")
-    // The toast goes on its own.
-    .wait(3.0)
-    .not_see("Code copied")
-    // Ana enters the code on github.com and approves; the app notices on its own.
-    .wait_for(keys::ACCOUNT, "ana-ruiz")
-    .gone(keys::SHEET)
-    // The pull requests come in with the sign-in.
-    .wait_for(keys::PULL_REQUEST_ROW, "#131")
-    .world_check("the token is in the sandbox's secrets, and the account beside it", |w| {
-        let token = gxm_core::auth::token(w.env()).map_err(|e| e.to_string())?;
-        let account = gxm_core::auth::signed_in(w.env());
-        match (token.as_deref(), account.map(|a| a.login)) {
-            (Some(gxm_world::hub::TOKEN), Some(login)) if login == "ana-ruiz" => Ok(()),
-            (token, login) => Err(format!("token {token:?}, account {login:?}")),
-        }
-    })
-    .mark("signed-in")
-    // The account control says who it is, and signs out.
-    .tap(keys::ACCOUNT)
-    .see_in(keys::SHEET, "Signed in to GitHub as ana-ruiz")
-    .see_in(keys::SHEET, "Ana Ruiz")
-    .mark("account")
-    .tap(keys::SIGN_OUT)
-    .wait_for(keys::ACCOUNT, "Sign in to GitHub")
-    .gone(keys::SHEET)
-    .wait_for(keys::PULL_NOTICE, "Sign in to GitHub to see pull requests.")
-    .world_check("the token is gone", |w| match gxm_core::auth::token(w.env()) {
-        Ok(None) => Ok(()),
-        other => Err(format!("the token is still there: {other:?}")),
-    })
-    // A sign-in declined on github.com says so, and offers another go.
-    .tap(keys::ACCOUNT)
-    .wait_for(keys::SHEET_ERROR, "declined")
-    .see_in(keys::SIGNIN_RETRY, "Try again")
-    .mark("declined")
-    .press(Press::ESCAPE)
-    .gone(keys::SHEET)
-    .see_in(keys::ACCOUNT, "Sign in to GitHub")
 }

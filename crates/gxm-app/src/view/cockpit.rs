@@ -13,6 +13,7 @@ use rune::{El, ScrollSpec, col, rich, row, text, text_input};
 use super::{bar, pull_parts};
 use crate::icons;
 use crate::keys;
+use crate::pulls::Fetch;
 use crate::review::{Composer, Target};
 use crate::state::App;
 use crate::theme::{Theme, size, ty};
@@ -46,14 +47,14 @@ fn top(s: &App, t: &Theme) -> El {
         let comments: usize = p.threads.iter().map(|th| th.comments.len()).sum();
         let talk = format!("{} · {} unresolved", pull_parts::plural(comments, "comment"), p.unresolved());
         b = b.child(text(talk).font(ty::HINT).color(t.ink_faint));
-        let branch = p.summary.head_ref.clone();
+        let branch = p.summary.local_branch().map(str::to_owned);
         let busy = s.ops.running().is_some();
         let check_out =
             ui::button(t, Variant::Secondary, Some(&icons::BRANCH), "Check out", None).key(keys::CHECK_OUT_PULL);
-        b = b.child(if busy {
-            check_out.disabled(true).opacity(0.6)
-        } else {
-            check_out.on_press(move |s: &mut App| s.start(Op::Checkout(branch.clone())))
+        b = b.child(match branch {
+            Some(branch) if !busy => check_out.on_press(move |s: &mut App| s.start(Op::Checkout(branch.clone()))),
+            Some(_) => check_out.disabled(true).opacity(0.6),
+            None => check_out.disabled(true).opacity(0.6).help("This branch isn't in this repository."),
         });
         let url = p.summary.url.clone();
         b = b.child(
@@ -125,7 +126,10 @@ fn diff(s: &App, t: &Theme) -> El {
         return col().w_full().grow(1.0).min_h(0.0).scroll(ScrollSpec { stick_bottom: false }).child(body);
     }
     let body = match s.pull_details().map(|d| &d.changes) {
-        None | Some(None) => note("Reading the diff…".to_owned(), t.ink_faint),
+        None | Some(None) => match &s.pulls.machine.details {
+            Fetch::Failed(e) => note(format!("Couldn't read the pull request: {e}"), t.removed),
+            Fetch::Idle | Fetch::Loading(_) => note("Reading the diff…".to_owned(), t.ink_faint),
+        },
         Some(Some(Err(e))) => note(format!("Git couldn't show this pull request's changes: {e}"), t.removed),
         Some(Some(Ok(changes))) => match s.cockpit_file() {
             None => note("This pull request changes no files.".to_owned(), t.ink_faint),
@@ -149,22 +153,7 @@ fn file_diff(s: &App, path: &str, hunks: &[Hunk], review: bool, t: &Theme) -> El
     let mut placed = vec![false; threads.len()];
     let mut c = col().key(keys::DIFF).w_full().px(16.0).py(14.0).gap(12.0);
     for (k, h) in hunks.iter().enumerate() {
-        let head = row()
-            .w_full()
-            .py(6.0)
-            .px(12.0)
-            .fill(t.chrome)
-            .border_sides([0.0, 0.0, 1.0, 0.0], t.line)
-            .border_layout()
-            .child(text(h.header.clone()).font(ty::MONO_11.lh(18.0)).color(t.ink_muted).truncate());
-        let mut card = col()
-            .key(keys::hunk(k))
-            .w_full()
-            .radius(size::RADIUS_LG)
-            .clip_rounded(size::RADIUS_LG)
-            .fill(t.canvas)
-            .box_shadow(Theme::ring(1.0, t.line))
-            .child(head);
+        let mut card = hunk_card(k, h, t);
         let rows = if split { pairs(&h.lines) } else { h.lines.iter().map(|l| (Some(l), None)).collect() };
         for (a, b) in rows {
             card = card.child(if split {
@@ -195,6 +184,26 @@ fn file_diff(s: &App, path: &str, hunks: &[Hunk], review: bool, t: &Theme) -> El
         }
     }
     c
+}
+
+/// Hunk `k`'s card, for its lines to go in: where it is in the file, over them.
+pub(super) fn hunk_card(k: usize, h: &Hunk, t: &Theme) -> El {
+    let head = row()
+        .w_full()
+        .py(6.0)
+        .px(12.0)
+        .fill(t.chrome)
+        .border_sides([0.0, 0.0, 1.0, 0.0], t.line)
+        .border_layout()
+        .child(text(h.header.clone()).font(ty::MONO_11.lh(18.0)).color(t.ink_muted).truncate());
+    col()
+        .key(keys::hunk(k))
+        .w_full()
+        .radius(size::RADIUS_LG)
+        .clip_rounded(size::RADIUS_LG)
+        .fill(t.canvas)
+        .box_shadow(Theme::ring(1.0, t.line))
+        .child(head)
 }
 
 /// Where a comment on `line` of `side` belongs.
@@ -258,8 +267,12 @@ fn commentable(el: El, path: &str, l: &HunkLine, new: bool, review: bool) -> El 
     })
 }
 
-/// `DiffHunk`'s line: 36 | 36 | 16 | the text, mono 12/18.
 fn line(path: &str, l: &HunkLine, review: bool, t: &Theme) -> El {
+    commentable(diff_line(l, t), path, l, l.kind != LineKind::Removed, review)
+}
+
+/// `DiffHunk`'s line: 36 | 36 | 16 | the text, mono 12/18.
+pub(super) fn diff_line(l: &HunkLine, t: &Theme) -> El {
     let (bg, mark, sign) = tone(l, t);
     let mut r = row()
         .w_full()
@@ -272,7 +285,7 @@ fn line(path: &str, l: &HunkLine, review: bool, t: &Theme) -> El {
     if let Some(bg) = bg {
         r = r.fill(bg);
     }
-    commentable(r, path, l, l.kind != LineKind::Removed, review)
+    r
 }
 
 /// Split: the line as it was on the left, as it is on the right, each 36 | 16 | the text.

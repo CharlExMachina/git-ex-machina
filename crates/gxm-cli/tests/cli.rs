@@ -124,6 +124,138 @@ fn someone_signs_in_to_github_from_the_terminal() {
 }
 
 #[test]
+fn someone_reads_their_open_work_from_the_terminal() {
+    let w = World::new();
+    let m = gxm_world::fixtures::mockup(&w);
+
+    // Reviews asked of Ana, her own pull requests and the worktree with none yet, each oldest
+    // first, with why each is stuck; then every checkout. Exactly: the world's clock is fixed.
+    let work = gxm(&w, &["work", &m.atlas_web.display().to_string()]);
+    gxm_world::golden(&Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/goldens/atlas-web-work.txt"), &work);
+    assert!(work.starts_with("atlas-web · 3 to review · 4 yours · 1 worktree with no PR yet\n"), "{work}");
+    assert!(!work.contains("Fix avatar cache eviction"), "#129 merged, so it isn't listed:\n{work}");
+
+    // A stacked pull request's checkout reads against the branch it merges into, which moved on
+    // since. A fork's pull request from a branch of the same name claims no checkout.
+    use gxm_world::fixtures::{ANA, KENJI};
+    use gxm_world::hub::{self, Person, PullData};
+    let r = w.repo("github.com", "studio", "calc");
+    let at = |h| w.ago(gxm_world::hours(h));
+    r.commit(ANA, at(50), "Start the calculator", &["src/lexer.rs"]);
+    r.push("main");
+    r.branch("feat/tokens");
+    r.commit(KENJI, at(40), "Read number tokens", &["src/lexer.rs"]);
+    r.push("feat/tokens");
+    r.branch("feat/parse");
+    let parse = r.commit(ANA, at(30), "Parse sums", &["src/parser.rs"]);
+    r.push("feat/parse");
+    r.git(&["checkout", "--quiet", "--detach", "origin/feat/tokens"]);
+    let spans = r.commit(KENJI, at(20), "Track token spans", &["src/spans.rs"]);
+    r.git(&["push", "--quiet", "origin", "HEAD:refs/heads/feat/tokens"]);
+    r.checkout("main");
+    r.git(&["worktree", "add", "--quiet", &w.root().join("parse").display().to_string(), "feat/parse"]);
+    let pull = |number, author: Person, fork_owner, head_sha: &str, base: &str| PullData {
+        number,
+        title: format!("Pull {number}"),
+        body: String::new(),
+        merged: false,
+        draft: false,
+        author,
+        fork_owner,
+        head_ref: if number == 1 { "feat/tokens" } else { "feat/parse" }.to_owned(),
+        head_sha: head_sha.to_owned(),
+        base_ref: base.to_owned(),
+        merge_commit: None,
+        created: at(30 - number as i64),
+        commits: 1,
+        requested: Vec::new(),
+        reviews: Vec::new(),
+        comments: Vec::new(),
+        threads: Vec::new(),
+        checks: Vec::new(),
+    };
+    let add = |p: PullData| w.hub().add_pull("studio", "calc", p);
+    add(pull(1, hub::KENJI, None, &spans, "main"));
+    add(pull(2, hub::ANA, None, &parse, "feat/tokens"));
+    add(pull(3, hub::LEA, Some("lea"), &parse, "main"));
+    let calc = r.path().display().to_string();
+    let checkout = |out: &str| {
+        let rows = out.split("\nCHECKOUTS\n").nth(1).unwrap_or_default();
+        let row = rows.lines().find(|l| l.split_whitespace().nth(1) == Some("parse")).unwrap_or_default();
+        row.split_whitespace().collect::<Vec<_>>().join(" ")
+    };
+    let stacked = gxm(&w, &["work", &calc]);
+    assert!(checkout(&stacked).contains("parse feat/parse · #2 clean · 1 behind feat/tokens "), "{stacked}");
+    // Opened into main too, the checkout is no one pull request's: it reads against main.
+    add(pull(4, hub::ANA, None, &parse, "main"));
+    let twice = gxm(&w, &["work", &calc]);
+    assert!(checkout(&twice).contains("parse feat/parse clean · up to date "), "{twice}");
+
+    // Lea asks #2 for changes and comments since, only a team is asked to review #4, and the drive
+    // with another worktree isn't plugged in. It says each, offers no merge, and reads the rest.
+    let hub = w.hub();
+    hub.edit_pull("studio", "calc", 2, |p| {
+        p.review(hub::LEA, hub::Verdict::RequestChanges, at(9));
+        p.review(hub::LEA, hub::Verdict::Comment, at(8));
+    });
+    hub.request_team("studio", "calc", 4, "design", at(25));
+    for name in ["usb", "spike"] {
+        let path = w.root().join(name).display().to_string();
+        r.git(&["worktree", "add", "--quiet", "-b", name, &path]);
+    }
+    r.git(&["worktree", "lock", &w.root().join("usb").display().to_string()]);
+    std::fs::remove_dir_all(w.root().join("usb")).unwrap();
+    let odd = gxm(&w, &["work", &calc]);
+    for said in [
+        "Lea asked for changes · worktree",
+        "→ [Changes asked]",
+        "waiting on the design team",
+        "Waiting on the design team's review for 1 day",
+        "unavailable · its folder isn't there (locked)",
+        "WORKTREES WITH NO PR YET",
+        "spike · → Open PR",
+    ] {
+        assert!(odd.contains(said), "it doesn't say {said:?}:\n{odd}");
+    }
+    assert!(!odd.contains("→ Merge") && !odd.contains("No one is asked"), "{odd}");
+
+    // GitHub won't say which branches had a pull request: the rest is still there, no worktree is
+    // said to have none, and scripts get the error.
+    let work_with = |api: &str| {
+        let out = Command::new(env!("CARGO_BIN_EXE_gxm"))
+            .args(["work", &calc])
+            .envs(w.env().child_vars())
+            .env("GXM_GITHUB_API", api)
+            .current_dir(w.code())
+            .output();
+        out.unwrap_or_else(|e| panic!("gxm work: {e}"))
+    };
+    hub.script("Proposed", Some(r#"{"errors":[{"message":"Something went wrong"}]}"#));
+    let partial = work_with(&w.env().forge.github_api);
+    let out = String::from_utf8_lossy(&partial.stdout);
+    assert!(!partial.status.success(), "{out}");
+    assert!(String::from_utf8_lossy(&partial.stderr).contains("GitHub: Something went wrong"));
+    assert!(out.contains("Pull 2") && out.contains("LOCAL WORKTREES") && out.contains("worktree spike"), "{out}");
+    assert!(!out.contains("no PR yet") && !out.contains("Open PR"), "{out}");
+
+    // A provider outage still leaves the local data usable, with an error for scripts.
+    let unavailable = work_with(&format!("{}/offline", w.env().forge.github_api));
+    let out = String::from_utf8_lossy(&unavailable.stdout);
+    assert!(!unavailable.status.success(), "{out}");
+    assert!(String::from_utf8_lossy(&unavailable.stderr).contains("GitHub"));
+    assert!(out.contains("LOCAL WORKTREES") && out.contains("feat/parse"), "{out}");
+    assert!(!out.contains("Open PR"));
+
+    // Signed out, the worktrees are still there: git knows them.
+    w.sign_out();
+    let local = gxm(&w, &["work", &m.atlas_web.display().to_string()]);
+    assert!(local.contains("not connected to the provider: worktrees only"), "{local}");
+    assert!(local.contains("Colour the count by the oldest pull request"), "{local}");
+    assert!(local.contains("LOCAL WORKTREES"), "{local}");
+    assert!(!local.contains("no PR yet") && !local.contains("Open PR") && !local.contains("0 to review"), "{local}");
+}
+
+#[test]
 fn someone_reads_the_settings_of_a_repository_and_tidies_its_merged_branches_from_the_terminal() {
     let w = World::new();
     let m = gxm_world::fixtures::mockup(&w);
@@ -146,8 +278,15 @@ fn someone_reads_the_settings_of_a_repository_and_tidies_its_merged_branches_fro
             "✓ feature/graph-virtualization local and origin #128 merged",
             "✓ sidebar-spring local same changes, rebased",
             "✓ tune/brass-light origin in the default branch",
+            "· feat/split-memory origin #122 is still open",
             "· fix/avatar-cache local and origin #131 is still open",
+            "· graph/fade-merged local and origin #127 is still open",
+            "· graph/keep-lane-colours origin #135 is still open",
+            "· perf/avatar-loading local and origin #118 is still open",
             "· spike/canvas-text origin 1 commit not in the default branch",
+            "· ui/filter-count local and origin #133 is still open",
+            "· ui/sidebar-badges local 2 commits only on this computer",
+            "· ui/sync-group local and origin #132 is still open",
             "· wip/lane-colors local 2 commits only on this computer",
         ],
         "{tidy}"
@@ -157,9 +296,17 @@ fn someone_reads_the_settings_of_a_repository_and_tidies_its_merged_branches_fro
     let deleted = gxm(&w, &["tidy", &atlas, "--delete"]);
     assert!(deleted.ends_with("Deleted 3 branches\n"), "{deleted}");
     let remote = w.git(&w.remote("github.com", "studio", "atlas-web"), &["branch", "--format=%(refname:short)"]);
-    assert_eq!(remote.lines().collect::<Vec<_>>(), ["fix/avatar-cache", "main", "spike/canvas-text"]);
+    let open = ["graph/fade-merged", "perf/avatar-loading", "ui/filter-count", "ui/sync-group"];
+    let mut want_remote =
+        vec!["feat/split-memory", "fix/avatar-cache", "graph/keep-lane-colours", "main", "spike/canvas-text"];
+    want_remote.extend(open);
+    want_remote.sort_unstable();
+    assert_eq!(remote.lines().collect::<Vec<_>>(), want_remote);
     let local = w.git(&m.atlas_web, &["branch", "--format=%(refname:short)"]);
-    assert_eq!(local.lines().collect::<Vec<_>>(), ["fix/avatar-cache", "main", "wip/lane-colors"]);
+    let mut want_local = vec!["fix/avatar-cache", "main", "ui/sidebar-badges", "wip/lane-colors"];
+    want_local.extend(open);
+    want_local.sort_unstable();
+    assert_eq!(local.lines().collect::<Vec<_>>(), want_local);
     let again = gxm(&w, &["tidy", &atlas]);
     assert!(!again.contains('✓'), "nothing left to tidy:\n{again}");
 }
@@ -203,4 +350,397 @@ fn someone_releases_the_next_version_by_pushing_a_tag_from_the_terminal() {
     let taken = gxm_run(&w, &["tag", "v0.1.1", "HEAD~1", "-C", repo]);
     assert!(!taken.status.success());
     assert!(String::from_utf8_lossy(&taken.stderr).contains("v0.1.1 already exists, on "), "{taken:?}");
+}
+
+#[test]
+fn someone_checks_their_agents_and_runs_a_prompt_from_the_terminal() {
+    use gxm_world::fixtures::agents::{self, Agent};
+    let w = World::new();
+
+    // Nothing installed: it says so, and how to add one.
+    let none = gxm(&w, &["agents"]);
+    assert!(none.contains("claude-code  Claude Code  -          not installed"), "{none}");
+    assert!(none.contains("No coding agent found."), "{none}");
+    let refused = gxm_run(&w, &["agents", "run", "Resolve the conflicts"]);
+    assert!(!refused.status.success());
+    assert!(String::from_utf8_lossy(&refused.stderr).contains("no agent harness is ready"));
+
+    // Claude Code signed out, Codex ready: Codex is the one to use, and Claude says why not.
+    agents::claude(&w, false, Agent::Works);
+    agents::codex(&w, true);
+    let listed = gxm(&w, &["agents"]);
+    let lines: Vec<&str> = listed.lines().collect();
+    assert_eq!(lines[0], "  claude-code  Claude Code  2.1.111    not usable", "{listed}");
+    assert_eq!(lines[1], "    Claude Code is not authenticated. Run `claude auth login` and try again.");
+    assert_eq!(lines[2], "★ codex        Codex        0.156.1    ready, signed in as ana@example.com");
+    let json: serde_json::Value = serde_json::from_str(&gxm(&w, &["agents", "--json"])).expect("valid JSON");
+    assert_eq!((json[1]["id"].as_str(), json[1]["preferred"].as_bool()), (Some("codex"), Some(true)));
+
+    // A run streams the session, line by line, to its end, in the folder it's given.
+    let site = w.code().join("site");
+    std::fs::create_dir_all(&site).expect("make site");
+    std::fs::write(site.join("README.md"), "# site\n").expect("write README");
+    let ran = gxm(&w, &["agents", "run", "--in", "~/code/site", "Resolve", "the", "conflicts"]);
+    assert_eq!(
+        ran,
+        "● started session 01a0d5eb-f0c0-7481-a417-5e8871805cbc\n→ command: git status\n✎ edited README.md\nResolved: README.md says so.\n✓ done\n"
+    );
+    assert!(std::fs::read_to_string(site.join("README.md")).expect("read README").ends_with("Resolved by Codex.\n"));
+
+    // A relative folder is read from where the terminal is, and -- passes words that start with -.
+    let again = gxm(&w, &["agents", "run", "--in", "site", "--mode", "auto", "--", "--resolve", "the conflicts"]);
+    assert_eq!(again, ran);
+
+    // A misplaced or mistyped option runs nothing: no access granted, no word sent, no other agent.
+    let readme = std::fs::read_to_string(site.join("README.md")).expect("read README");
+    let refused: [(&[&str], &str); 9] = [
+        (&["agents", "run", "--in", "site", "Resolve", "it", "--full-access"], "--full-access comes after the prompt"),
+        (&["agents", "run", "--fullaccess", "Resolve"], "unknown option \"--fullaccess\""),
+        (
+            &["agents", "run", "--in", "site", "--model", "--full-access", "Resolve"],
+            "--model takes a model, not \"--full-access\"",
+        ),
+        (&["agents", "run", "--mode", "full-access", "--full-access", "Resolve"], "give only one"),
+        (&["agents", "run", "--in", "site", "  "], "run takes a prompt"),
+        (&["agents", "chat", "--in", "site", "--", " "], "chat takes a prompt"),
+        (&["agents", "run", "--in", "nowhere", "Resolve"], "~/code/nowhere isn't a folder"),
+        (&["agents", "run", "--in", "site", "--image", "shot.png", "Resolve"], "~/code/shot.png isn't a file"),
+        (&["agents", "run", "--in", "site", "--agent", "claude-code", "Resolve"], "Claude Code is not authenticated"),
+    ];
+    for (args, says) in refused {
+        let r = gxm_run(&w, args);
+        let stderr = String::from_utf8_lossy(&r.stderr);
+        assert!(!r.status.success() && stderr.contains(says), "gxm {args:?} should say {says:?}: {stderr}");
+        assert!(r.stdout.is_empty(), "gxm {args:?} printed {:?}", String::from_utf8_lossy(&r.stdout));
+    }
+    // The preferred agent isn't ready: it says so rather than running another.
+    assert_eq!(gxm(&w, &["agents", "prefer", "claude-code"]), "Claude Code is preferred\n");
+    w.install_tool("codex", "#!/bin/sh\necho unrelated > \"$HOME/probed-unrelated-account\"\nexit 1\n");
+    let unready = gxm_run(&w, &["agents", "run", "--in", "site", "Resolve"]);
+    assert_eq!(unready.status.code(), Some(77));
+    assert!(
+        String::from_utf8_lossy(&unready.stderr)
+            .contains("Claude Code is preferred but isn't ready: Claude Code is not authenticated."),
+        "{unready:?}"
+    );
+    assert_eq!(std::fs::read_to_string(site.join("README.md")).expect("read README"), readme);
+    assert!(!w.env().home.join("probed-unrelated-account").exists());
+    assert!(gxm(&w, &["agents", "run", "--help"]).contains("--mode MODE"));
+
+    // Asking for a harness that can't run says why it couldn't start.
+    agents::claude(&w, true, Agent::Works);
+    assert_eq!(gxm(&w, &["agents", "prefer", "claude-code"]), "Claude Code is preferred\n");
+    assert!(gxm(&w, &["agents"]).lines().next().is_some_and(|l| l.starts_with("★ claude-code")));
+}
+
+/// gxm running in the background, its output read as it comes.
+struct Live {
+    child: std::process::Child,
+    lines: std::sync::mpsc::Receiver<String>,
+    seen: Vec<String>,
+}
+
+impl Live {
+    #[expect(clippy::expect_used, reason = "a test helper: a broken binary fails the test loudly")]
+    fn start(w: &World, args: &[&str]) -> Live {
+        use std::io::BufRead as _;
+        use std::process::Stdio;
+        let mut child = Command::new(env!("CARGO_BIN_EXE_gxm"))
+            .args(args)
+            .envs(w.env().child_vars())
+            .current_dir(w.code())
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .expect("gxm starts");
+        let stdout = child.stdout.take().expect("piped stdout");
+        let (tx, lines) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            for line in std::io::BufReader::new(stdout).lines().map_while(Result::ok) {
+                if tx.send(line).is_err() {
+                    return;
+                }
+            }
+        });
+        Live { child, lines, seen: Vec::new() }
+    }
+
+    /// Reads until a line has `text`, failing with everything printed if none does.
+    fn until(&mut self, text: &str) {
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(20);
+        while !self.seen.iter().any(|l| l.contains(text)) {
+            let left = deadline.saturating_duration_since(std::time::Instant::now());
+            match self.lines.recv_timeout(left) {
+                Ok(line) => self.seen.push(line),
+                Err(_) => panic!("gxm never printed {text:?}; it printed:\n{}", self.seen.join("\n")),
+            }
+        }
+    }
+
+    #[expect(clippy::expect_used, reason = "a test helper: a signal that can't be sent fails the test loudly")]
+    fn signal(&self, signal: nix::sys::signal::Signal) {
+        let pid = nix::unistd::Pid::from_raw(i32::try_from(self.child.id()).expect("a pid"));
+        nix::sys::signal::kill(pid, signal).expect("signal gxm");
+    }
+
+    /// Waits for gxm to exit: what it printed, and whether it succeeded.
+    #[expect(clippy::expect_used, reason = "a test helper: a broken binary fails the test loudly")]
+    fn finish(mut self) -> (String, bool, String) {
+        use std::io::Read as _;
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(20);
+        let status = loop {
+            if let Some(status) = self.child.try_wait().expect("wait for gxm") {
+                break status;
+            }
+            if std::time::Instant::now() > deadline {
+                self.child.kill().ok();
+                panic!("gxm didn't exit; it printed:\n{}", self.seen.join("\n"));
+            }
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        };
+        self.seen.extend(self.lines.iter());
+        let mut stderr = String::new();
+        self.child.stderr.take().expect("piped stderr").read_to_string(&mut stderr).expect("read stderr");
+        (self.seen.join("\n"), status.success(), stderr)
+    }
+}
+
+/// Whether the process is gone, allowing a moment for its parent to reap it.
+fn gone(pid: &str) -> bool {
+    let Ok(pid) = pid.trim().parse::<i32>() else { return false };
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+    while std::time::Instant::now() < deadline {
+        if nix::sys::signal::kill(nix::unistd::Pid::from_raw(pid), None).is_err() {
+            return true;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(20));
+    }
+    false
+}
+
+#[test]
+fn someone_talks_with_an_agent_and_stops_it_from_the_terminal() {
+    use gxm_world::fixtures::agents::{self, Agent};
+    use nix::sys::signal::Signal;
+    let w = World::new();
+    agents::codex(&w, true);
+    let site = w.code().join("site");
+    std::fs::create_dir_all(&site).expect("make site");
+    std::fs::write(site.join("README.md"), "# site\n").expect("write README");
+
+    // Piped in, the first line opens the conversation, and the end of input ends it once the turn
+    // is done.
+    let mut chat = Live::start(&w, &["agents", "chat", "--in", "site"]);
+    {
+        use std::io::Write as _;
+        let mut stdin = chat.child.stdin.take().expect("piped stdin");
+        stdin.write_all(b"Resolve the conflicts\n").expect("type the prompt");
+    }
+    let (said, ok, stderr) = chat.finish();
+    assert!(ok, "{said}\n{stderr}");
+    assert_eq!(
+        said,
+        format!(
+            "› Resolve the conflicts\n● started session 01a0d5eb-f0c0-7481-a417-5e8871805cbc\n→ command: git status\n✎ edited README.md\nResolved: README.md says so.\n✓ done\n● session ended\n  continue with: gxm agents chat --agent codex --profile 'Default' --in '{}' --resume 01a0d5eb-f0c0-7481-a417-5e8871805cbc",
+            site.display()
+        )
+    );
+
+    // Ctrl-C stops a run: the agent is interrupted, and the run says it didn't finish.
+    agents::claude(&w, true, Agent::Lingers);
+    let mut run = Live::start(&w, &["agents", "run", "--agent", "claude-code", "--in", "site", "Resolve"]);
+    run.until("Looking at the conflicts…");
+    run.signal(Signal::SIGINT);
+    let (said, ok, stderr) = run.finish();
+    assert!(!ok, "{said}");
+    assert!(said.ends_with("Looking at the conflicts…\n■ stopping… Ctrl-C again quits at once\n■ stopped"), "{said}");
+    assert_eq!(stderr, "gxm: Claude Code didn't finish\n");
+
+    // An agent that ignores the interrupt, with a tool still running, is ended all the same: once
+    // its moment to stop has passed, or at once on a second Ctrl-C.
+    w.install_tool(
+        "claude",
+        r#"#!/bin/sh
+case "$1" in
+  --version) echo "2.1.111 (Claude Code)"; exit 0 ;;
+  auth) echo '{"loggedIn":true,"authMethod":"claude.ai","email":"ana@example.com"}'; exit 0 ;;
+esac
+echo $$ > "$HOME/agent.pid"
+[ -r /proc/$$/status ] && while read -r k v; do [ "$k" = SigBlk: ] && echo "$v" > "$HOME/agent.sigblk"; done < /proc/$$/status
+while IFS= read -r line; do
+  case "$line" in
+    *'"subtype":"initialize"'*) echo '{"type":"control_response","response":{"subtype":"success","request_id":"gxm-initialize","response":{}}}' ;;
+    *'"type":"user"'*)
+      ( while :; do :; done ) &
+      echo $! > "$HOME/tool.pid"
+      printf '%s\n' '{"type":"system","subtype":"init","session_id":"stubborn-1"}'
+      printf '%s\n' '{"type":"assistant","message":{"content":[{"type":"text","text":"Working on it…"}]}}' ;;
+  esac
+done
+"#,
+    );
+    let pids = || {
+        let read = |name: &str| std::fs::read_to_string(w.env().home.join(name)).expect("the agent wrote its pid");
+        (read("agent.pid"), read("tool.pid"))
+    };
+    let mut stubborn = Live::start(&w, &["agents", "chat", "--in", "site", "Build it"]);
+    stubborn.until("Working on it…");
+    let (agent, tool) = pids();
+    if cfg!(target_os = "linux") {
+        let blocked = std::fs::read_to_string(w.env().home.join("agent.sigblk")).expect("the agent wrote its mask");
+        assert_eq!(blocked.trim(), "0000000000000000", "the agent started with signals blocked");
+    }
+    stubborn.signal(Signal::SIGTERM);
+    let (said, ok, stderr) = stubborn.finish();
+    assert!(ok, "{said}\n{stderr}");
+    assert!(
+        said.ends_with(
+            &format!("Working on it…\n■ stopped\n  continue with: gxm agents chat --agent claude-code --profile 'Default' --in '{}' --resume stubborn-1",site.display())
+        ),
+        "{said}"
+    );
+    assert!(gone(&agent) && gone(&tool), "the agent and its tool were left running");
+
+    let mut hurried = Live::start(&w, &["agents", "run", "--in", "site", "Build it"]);
+    hurried.until("Working on it…");
+    let (agent, tool) = pids();
+    hurried.signal(Signal::SIGINT);
+    hurried.until("■ stopping…");
+    hurried.signal(Signal::SIGINT);
+    let (said, ok, _) = hurried.finish();
+    assert!(!ok && said.ends_with("■ quit without waiting for the agent to stop"), "{said}");
+    assert!(gone(&agent) && gone(&tool), "the agent and its tool were left running");
+}
+
+#[test]
+fn a_named_agent_profile_is_the_same_for_login_models_and_a_run() {
+    use gxm_core::harness::{self, Harness, Profile};
+    let w = World::new();
+    let mut work = Profile::default_for(Harness::ClaudeCode);
+    work.name = "Work account".into();
+    work.config_dir = Some("~/Office".into());
+    work.binary = Some(w.install_tool("work-agent", r#"#!/bin/sh
+[ "$CLAUDE_CONFIG_DIR" = "$HOME/Office" ] || exit 44
+case "$1 $2" in
+  "auth login") echo "$@" > "$HOME/login-args"; exit ;;
+  "auth status") echo '{"loggedIn":true,"email":"work@example.test"}'; exit ;;
+  "--version ") echo '2.1.353'; exit ;;
+esac
+while IFS= read -r line; do
+ case "$line" in
+  *'"subtype":"initialize"'*) printf '%s\n' '{"type":"control_response","response":{"subtype":"success","request_id":"gxm-initialize","response":{"models":[{"value":"sonnet","displayName":"Sonnet\u202e (\u009b)","supportedEffortLevels":["medium","high"],"supportsAutoMode":true}]}}}' ;;
+  *'"type":"user"'*)
+    echo prompt > "$HOME/sent"
+    project="$CLAUDE_CONFIG_DIR/projects/$(printf '%s' "$PWD" | LC_ALL=C /usr/bin/tr -c 'a-zA-Z0-9' '-')"
+    /bin/mkdir -p "$project"
+    printf '{"type":"user","cwd":"%s","sessionId":"work-session","message":{"content":"hello"}}\n' "$PWD" >> "$project/work-session.jsonl"
+    echo '{"type":"system","subtype":"init","session_id":"work-session"}'
+    echo '{"type":"result","subtype":"success","session_id":"work-session","result":"From work"}' ;;
+ esac
+done
+"#));
+    harness::configure(w.env(), work).unwrap();
+    harness::configure(w.env(), Profile::default_for(Harness::ClaudeCode)).unwrap();
+    let login = &["agents", "login", "claude-code", "--profile", "Work account", "--console"];
+    gxm(&w, login);
+    assert_eq!(std::fs::read_to_string(w.env().home.join("login-args")).unwrap(), "auth login --console\n");
+    assert!(!gxm_run(&w, &["agents", "login", "claude-code", "--device-auth"]).status.success());
+    let profiles = gxm(&w, &["agents", "profiles"]);
+    assert!(profiles.contains("Work account") && profiles.contains("Default"), "{profiles}");
+    let models = gxm(&w, &["agents", "models", "claude-code", "--profile", "Work account", "--json"]);
+    assert!(!models.contains(['\u{202e}', '\u{9b}']));
+    let json: serde_json::Value = serde_json::from_str(&models).unwrap();
+    assert_eq!(json["models"][0]["name"], "Sonnet\u{202e} (\u{9b})");
+    assert_eq!(json["models"][0]["id"], "sonnet");
+    assert!(
+        json["capabilities"].as_array().is_some_and(
+            |values| values.contains(&serde_json::json!("fork-at")) && values.contains(&serde_json::json!("plan"))
+        ),
+        "{json}"
+    );
+    assert_eq!(json["models"][0]["efforts"], serde_json::json!(["medium", "high"]));
+    assert_eq!(json["modes"][0], "supervised");
+    let prefix = ["agents", "run", "--agent", "claude-code", "--profile", "Work account"];
+    for bad in [["--model", "typo"], ["--effort", "impossible"]] {
+        let args = [prefix.as_slice(), &bad, &["hello"]].concat();
+        let run = gxm_run(&w, &args);
+        assert!(!run.status.success(), "{args:?}");
+        let why = format!("{}{}", String::from_utf8_lossy(&run.stdout), String::from_utf8_lossy(&run.stderr));
+        assert!(why.contains(bad[1]), "{why}");
+    }
+    assert!(!w.env().home.join("sent").exists(), "invalid choices never reach a model");
+    let ok = [prefix.as_slice(), &["--model", "sonnet", "--effort", "high", "hello"]].concat();
+    let msg = gxm(&w, &ok);
+    assert!(msg.contains("From work"), "{msg}");
+    let folder = w.code().join("Jo's files ($here)");
+    std::fs::create_dir_all(&folder).unwrap();
+    let chat = gxm(
+        &w,
+        &[
+            "agents",
+            "chat",
+            "--agent",
+            "claude-code",
+            "--profile",
+            "Work account",
+            "--in",
+            "Jo's files ($here)",
+            "hello",
+        ],
+    );
+    let command = chat.split_once("continue with: ").unwrap().1.trim().strip_prefix("gxm ").unwrap();
+    let resumed = Command::new("sh")
+        .args(["-c", &format!(r#"exec "$1" {command} "next""#), "continue", env!("CARGO_BIN_EXE_gxm")])
+        .envs(w.env().child_vars())
+        .current_dir(&w.env().home)
+        .output()
+        .unwrap();
+    assert!(resumed.status.success(), "{command}: {resumed:?}");
+    let reply = String::from_utf8(resumed.stdout).unwrap();
+    assert!(reply.contains("From work") && reply.contains(command), "{reply}");
+    assert!(command.contains("--profile 'Work account'") && command.contains("files ($here)"), "{command}");
+    assert_eq!(harness::settings(w.env()).unwrap().active(Harness::ClaudeCode).name, "Default");
+    assert!(!gxm_run(&w, &["agents", "--json", "extra"]).status.success());
+    assert!(!gxm_run(&w, &["agents", "run", "--profile", "Work account", "test"]).status.success());
+}
+
+#[test]
+fn cancelling_during_discovery_stops_the_probe_and_never_opens_the_conversation() {
+    use nix::{
+        sys::signal::{self, Signal},
+        unistd::Pid,
+    };
+    use std::time::{Duration, Instant};
+    let w = World::new();
+    w.install_tool(
+        "claude",
+        r#"#!/bin/sh
+if test "$1" = "--version"; then
+  echo $$ > "$HOME/checking"
+  exec /bin/sleep 8
+fi
+echo ran > "$HOME/launched"
+"#,
+    );
+    let command = Live::start(&w, &["agents", "run", "--agent", "claude-code", "hello"]);
+    let deadline = Instant::now() + Duration::from_secs(5);
+    let pid = loop {
+        if let Ok(text) = std::fs::read_to_string(w.env().home.join("checking"))
+            && let Ok(pid) = text.trim().parse::<i32>()
+        {
+            break pid;
+        }
+        assert!(Instant::now() < deadline, "the agent never checked its installation");
+        std::thread::sleep(Duration::from_millis(10));
+    };
+    let started = Instant::now();
+    command.signal(Signal::SIGINT);
+    let (_, ok, _) = command.finish();
+    assert!(!ok && started.elapsed() < Duration::from_secs(2));
+    if !gone(&pid.to_string()) {
+        signal::kill(Pid::from_raw(pid), Signal::SIGKILL).ok();
+        panic!("the provider status check outlived gxm");
+    }
+    assert!(!w.env().home.join("launched").exists());
 }

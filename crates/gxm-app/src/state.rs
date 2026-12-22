@@ -48,6 +48,7 @@ pub struct App {
     pub sheet: Sheet,
     pub fields: Fields,
     pub sheet_jobs: SheetJobs,
+    pub chats: crate::chat::Desk,
     /// The tag window: opening it on a commit, and hearing what it tagged.
     pub tag_link: crate::tag_window::TagLink,
     /// Who's signed in to GitHub; None when no one is.
@@ -63,6 +64,30 @@ pub struct App {
     pub settings_jobs: crate::settings::Jobs,
     /// What just happened, in the window's corner for a moment.
     pub toasts: crate::toast::Toasts,
+    /// The main view: the work list, or the history.
+    pub view: View,
+    /// Every repository's open work, and what the Work view is doing.
+    pub work: crate::work::Model,
+    /// The worktree Fetch, Pull, Push and History act on; None for the main checkout.
+    pub checkout: Option<PathBuf>,
+    /// That worktree's state, once read.
+    pub checkout_summary: Option<RepoSummary>,
+    /// The checkout menu is open.
+    pub checkout_menu: bool,
+    /// The resolve-conflicts window: opening it on a pull request, and hearing how it went.
+    pub resolve_link: crate::resolve_window::ResolveLink,
+    /// The worktree an agent started by the resolve window is working in.
+    pub agent_at: Option<crate::resolve_window::AgentAt>,
+}
+
+/// The main view.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum View {
+    /// What's open and waiting on someone, oldest first.
+    #[default]
+    Work,
+    /// The commit graph.
+    History,
 }
 
 /// Loading is an explicit machine: nothing is read before the first frame is up, and the
@@ -200,6 +225,7 @@ impl App {
             sheet: Sheet::Closed,
             fields: Fields::default(),
             sheet_jobs: SheetJobs::default(),
+            chats: crate::chat::Desk::default(),
             tag_link: crate::tag_window::TagLink::default(),
             account: None,
             account_jobs: AccountJobs::new(env_token),
@@ -209,16 +235,47 @@ impl App {
             settings: crate::settings::Model::default(),
             settings_jobs: crate::settings::Jobs::default(),
             toasts: crate::toast::Toasts::default(),
+            view: View::Work,
+            work: crate::work::Model::default(),
+            checkout: None,
+            checkout_summary: None,
+            checkout_menu: false,
+            resolve_link: crate::resolve_window::ResolveLink::default(),
+            agent_at: None,
+        }
+    }
+
+    /// Where git acts: the worktree picked in the checkout menu, else the repository itself.
+    pub fn checkout_path(&self) -> Option<PathBuf> {
+        self.checkout.clone().or_else(|| self.repo().map(|r| r.summary.path.clone()))
+    }
+
+    /// Whether `w` is the checkout git acts in. Git names checkouts by their physical folder,
+    /// which the path the sidebar lists can be a link to.
+    pub fn is_here(&self, w: &gxm_core::work::Worktree) -> bool {
+        match &self.checkout {
+            Some(picked) => *picked == w.path,
+            None => self.repo().is_some_and(|r| r.summary.path == w.path || r.summary.worktree == w.path),
+        }
+    }
+
+    /// The checkout's `git status`: the picked worktree's once read, else the repository's.
+    pub fn status(&self) -> Option<&gxm_core::repo::Status> {
+        match &self.checkout {
+            Some(_) => self.checkout_summary.as_ref().map(|s| &s.status),
+            None => self.repo().map(|r| &r.summary.status),
         }
     }
 
     /// A read, a write or a provider call is in flight: what's on screen may be about to change.
     pub fn busy(&self) -> bool {
-        self.loads.busy()
+        self.chats.busy()
+            || self.loads.busy()
             || self.pulls.busy()
             || self.account_jobs.reading()
             || self.update_jobs.checking()
             || self.settings_jobs.busy()
+            || self.work.busy()
     }
 
     /// Lights the open pull request's commits in the graph, or clears the light.
@@ -250,7 +307,7 @@ impl App {
 
     /// The commit at HEAD, if the history has one.
     pub fn head(&self) -> Option<&str> {
-        self.repo().and_then(|r| r.summary.status.head.as_deref())
+        self.status().and_then(|s| s.head.as_deref())
     }
 
     pub fn subject(&self) -> Option<Subject> {
@@ -368,7 +425,7 @@ impl App {
 
     /// The working tree's state: everything staged, or not.
     pub fn all_staged(&self) -> bool {
-        self.repo().is_some_and(|r| r.summary.status.staged > 0 && r.summary.status.staged == r.summary.status.changed)
+        self.status().is_some_and(|s| s.staged > 0 && s.staged == s.changed)
     }
 
     pub fn is_selected(&self, id: &str) -> bool {

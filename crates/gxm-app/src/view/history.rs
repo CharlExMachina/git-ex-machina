@@ -40,7 +40,7 @@ fn empty(t: &Theme, message: &str) -> El {
 
 /// `⑂ main ↑2 · 1,284 commits · fetched 2 minutes ago`, the multi-select hint and commit search.
 fn summary(s: &App, h: &History, t: &Theme) -> El {
-    let status = s.repo().map(|r| &r.summary.status);
+    let status = s.status();
     let branch = status.and_then(|st| st.branch.clone()).unwrap_or_else(|| "detached HEAD".to_owned());
     let mut line = row()
         .key(keys::BRANCH_SUMMARY)
@@ -73,16 +73,7 @@ fn summary(s: &App, h: &History, t: &Theme) -> El {
         .map(|at| format!("fetched {}", time::long(at, s.env.now(), &s.env.tz)));
     let rest: String = count.into_iter().chain(fetched).map(|part| format!("· {part} ")).collect();
     line = line.child(text(rest.trim_end().to_owned()).font(ty::CAPTION).color(t.ink_muted));
-    if let OpState::Failed { op, message } = &s.ops.state {
-        line = line.child(
-            text(format!("· {} failed: {}", op.verb(), Ops::reason(message)))
-                .key(keys::OP_ERROR)
-                .font(ty::CAPTION)
-                .color(t.removed)
-                .truncate()
-                .help(message.clone()),
-        );
-    }
+    line = line.children(failed(s, t));
     let search = row().w(220.0).child(
         ui::search_field(
             t,
@@ -124,6 +115,13 @@ fn summary(s: &App, h: &History, t: &Theme) -> El {
                         .on_press(|s: &mut App| s.open_settings()),
                 ),
         )
+}
+
+/// `· Push failed: …`, after an operation git refused.
+pub fn failed(s: &App, t: &Theme) -> Option<El> {
+    let OpState::Failed { op, message } = &s.ops.state else { return None };
+    let said = text(format!("· {} failed: {}", op.verb(), Ops::reason(message)));
+    Some(said.key(keys::OP_ERROR).font(ty::CAPTION).color(t.removed).truncate().help(message.clone()))
 }
 
 /// Scrolls the history to a row the search found.
