@@ -239,6 +239,7 @@ struct State {
     now: Timestamp,
     viewer: Person,
     repos: Vec<(String, String, Vec<PullData>)>,
+    accessible: Vec<(String, bool)>,
     next_id: u32,
     /// How the coming sign-ins go, in order; any past these are approved.
     sign_ins: std::collections::VecDeque<Answer>,
@@ -300,6 +301,7 @@ impl Hub {
             now,
             viewer: ANA,
             repos: Vec::new(),
+            accessible: Vec::new(),
             next_id: 1,
             sign_ins: std::collections::VecDeque::new(),
             signing_in: None,
@@ -324,6 +326,11 @@ impl Hub {
             if req.method == "POST" && req.path.starts_with("/login/") {
                 let mut s = shared.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
                 return sign_in(&mut s, &req.path, &req.body).into();
+            }
+            // The photo host must never see the API token.
+            if req.method == "GET" && req.path == "/avatar.png" && req.authorization.is_none() {
+                let photo = include_bytes!("avatar.png");
+                return server::Reply { status: 200, body: photo.to_vec(), paced: false };
             }
             // Releases are public, as GitHub's are: no token.
             if req.method == "GET" && (req.path.starts_with("/releases/") || req.path.ends_with("/releases/latest")) {
@@ -409,6 +416,11 @@ impl Hub {
     /// `owner/name`'s settings as they stand, once anything has read or set them.
     pub fn settings(&self, owner: &str, name: &str) -> Option<admin::Settings> {
         self.lock().settings_mut(owner, name).map(|s| s.clone())
+    }
+
+    /// The viewer's accessible GitHub repositories, by full name and whether private.
+    pub fn repositories(&self, repos: &[(&str, bool)]) {
+        self.lock().accessible = repos.iter().map(|(name, private)| ((*name).to_owned(), *private)).collect();
     }
 
     /// Changes `owner/name`'s settings, as a fixture sets a repository up.

@@ -50,6 +50,8 @@ pub fn repository_settings() -> Journey {
     .see_in(setting_field("homepage"), "https://atlas.studio")
     .see_in(setting_item("topic", "rust"), "rust")
     .see_in(keys::settings_section("Danger zone"), "Danger zone")
+    .gone(keys::settings_section("Agents"))
+    .not_see("EVERY REPOSITORY")
     .gone(keys::SETTINGS_NOTICE)
     .gone(setting("save-about"))
     // Text waits for Save; a topic goes in with Return; a box saves the moment it's ticked.

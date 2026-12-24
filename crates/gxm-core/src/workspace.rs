@@ -83,6 +83,10 @@ pub fn working_copy(env: &Env, path: &Path) -> Result<PathBuf, AddError> {
 /// already there. Returns its top folder.
 pub fn add_repo(env: &Env, path: &Path) -> Result<PathBuf, AddError> {
     let top = working_copy(env, path)?;
+    // Add and Clone can finish in different windows at the same time. Serialize only
+    // the workspace read/modify/write, after git has resolved the working copy.
+    static ADD: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    let _guard = ADD.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
     let mut ws = Workspace::load(env).map_err(AddError::Workspace)?;
     if !ws.repos.iter().any(|r| r.path == top) {
         ws.repos.push(WorkspaceRepo { path: top.clone(), pinned: false });

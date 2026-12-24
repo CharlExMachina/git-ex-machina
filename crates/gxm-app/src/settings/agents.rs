@@ -4,7 +4,7 @@ use gxm_core::env::Env;
 use gxm_core::harness::{Harness, HarnessStatus, Profile, Settings};
 use rune::TextEdit;
 
-/// The profile open in Settings › Agents, as the person is typing it.
+/// The profile open in App settings › Agents, as the person is typing it.
 #[derive(Default)]
 pub struct ProfileDraft {
     pub harness: Option<Harness>,

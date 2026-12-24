@@ -80,12 +80,7 @@ fn summary(s: &App, t: &Theme) -> El {
         }
         None => (!rows.is_empty()).then(|| text("Oldest first").font(ty::HINT).color(t.ink_faint)),
     };
-    // Settings, as beside the history's search: this repository's, and Agents for every one.
-    let settings = ui::button_in(t, Variant::Secondary, Some(&icons::SETTINGS), "", None, s.settings.open)
-        .key(keys::SETTINGS)
-        .label("Settings".to_owned())
-        .help("Settings: this repository's, and the coding agents every repository uses")
-        .on_press(|s: &mut App| s.open_settings());
+    let settings = super::settings::repo_button(s, t);
     bar.child(row().gap(12.0).center_y().min_w(0.0).children(right).child(settings))
 }
 
@@ -264,7 +259,7 @@ fn pull_action(s: &App, r: &Row<'_>, p: &Pull, t: &Theme) -> El {
     }
     match rules::next(p) {
         Next::ResolveConflicts => {
-            resolve_button(s, r, p, ui::button(t, Variant::DangerSoft, None, "Resolve conflicts", None))
+            resolve_button(r, p, ui::button(t, Variant::DangerSoft, None, "Resolve conflicts", None))
                 .key(keys::work_action(&r.repo_name(), n))
         }
         Next::Merge => {
@@ -288,15 +283,9 @@ fn pull_action(s: &App, r: &Row<'_>, p: &Pull, t: &Theme) -> El {
 
 /// Resolve conflicts on `button`: it opens every conflict in a window of its own, merging the
 /// base into the pull request's worktree. Without one that's ready to push from, it says why.
-/// Nor while an agent works there already.
-pub fn resolve_button(s: &App, r: &Row<'_>, p: &Pull, button: El) -> El {
+pub fn resolve_button(r: &Row<'_>, p: &Pull, button: El) -> El {
     let n = p.summary.number;
-    let to = match r.work.push_target(n) {
-        Ok(to) => to,
-        Err(why) => return button.help(why).disabled(true),
-    };
-    if s.chats.running().any(|c| c.dir == to.checkout.path) {
-        let why = format!("Agent chat is at work in {}. Let it finish, or stop it, first.", to.checkout.name);
+    if let Err(why) = r.work.push_target(n) {
         return button.help(why).disabled(true);
     }
     let repo = r.repo.to_path_buf();

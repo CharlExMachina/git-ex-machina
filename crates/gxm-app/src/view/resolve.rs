@@ -10,9 +10,9 @@ use gxm_core::resolve::{By, Conflict, File, Merge};
 use rune::{Cx, El, ScrollSpec, col, icon, row, text};
 
 use super::{resolve_changes, resolve_panes};
-use crate::chat;
 use crate::icons;
 use crate::keys;
+use crate::resolve_agent;
 use crate::resolve_window::ResolveWindow;
 use crate::theme::{Theme, size, ty};
 use crate::ui::{self, Variant};
@@ -148,14 +148,14 @@ fn agent_strip(s: &ResolveWindow, t: &Theme) -> Option<El> {
             .border_sides([0.0, 0.0, 1.0, 0.0], t.line)
             .border_layout()
     };
-    let chat = s.solver.chat.as_ref();
-    let phase = chat.map(|c| c.flow.phase);
+    let session = s.solver.session.as_ref();
+    let phase = session.map(|c| c.flow.phase);
     let busy = |said: String, doing: &str| {
         let mut line = strip()
             .child(rune::el().size(8.0, 8.0).radius(4.0).fill(t.agent()))
             .child(text(said).font(ty::BODY_STRONG).color(t.ink))
             .child(text(display::exact(doing)).font(ty::MONO_11).color(t.ink_muted).truncate().grow(1.0).min_w(0.0));
-        if let Some(mode) = chat.map(|c| c.flow.mode) {
+        if let Some(mode) = session.map(|c| c.flow.mode) {
             line = line.child(text(mode.name()).font(ty::CAPTION).color(t.ink_muted).help(mode.summary()));
         }
         line.child(stop(t, phase))
@@ -164,9 +164,7 @@ fn agent_strip(s: &ResolveWindow, t: &Theme) -> Option<El> {
     match &s.flow.agent {
         Agent::Starting { .. } | Agent::Working { .. } if stopping(phase) => Some(busy("Stopping…".to_owned(), "")),
         Agent::Starting { name, conflicts } => Some(busy(resolving(name, *conflicts), "Starting…")),
-        Agent::Working { name, .. } if s.solver.asking().is_some() => {
-            Some(busy(format!("{name} needs your answer"), ""))
-        }
+        Agent::Working { name, .. } if s.solver.asking() => Some(busy(format!("{name} needs your answer"), "")),
         Agent::Working { name, conflicts, since: at, last } => {
             Some(busy(format!("{} · started {}", resolving(name, *conflicts), since(s.now - at)), last))
         }
@@ -185,14 +183,14 @@ fn agent_strip(s: &ResolveWindow, t: &Theme) -> Option<El> {
     }
 }
 
-fn stopping(phase: Option<chat::Phase>) -> bool {
-    matches!(phase, Some(chat::Phase::Interrupting | chat::Phase::Closing))
+fn stopping(phase: Option<resolve_agent::Phase>) -> bool {
+    matches!(phase, Some(resolve_agent::Phase::Interrupting | resolve_agent::Phase::Closing))
 }
 
 /// Stop: its turn; then, if that takes too long, its process.
-fn stop(t: &Theme, phase: Option<chat::Phase>) -> El {
-    let label = if phase == Some(chat::Phase::Interrupting) { "Stop now" } else { "Stop" };
-    if phase == Some(chat::Phase::Closing) {
+fn stop(t: &Theme, phase: Option<resolve_agent::Phase>) -> El {
+    let label = if phase == Some(resolve_agent::Phase::Interrupting) { "Stop now" } else { "Stop" };
+    if phase == Some(resolve_agent::Phase::Closing) {
         return ui::button_disabled(t, None, label).key(keys::AGENT_STOP);
     }
     ui::button(t, Variant::Secondary, None, label, None)

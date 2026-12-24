@@ -1,6 +1,5 @@
-//! The repository settings dialog: 960 by 720 over the dimmed window, its sections down a
-//! 224-wide sidebar, the open section's settings to the right under its title and the word on
-//! the last change.
+//! App settings open directly on coding agents. The repository dialog has its own
+//! navigation and provider status. Both share the modal frame and scrolling forms.
 
 mod access;
 mod agents;
@@ -21,22 +20,48 @@ use crate::state::App;
 use crate::theme::{Theme, size, ty};
 use crate::ui::{self, Variant};
 
+/// A labelled destination at the foot of both the welcome screen and the sidebar.
+pub(super) fn app_button(s: &App, t: &Theme) -> El {
+    let selected = s.settings.open && s.settings.section == Section::Agents;
+    ui::button_in(t, Variant::Ghost, Some(&icons::SETTINGS), "App settings", None, selected)
+        .key(keys::APP_SETTINGS)
+        .help("Configure coding agents for all repositories")
+        .on_press(App::open_app_settings)
+}
+
+pub(super) fn repo_button(s: &App, t: &Theme) -> El {
+    let selected = s.settings.open && s.settings.section != Section::Agents;
+    let button = ui::button_in(t, Variant::Secondary, Some(&icons::SETTINGS), "", None, selected)
+        .key(keys::SETTINGS)
+        .label("Repository settings".to_owned());
+    if s.repo().is_some() {
+        button.help("Repository settings").on_press(App::open_settings)
+    } else {
+        button.disabled(true).opacity(0.45).help("Select a repository to change its settings")
+    }
+}
+
 /// The scrim and the dialog, laid over the window; nothing while it's closed.
 pub fn layer(s: &App, t: &Theme) -> Vec<El> {
     if !s.settings.open {
         return Vec::new();
     }
+    let app = s.settings.section == Section::Agents;
+    let title = if app { "App settings" } else { "Repository settings" };
+    let height = if app && s.settings.profile.harness.is_none() { size::APP_SETTINGS_H } else { size::SETTINGS_H };
     let mut panel = row()
         .key(keys::SETTINGS_DIALOG)
         .role("dialog")
-        .label("Repository settings".to_owned())
-        .w(size::SETTINGS_W)
-        .h(size::SETTINGS_H)
+        .label(title.to_owned())
+        .w_full()
+        .max_w(if app { size::SETTINGS_W - size::SETTINGS_NAV } else { size::SETTINGS_W })
+        .h_full()
+        .max_h(height)
         .radius(size::RADIUS_LG)
         .fill(t.raised)
         .clip_rounded(size::RADIUS_LG)
         .modal(true, |s: &mut App| s.settings_event(Event::Close))
-        .child(nav(s, t))
+        .children((!app).then(|| nav(s, t)))
         .child(pane(s, t));
     for sh in t.shadow_overlay() {
         panel = panel.box_shadow(sh);
@@ -60,6 +85,7 @@ fn nav(s: &App, t: &Theme) -> El {
     let mut nav = col()
         .w(size::SETTINGS_NAV)
         .h_full()
+        .scroll(ScrollSpec { stick_bottom: false })
         .px(10.0)
         .py(14.0)
         .gap(1.0)
@@ -74,7 +100,7 @@ fn nav(s: &App, t: &Theme) -> El {
                     .child(text(full).font(ty::REPO_META).color(t.ink_muted).truncate()),
             ),
         );
-    for section in Section::ALL {
+    for section in Section::REPOSITORY {
         if section == Section::DangerZone {
             nav = nav.child(el().grow(1.0)).child(el().w_full().h(1.0).my(8.0).fill(t.line));
         } else if let Some(g) = section.group() {
@@ -139,11 +165,15 @@ fn pane(s: &App, t: &Theme) -> El {
             row().max_w(360.0).child(text(why.clone()).font(ty::CAPTION).color(t.removed).truncate().help(why.clone()))
         }
     };
-    let close = ui::button(t, Variant::Ghost, Some(&icons::X), "", None)
-        .key(keys::SETTINGS_CLOSE)
-        .label("Close".to_owned())
-        .help("Close (Esc)")
-        .on_press(|s: &mut App| s.settings_event(Event::Close));
+    let close =
+        ui::button(t, Variant::Ghost, Some(&icons::X), "", None).key(keys::SETTINGS_CLOSE).label("Close".to_owned());
+    let close = if m.writing.is_some() {
+        close.disabled(true).opacity(0.45).help("Finishing changes…")
+    } else {
+        close.help("Close (Esc)").on_press(|s: &mut App| s.settings_event(Event::Close))
+    };
+    let app = m.section == Section::Agents;
+    let title = if app { "App settings" } else { m.section.title() };
     let head = row()
         .w_full()
         .h(size::TOOLBAR + 12.0)
@@ -153,14 +183,13 @@ fn pane(s: &App, t: &Theme) -> El {
         .center_y()
         .border_sides([0.0, 0.0, 1.0, 0.0], t.line)
         .border_layout()
-        .child(text(m.section.title().to_owned()).font(ty::DISPLAY_SM).color(t.ink).grow(1.0))
+        .child(text(title.to_owned()).font(ty::DISPLAY_SM).color(t.ink).grow(1.0))
         .child(status.key(keys::SETTINGS_STATUS))
         .child(close);
     let mut page = col().key(keys::SETTINGS_PAGE).w_full().px(28.0).pt(20.0).pb(28.0).gap(22.0);
-    // The app's own settings aren't the repository's: nothing about it locks them.
-    let repo_wide = m.section != Section::Agents;
-    if let Some(why) =
-        m.locked(&s.settings_jobs).filter(|_| repo_wide && (m.section.on_provider() || s.settings_jobs.admin.is_none()))
+    if !app
+        && let Some(why) =
+            m.locked(&s.settings_jobs).filter(|_| m.section.on_provider() || s.settings_jobs.admin.is_none())
     {
         page = page.child(notice(t, &why));
     }

@@ -45,7 +45,6 @@ Usage:
   gxm agents history SESSION      Read a conversation and its fork checkpoints
   gxm agents run [OPTIONS] PROMPT
                                   Run PROMPT once with the preferred agent, streamed
-  gxm agents chat [OPTIONS]       Talk with it: follow-ups, /steer, /interrupt (gxm agents --help)
   gxm help                        This message
 ";
 

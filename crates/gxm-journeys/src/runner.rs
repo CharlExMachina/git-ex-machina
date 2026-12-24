@@ -2,6 +2,7 @@
 
 use std::fmt;
 
+use gxm_app::clone_window::{self, CloneLink, CloneWindow};
 use gxm_app::resolve_window::{self, ResolveLink, ResolveWindow};
 use gxm_app::state::App;
 use gxm_app::tag_window::{self, TagLink, TagWindow};
@@ -79,12 +80,16 @@ impl std::error::Error for Failure {}
 pub fn run(j: &Journey, world: &World) -> Result<Recording, Failure> {
     // At the screenshots' scale, so layout snaps to the pixels the screenshots show.
     let env = rune::Env { system_dark: j.dark, scale: crate::paint::SCALE };
-    // The main window, and the tag window it opens: each its own runtime, as each is its own
-    // window, linked as the app links them.
+    // Every window has its own runtime and the same links it uses on the desktop.
     let link = TagLink::default();
     let mut rt = gxm_app::main_app().headless_runtime(gxm_app::SIZE, env);
     rt.set_font_smoothing(gxm_app::FONT_SMOOTHING);
     rt.state = App::new(world.env().clone());
+    let clone_link = CloneLink::default();
+    rt.state.clone_link = clone_link.clone();
+    let mut cloning = clone_window::app(clone_link.clone()).headless_runtime(clone_window::SIZE, env);
+    cloning.set_font_smoothing(gxm_app::FONT_SMOOTHING);
+    cloning.state = CloneWindow::new(world.env().clone(), clone_link);
     rt.state.tag_link = link.clone();
     let mut tag = tag_window::app(link.clone()).headless_runtime(tag_window::SIZE, env);
     tag.set_font_smoothing(gxm_app::FONT_SMOOTHING);
@@ -97,14 +102,17 @@ pub fn run(j: &Journey, world: &World) -> Result<Recording, Failure> {
     // The person's own clipboard stays theirs: copies land here, for `Copied` to read.
     let clipboard = rune::clipboard::memory();
     rt.use_clipboard(&clipboard);
+    cloning.use_clipboard(&clipboard);
     tag.use_clipboard(&clipboard);
     resolve.use_clipboard(&clipboard);
     let painter = crate::paint::Painter::new(&mut rt, gxm_app::SIZE);
     let mut d = Driver {
         rt,
+        cloning,
         tag,
         resolve,
         painter,
+        clone_painter: None,
         tag_painter: None,
         resolve_painter: None,
         windows: false,
@@ -273,6 +281,7 @@ pub fn run(j: &Journey, world: &World) -> Result<Recording, Failure> {
                     return Err(fail("its screenshot is blank: the renderer drew nothing".to_owned(), &d));
                 }
                 let tree = match d.front() {
+                    Front::Clone => crate::tree::tree(&d.cloning, t, d.dark),
                     Front::Tag => crate::tree::tree(&d.tag, t, d.dark),
                     Front::Resolve => crate::tree::tree(&d.resolve, t, d.dark),
                     Front::Main => crate::tree::tree(&d.rt, t, d.dark),

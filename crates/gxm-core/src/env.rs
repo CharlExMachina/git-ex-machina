@@ -173,6 +173,31 @@ pub const PATH_VAR: &str = "GXM_PATH";
 /// Where a sandboxed replay writes its window clock (see [`Env::clock_file`]).
 pub const CLOCK_FILE_VAR: &str = "GXM_CLOCK_FILE";
 
+/// Where the AppImage is mounted, the file that launched it and this user's desktop data.
+/// A sandbox or an ordinary binary started from an AppImage-based terminal has no install.
+#[cfg(target_os = "linux")]
+pub(crate) struct DesktopInstall {
+    pub image: PathBuf,
+    pub share: PathBuf,
+    pub data: PathBuf,
+}
+
+#[cfg(target_os = "linux")]
+impl DesktopInstall {
+    pub fn from_process() -> Option<Self> {
+        let absolute = |key: &str| std::env::var_os(key).map(PathBuf::from).filter(|p| p.is_absolute());
+        let image = absolute("APPIMAGE")?;
+        let dir = absolute("APPDIR")?;
+        if std::env::var_os(ISOLATED_VAR).as_deref() == Some(std::ffi::OsStr::new("1"))
+            || std::env::current_exe().ok()? != dir.join("usr/bin/git-ex-machina")
+        {
+            return None;
+        }
+        let data = absolute("XDG_DATA_HOME").or_else(|| absolute("HOME").map(|home| home.join(".local/share")))?;
+        Some(Self { image, share: dir.join("usr/share"), data })
+    }
+}
+
 impl Env {
     /// The real environment, with the `GXM_*` overrides a sandboxed run sets.
     #[expect(clippy::disallowed_methods, reason = "this is the one place the process environment is read")]

@@ -4,31 +4,20 @@ Git Ex Machina uses the Codex or Claude Code executable on your computer. The ag
 
 ## Start here
 
-1. Open **Settings → Agents**. Use **Copy install command** if you need an agent. Review the command and run it in a terminal.
+1. Open **App settings → Agents**. Use **Copy install command** if you need an agent. Review the command and run it in a terminal.
 2. Use **Copy sign-in command** or run `gxm agents login codex` or `gxm agents login claude-code`. Complete sign-in with the provider. Codex also offers `--device-auth`. Claude Code offers `--claudeai`, `--console` and `--sso`.
 3. Click **Check again**. Choose **Use Codex** or **Use Claude Code**. A preference applies to every repository. If that account signs out, the next run stops and tells you why.
-4. Open a repository and choose **Agent chat**. Select **Plan first** and ask “How would you test this change?” Review the plan. Clear **Plan first** before asking the agent to implement it.
 
-## Work in the desktop app
-
-**Agent chat** opens in the checkout chosen at the left of the toolbar. Check the folder at the top of the chat. Each worktree has its own conversation and draft. Choose the agent, profile, model, effort and permissions before sending. Loading models can run the agent's startup hooks.
-
-- Press Enter to send, or Shift+Enter for a new line. Attach an image with the paperclip or drop it on the composer.
-- While the agent works, **Queue** saves a follow-up for the next successful turn. **Steer** sends an instruction to the current turn. A refused instruction is marked **Not sent**.
-- Read the full request before allowing a tool. It lists the command and everything the agent asked for with it, such as running outside the sandbox, or a connected tool's arguments. **Allow once** and **Allow for this session** have different scopes. A request for extra permissions offers **Allow for this turn**. If the provider offers **Always allow**, a second confirmation lets it remember that permission in future sessions. For Claude Code you can give a reason when you deny a tool. Use **Dismiss** to skip a question.
-- Use **Show output** to inspect a command's result. Long output is shortened to its last 20 lines. Review it before sharing. **Session tools** shows usage, skills and connected MCP servers when the agent provides them.
-- **Back to Git** lets work continue. Select the running conversation in the sidebar to return to it. **Needs you** means the agent is waiting for an answer. A background subagent can ask after the turn that started it has finished. **Stop** declines whatever is still waiting. Claude Code's **Tasks** lists background work you can stop individually.
-- **Stop** interrupts the turn. **End session** closes a session that is still stopping. Closing the window ends its agents. Changes already written to disk remain.
-- **Earlier chats** loads history for this folder and profile. Select a conversation to read it, then send a message to resume. **Fork here** copies the conversation through that turn. It leaves the worktree as it is.
+Open **App settings** on the welcome screen, at the bottom of the sidebar, or with ⌘, on macOS and Ctrl+, on Linux. The settings button in Work and History applies to the selected repository.
 
 ## Resolve conflicts with an agent
 
-In a pull request's **Resolve conflicts** window, **Ask agent to solve** hands the conflicts that are left to the agent chosen in **Settings → Agents**. It uses the same account and sign-in as **Agent chat**.
+In a pull request's **Resolve conflicts** window, **Ask agent to solve** hands the conflicts that are left to the agent chosen in **App settings → Agents**.
 
 - The agent runs in `auto-accept-edits` mode, never with full access. It may edit files in that worktree. Claude Code asks before it runs commands, and Codex asks before it leaves its sandbox. The request appears in the window.
 - Git Ex Machina tells it not to stage, commit or push. Read what it wrote, then choose **Commit merge & push** yourself.
 - **Stop** ends its work. What it already wrote stays for you to review. **Reset** returns a conflict to how git left it. If the agent changed anything else, you choose what goes in the merge.
-- One agent works in a worktree at a time. **Agent chat** for that worktree waits while the conflicts are being resolved, and the other way round.
+- Read each request before allowing it. **Allow once** and **Allow for this session** grant different permissions. If the agent offers **Always allow**, a second confirmation lets it remember that choice.
 
 ## Work in the terminal
 
@@ -42,9 +31,9 @@ alias gxm='"$HOME/Applications/git-ex-machina-x86_64.AppImage" --cli'
 alias gxm='/Applications/git-ex-machina.app/Contents/MacOS/git-ex-machina --cli'
 ```
 
-On Linux without FUSE, extract the AppImage once in an empty folder with `~/Applications/git-ex-machina-x86_64.AppImage --appimage-extract`. Use the resulting `squashfs-root/AppRun --cli` by its full path. For interactive chats, avoid the temporary `--appimage-extract-and-run` wrapper. Ctrl-C can end that wrapper before the CLI has finished stopping.
+On Linux without FUSE, extract the AppImage once in an empty folder with `~/Applications/git-ex-machina-x86_64.AppImage --appimage-extract`. Use the resulting `squashfs-root/AppRun --cli` by its full path. For agent runs, avoid the temporary `--appimage-extract-and-run` wrapper. Ctrl-C can end that wrapper before the CLI has finished stopping.
 
-From source, build with `cargo build -p gxm-cli` and run `target/debug/gxm`. In a repository, try `gxm agents chat --plan "How would you test this change?"`. Review the plan, then send `/plan off` and a new message to start work.
+From source, build with `cargo build -p gxm-cli` and run `target/debug/gxm`. In a repository, try `gxm agents run --plan "How would you test this change?"`. Review the plan before starting another run.
 
 ## Accounts, models and effort
 
@@ -59,12 +48,12 @@ gxm agents
 gxm agents profiles
 gxm agents models codex --profile Work
 gxm agents run --agent codex --profile Work --in ~/code/site "Summarize the pending diff"
-gxm agents chat --agent claude-code --image ./layout.png "What differs from this layout?"
+gxm agents run --agent claude-code --image ./layout.png "What differs from this layout?"
 ```
 
 The first three commands also take `--json`. Use model IDs and effort levels from the selected profile's list with `--model` and `--effort`. Options go before the prompt. Use `--` before a prompt that starts with a dash. Relative folders and images resolve from your terminal's working directory.
 
-For scripts, `gxm agents run` and noninteractive `gxm agents chat` return **0** on success, **75** when the provider reports a usage or rate limit, **77** for a rejected sign-in or a signed-out selected profile, and **1** for other failures. Interactive chat stays open after a failed turn when the provider session is still available. A provider may omit a structured failure code, in which case GXM reports a general failure.
+For scripts, `gxm agents run` returns **0** on success, **75** when the provider reports a usage or rate limit, **77** for a rejected sign-in or a signed-out selected profile, and **1** for other failures. A provider may omit a structured failure code, in which case GXM reports a general failure.
 
 ## Choose how much the agent can do
 
@@ -79,31 +68,15 @@ The provider enforces the mode. Its organization and project settings can restri
 
 In a terminal, answer with the keys shown. Enter alone never grants approval. Type the full word `always` only if you want the provider to remember a permission across sessions. When Claude Code offers a reason, type `d Please review only` to decline and explain why. To dismiss a question, use `/cancel`. An answer only counts for the request on your screen: if that request closes while you type, the line isn't sent. If either input or output is a pipe, Git Ex Machina declines approval prompts and dismisses questions. The agent can still use permissions it already has.
 
-## Continue a conversation
+Each run sends one prompt and waits for any background tasks the agent reports. A provider can start a follow-up turn when a task finishes. An active monitor can keep the run open. Ctrl-C stops the run and its tasks. If the provider exits with a task still running or goes silent for an hour while it owes a response, the command reports an error and stops the remaining work.
+
+## Reuse a previous session
 
 Run `gxm agents sessions --agent codex` or `gxm agents sessions --agent claude-code` to find a conversation in this folder. Read it with `gxm agents history SESSION --agent NAME`. Both commands take `--in DIR`, `--profile NAME` and `--json`. They don't send a prompt.
 
-When you resume or fork in chat, the terminal shows the earlier prompts and replies up to the selected turn. It leaves out tool payloads and private reasoning. Codex lists conversations visible to the current account in the exact folder. Claude Code keeps [project transcripts](https://code.claude.com/docs/en/sessions) in its own configuration folder. Accounts that share this folder also share local history. Use separate profile folders to keep them apart. Git Ex Machina doesn't save another copy.
+The history shows prompts, replies and available checkpoints. Codex lists conversations visible to the current account in the exact folder. Claude Code keeps [project transcripts](https://code.claude.com/docs/en/sessions) in its own configuration folder. Accounts that share this folder also share local history. Use separate profile folders to keep them apart. Git Ex Machina doesn't save another copy.
 
-`run` sends one prompt. In `chat`, a message typed while the agent is working waits for its next turn. Use `/steer TEXT` for the current turn. If a long shell command or subagent blocks a new instruction, Git Ex Machina asks Claude Code to move it to the background. Some tools must finish first.
-
-A provider can start a follow-up turn when a background command finishes. You can queue another message or stop that turn. Both `run` and a chat with closed input wait for reported background tasks. When a task ends on its own between turns, Claude Code has up to two minutes to start a reply. Use `/stop-task ID` to stop waiting for it.
-
-An active monitor can keep a command running until you interrupt it. If the provider exits with a task still running or goes silent for an hour while it owes a response, the command reports an error and stops the remaining work. To end an interactive chat and its tasks immediately, use `/quit`.
-
-| In chat | What happens |
-| --- | --- |
-| `/attach PATH`, `/detach` | Add an image to the next message or clear pending images. |
-| `/plan on`, `/plan off` | Ask for a plan or return to the selected permissions. |
-| `/mode MODE`, `/model ID` | Change between turns. To enable full access in Claude Code, start a new session with that mode. |
-| `/usage`, `/skills`, `/mcp` | Ask the provider for limits, available skills or MCP server status. |
-| `/tasks`, `/stop-task ID` | List Claude Code background tasks or stop one by ID. |
-| `/compact` | Ask the agent to summarize its context. |
-| `/checkpoints` | List completed turns available to copy. |
-| `/interrupt`, Ctrl-C | Interrupt this turn. A second Ctrl-C closes the session. |
-| `/help`, `/quit` | List commands or finish the chat. |
-
-Use the resume command printed when you exit. To branch without changing the original conversation, use `--fork SESSION`, optionally with `--through CHECKPOINT`. Use the same provider, account and folder. GXM checks the session and any checkpoint against that profile’s history in the selected folder before sending the prompt. If the history has been removed or cannot be verified, start a new conversation. A fork copies conversation context. It leaves files on disk as they are.
+Use `gxm agents run --agent codex --resume SESSION "Check the tests"` to run another prompt with that context. To branch without changing the original conversation, use `--fork SESSION`, optionally with `--through CHECKPOINT`. Use the same provider, account and folder. GXM checks the session and any checkpoint against that profile’s history in the selected folder before sending the prompt. If the history has been removed or cannot be verified, start a new conversation. A fork copies conversation context. It leaves files on disk as they are.
 
 ## How it connects
 

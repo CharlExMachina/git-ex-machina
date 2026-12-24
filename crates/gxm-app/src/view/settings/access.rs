@@ -254,7 +254,7 @@ pub fn people(s: &App, t: &Theme) -> Vec<El> {
         return super::waiting(s, t, crate::settings::What::Forge(Page::People));
     };
     let can = m.admin();
-    let me = s.account.as_ref().map(|a| a.login.clone()).unwrap_or_default();
+    let me = s.account.as_ref().map(|a| a.user.login.clone()).unwrap_or_default();
     let owner = m.repo().map(|r| r.owner.clone()).unwrap_or_default();
     let roles = |current: Role| -> Vec<(&'static str, &'static str, bool)> {
         Role::ALL.iter().map(|r| (role_id(*r), r.word(), *r == current)).collect()

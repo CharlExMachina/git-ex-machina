@@ -12,6 +12,8 @@
 //! Only an AppImage or a Mac app updates itself ([`Install::bundle`](crate::env::Install)).
 
 mod appimage;
+#[cfg(target_os = "linux")]
+pub mod desktop;
 mod macapp;
 
 use std::fmt;

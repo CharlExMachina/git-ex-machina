@@ -7,10 +7,10 @@ use gxm_core::resolve::{By, Conflict, File, Merge, Side, Target, Why, markers};
 use gxm_core::time;
 use rune::{El, ScrollSpec, col, row, text, text_input};
 
-use super::{chat, resolve_changes, resolve_notices};
-use crate::chat::Chat;
+use super::{resolve_changes, resolve_notices, resolve_request};
 use crate::icons;
 use crate::keys;
+use crate::resolve_agent::AgentSession;
 use crate::resolve_window::ResolveWindow;
 use crate::theme::{Theme, size, ty};
 use crate::ui::{self, Variant};
@@ -19,8 +19,10 @@ use gxm_core::resolve::Event;
 pub fn centre(s: &ResolveWindow, t: &Theme, m: &Merge) -> El {
     let Some(target) = &s.flow.target else { return col() };
     // The agent waits for an answer, and so does everything else here.
-    if let Some(chat) = s.solver.asking() {
-        return col().fill(t.canvas).child(chat::body::<ResolveWindow>(chat, t));
+    if let Some(session) = &s.solver.session
+        && let Some(request) = session.flow.asks.front()
+    {
+        return col().fill(t.canvas).px(20.0).pb(16.0).items_center().child(resolve_request::card(session, request, t));
     }
     if let Some(change) = s.flow.inspected() {
         return resolve_changes::pane(s, t, change);
@@ -96,19 +98,19 @@ fn nav(s: &ResolveWindow, t: &Theme, m: &Merge, f: &File, i: usize) -> El {
 fn ask(s: &ResolveWindow, t: &Theme, m: &Merge) -> El {
     let label = "Ask agent to solve";
     let open = m.open();
-    let chat = s.solver.chat.as_ref();
-    let found = chat.and_then(Chat::status);
+    let session = s.solver.session.as_ref();
+    let found = session.and_then(AgentSession::status);
     let name = found.map_or("Your agent", |a| a.harness.name());
-    let none = |c: &Chat| c.agents.as_ref().is_some_and(|a| !a.statuses.iter().any(|h| h.installed()));
+    let none = |c: &AgentSession| c.agents.as_ref().is_some_and(|a| !a.statuses.iter().any(|h| h.installed()));
     let why_not = match &s.flow.agent {
         Agent::Idle if open == 0 => Some("Every conflict is resolved".to_owned()),
         Agent::Idle if !s.flow.editable() => Some("Wait for git to finish".to_owned()),
-        Agent::Idle => match (chat, found) {
+        Agent::Idle => match (session, found) {
             (Some(c), _) if none(c) => {
-                Some("No agent harness yet. Add Claude Code or Codex in Settings › Agents.".to_owned())
+                Some("No agent harness yet. Add Claude Code or Codex in App settings › Agents.".to_owned())
             }
             (Some(c), Some(a)) if c.problem().is_none() && a.usable() => None,
-            (Some(c), Some(_)) => Some(c.problem().unwrap_or("Check it in Settings › Agents.").to_owned()),
+            (Some(c), Some(_)) => Some(c.problem().unwrap_or("Check it in App settings › Agents.").to_owned()),
             _ => Some("Looking for your agent…".to_owned()),
         },
         _ => Some(format!("{name} is at work")),

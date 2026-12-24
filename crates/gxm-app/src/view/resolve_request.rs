@@ -1,15 +1,15 @@
 use gxm_core::harness::{Answer, ApprovalKind, AskId, Capability, Question, Request, display};
 use rune::{El, ScrollSpec, col, el, row, text};
 
-use super::button;
-use crate::chat::{Chat, Host, Input, Phase, Response};
+use crate::resolve_agent::{AgentSession, Input, Phase, Response};
+use crate::resolve_window::ResolveWindow;
 use crate::theme::{Theme, size, ty};
 use crate::ui::{self, Variant};
 
-pub(super) fn card<S: Host>(chat: &Chat, form: &Response, t: &Theme) -> El {
+pub(super) fn card(session: &AgentSession, form: &Response, t: &Theme) -> El {
     let id = form.ask.id;
-    let open = chat.flow.phase.answers() && !form.sending;
-    let provider = chat.harness().map_or("The agent", |h| h.name());
+    let open = session.flow.phase.answers() && !form.sending;
+    let provider = session.harness().map_or("The agent", |h| h.name());
     let mut detail = col().w_full().gap(12.);
     let mut actions = row().gap(8.).center_y().w_full().flex_wrap();
     let title = match &form.ask.request {
@@ -22,7 +22,7 @@ pub(super) fn card<S: Host>(chat: &Chat, form: &Response, t: &Theme) -> El {
                     .radius(size::RADIUS_MD)
                     .child(text(display::exact(body)).font(ty::MONO).color(t.ink).wrap_anywhere()),
             );
-            let reasoned = chat.supports(Capability::DenyReason) && form.ask.takes_reason();
+            let reasoned = session.supports(Capability::DenyReason) && form.ask.takes_reason();
             if reasoned {
                 detail = detail.child(ui::field(
                     t,
@@ -30,8 +30,8 @@ pub(super) fn card<S: Host>(chat: &Chat, form: &Response, t: &Theme) -> El {
                     "Reason for denying (optional)",
                     "Explain what should change",
                     "agent-reason",
-                    move |s: &mut S| {
-                        s.edit(|c| {
+                    move |s: &mut ResolveWindow| {
+                        s.edit_answer(|c| {
                             c.flow
                                 .asks
                                 .front_mut()
@@ -43,7 +43,7 @@ pub(super) fn card<S: Host>(chat: &Chat, form: &Response, t: &Theme) -> El {
                 ));
             }
             actions = actions
-                .child(button::<S>(t, "agent-deny", "Deny", Variant::Danger, open, move |c| {
+                .child(button(t, "agent-deny", "Deny", Variant::Danger, open, move |c| {
                     let reason =
                         front(c, id).map(|ask| ask.reason.text.trim().to_owned()).filter(|s| reasoned && !s.is_empty());
                     c.input(Input::Answer(id, reason.map_or(Answer::Deny, Answer::DenyWithReason)));
@@ -58,7 +58,7 @@ pub(super) fn card<S: Host>(chat: &Chat, form: &Response, t: &Theme) -> El {
                                 .color(t.ink)
                                 .wrap(),
                         )
-                        .child(row().child(button::<S>(
+                        .child(row().child(button(
                             t,
                             "agent-confirm-always",
                             "Allow in future sessions",
@@ -67,7 +67,7 @@ pub(super) fn card<S: Host>(chat: &Chat, form: &Response, t: &Theme) -> El {
                             move |c| c.input(Input::Answer(id, Answer::AllowAlways)),
                         )));
                 }
-                actions = actions.child(button::<S>(
+                actions = actions.child(button(
                     t,
                     "agent-always",
                     if form.confirm_always { "Go back" } else { "Always allow…" },
@@ -81,7 +81,7 @@ pub(super) fn card<S: Host>(chat: &Chat, form: &Response, t: &Theme) -> El {
                 ));
             }
             if grants.session() {
-                actions = actions.child(button::<S>(
+                actions = actions.child(button(
                     t,
                     "agent-allow-session",
                     "Allow for this session",
@@ -93,7 +93,7 @@ pub(super) fn card<S: Host>(chat: &Chat, form: &Response, t: &Theme) -> El {
             if grants.once() {
                 // Codex keeps a permission until the turn ends, for every command in it.
                 let label = if *kind == ApprovalKind::Permissions { "Allow for this turn" } else { "Allow once" };
-                actions = actions.child(button::<S>(t, "agent-allow", label, Variant::Primary, open, move |c| {
+                actions = actions.child(button(t, "agent-allow", label, Variant::Primary, open, move |c| {
                     c.input(Input::Answer(id, Answer::Allow));
                 }));
             }
@@ -107,14 +107,14 @@ pub(super) fn card<S: Host>(chat: &Chat, form: &Response, t: &Theme) -> El {
         }
         Request::Questions(questions) => {
             for (n, q) in questions.iter().enumerate() {
-                detail = detail.child(question::<S>(t, form, n, q));
+                detail = detail.child(question(t, form, n, q));
             }
             actions = actions
-                .child(button::<S>(t, "agent-dismiss", "Dismiss", Variant::Secondary, open, move |c| {
+                .child(button(t, "agent-dismiss", "Dismiss", Variant::Secondary, open, move |c| {
                     c.input(Input::Answer(id, Answer::Cancel));
                 }))
                 .child(el().grow(1.))
-                .child(button::<S>(
+                .child(button(
                     t,
                     "agent-submit",
                     "Send answer",
@@ -131,28 +131,20 @@ pub(super) fn card<S: Host>(chat: &Chat, form: &Response, t: &Theme) -> El {
         }
     };
     let heading = format!("{provider} wants to {title}");
-    let place = display::exact(&chat.place());
+    let place = display::exact(&session.place());
     let mut head = col()
         .gap(6.)
         .w_full()
         .child(ui::label(t, "Review request"))
         .child(text(heading).font(ty::DISPLAY_SM).color(t.ink).wrap())
         .child(text(place).font(ty::MONO).color(t.ink_muted).wrap_anywhere());
-    if chat.flow.asks.len() > 1 {
-        head =
-            head.child(text(format!("{} more waiting", chat.flow.asks.len() - 1)).font(ty::CAPTION).color(t.ink_muted));
+    if session.flow.asks.len() > 1 {
+        head = head
+            .child(text(format!("{} more waiting", session.flow.asks.len() - 1)).font(ty::CAPTION).color(t.ink_muted));
     }
     let mut context = col().gap(6.).w_full();
-    if let Some(entry) = chat
-        .flow
-        .feed
-        .entries
-        .iter()
-        .rev()
-        .find(|e| matches!(e.speaker, crate::chat::Speaker::Agent | crate::chat::Speaker::You))
-    {
-        context = context.child(text(entry.text.clone()).font(ty::BODY).color(t.ink_muted).wrap_anywhere());
-    }
+    let context_text = if session.flow.reply.is_empty() { &session.flow.request } else { &session.flow.reply };
+    context = context.child(text(context_text.clone()).font(ty::BODY).color(t.ink_muted).wrap_anywhere());
     let content = col()
         .w_full()
         .grow(1.)
@@ -164,18 +156,18 @@ pub(super) fn card<S: Host>(chat: &Chat, form: &Response, t: &Theme) -> El {
         .child(context);
     let mut foot = col().w_full().gap(6.).pt(12.).border_sides([1., 0., 0., 0.], t.line).child(actions);
     // A background agent asks with no turn to stop.
-    if matches!(chat.flow.phase, Phase::Working | Phase::Interrupting | Phase::Closing) {
-        let interrupting = chat.flow.phase == Phase::Interrupting;
+    if matches!(session.flow.phase, Phase::Working | Phase::Interrupting | Phase::Closing) {
+        let interrupting = session.flow.phase == Phase::Interrupting;
         let label = if interrupting { "End session" } else { "Stop turn" };
-        let enabled = chat.flow.phase != Phase::Closing;
-        foot = foot.child(button::<S>(t, "agent-stop", label, Variant::Ghost, enabled, move |c| {
+        let enabled = session.flow.phase != Phase::Closing;
+        foot = foot.child(button(t, "agent-stop", label, Variant::Ghost, enabled, move |c| {
             c.input(if interrupting { Input::Close } else { Input::Interrupt });
         }));
     }
     col().gap(14.).key("agent-request").w_full().max_w(820.).pt(20.).grow(1.).min_h(0.).child(content).child(foot)
 }
 
-fn question<S: Host>(t: &Theme, form: &Response, n: usize, q: &Question) -> El {
+fn question(t: &Theme, form: &Response, n: usize, q: &Question) -> El {
     let id = form.ask.id;
     let Some(field) = form.fields.get(n) else { return el() };
     let mut content = col()
@@ -209,12 +201,12 @@ fn question<S: Host>(t: &Theme, form: &Response, n: usize, q: &Question) -> El {
             .fill(if selected { t.accent_soft } else { t.control })
             .child(ui::check_box(t, selected))
             .child(choice_text)
-            .on_press(move |s: &mut S| {
-                s.act(|c| {
-                    if let Some(ask) = front(c, id) {
-                        ask.choose(n, &label);
-                    }
-                });
+            .on_press(move |s: &mut ResolveWindow| {
+                if let Some(c) = &mut s.solver.session
+                    && let Some(ask) = front(c, id)
+                {
+                    ask.choose(n, &label);
+                }
             });
         content = content.child(button);
     }
@@ -230,8 +222,8 @@ fn question<S: Host>(t: &Theme, form: &Response, n: usize, q: &Question) -> El {
             label,
             "Type your answer",
             &format!("agent-value-{n}"),
-            move |s: &mut S| {
-                s.edit(|c| {
+            move |s: &mut ResolveWindow| {
+                s.edit_answer(|c| {
                     c.flow
                         .asks
                         .front_mut()
@@ -246,6 +238,25 @@ fn question<S: Host>(t: &Theme, form: &Response, n: usize, q: &Question) -> El {
     content
 }
 
-fn front(chat: &mut Chat, id: AskId) -> Option<&mut Response> {
-    chat.flow.asks.front_mut().filter(|item| item.ask.id == id && !item.sending)
+fn front(session: &mut AgentSession, id: AskId) -> Option<&mut Response> {
+    session.flow.asks.front_mut().filter(|item| item.ask.id == id && !item.sending)
+}
+
+fn button(
+    t: &Theme,
+    key: &str,
+    label: &str,
+    variant: Variant,
+    enabled: bool,
+    action: impl Fn(&mut AgentSession) + 'static,
+) -> El {
+    let b = ui::button(t, variant, None, label, None).key(key);
+    if !enabled {
+        return b.disabled(true).opacity(0.5);
+    }
+    b.on_press(move |s: &mut ResolveWindow| {
+        if let Some(session) = &mut s.solver.session {
+            action(session);
+        }
+    })
 }

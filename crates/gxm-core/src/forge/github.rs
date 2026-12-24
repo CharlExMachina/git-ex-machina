@@ -1,6 +1,7 @@
 //! GitHub, through its GraphQL API: one request per question, and a review sent as one
 //! pending review that collects every comment and reply, then is submitted.
 
+pub mod account;
 mod parse;
 mod queries;
 

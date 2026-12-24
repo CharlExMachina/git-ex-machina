@@ -1,10 +1,9 @@
 //! The terminal side of a session: Ctrl-C, typed lines and the agent's events meet in one loop
-//! that feeds [`Talk`] and carries out what it returns. gxm doesn't die of a signal mid-session:
+//! that feeds [`Run`] and carries out what it returns. gxm doesn't die of a signal mid-session:
 //! it ends the session first, so no agent is left working with no one watching.
 
 use std::collections::VecDeque;
 use std::io::{self, BufRead as _, IsTerminal as _, Write};
-use std::path::Path;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::mpsc::{self, RecvTimeoutError, Sender};
 use std::sync::{Arc, Mutex, PoisonError};
@@ -17,7 +16,7 @@ use gxm_core::harness::{Command, Profile, Session, Start, Startup};
 use nix::sys::termios::{self, LocalFlags, SetArg, Termios};
 
 use super::args::Options;
-use super::talk::{Input, Out, Talk};
+use super::run::{Input, Out, Run};
 
 /// How long a turn may go without a word from the agent.
 const SILENCE: Duration = Duration::from_secs(3600);
@@ -32,23 +31,17 @@ enum Msg {
     Signal(Signal),
 }
 
-pub fn converse(env: &Env, cwd: &Path, o: Options, chat: bool, out: &mut impl Write) -> Result<(), super::Failed> {
+pub fn run(env: &Env, o: Options, out: &mut impl Write) -> Result<(), super::Failed> {
     let (signals, scoped) = Signals::catch(env)?;
     let env = &scoped;
     let agent = super::agent(env, o.agent, o.profile.as_deref())?;
     let interactive = io::stdin().is_terminal() && io::stdout().is_terminal();
     let (tx, rx) = mpsc::channel();
     let mut echo = Echo::default();
-    if chat || interactive {
+    if interactive {
         read_lines(tx.clone(), echo.request.clone());
     }
-    let place = env.tilde(&o.dir);
-    let resolve = |images: &mut Vec<std::path::PathBuf>| {
-        for image in images {
-            *image = super::args::resolve(&env.home, cwd, &image.to_string_lossy());
-        }
-    };
-    let mut start = Start {
+    let start = Start {
         dir: o.dir,
         prompt: o.prompt,
         mode: o.mode,
@@ -58,61 +51,36 @@ pub fn converse(env: &Env, cwd: &Path, o: Options, chat: bool, out: &mut impl Wr
         effort: o.effort,
         images: o.images,
     };
-    let mut talk = Talk::new(&agent, &start.dir, chat, interactive, !start.prompt.is_empty());
-    if chat && start.history.source().is_some() {
-        let past = agent.transcript(env, &start.dir, &start.history)?;
-        let text = super::history::display(&past, agent.harness.name(), false);
-        out.write_all(super::screen::clean(&text).as_bytes()).map_err(|e| e.to_string())?;
-        talk.restore(past);
-    }
-    let mut session = None;
-    if !start.prompt.is_empty() {
-        session = Some(signals.open(env, &agent, &start, chat, &tx)?);
-    }
-    let mut outs = talk.greet(&place);
+    let mut run = Run::new(&agent, interactive);
+    let session = signals.open(env, &agent, &start, &tx)?;
+    let mut outs = Vec::new();
     let mut pending = VecDeque::new();
     let mut heard = Instant::now();
     loop {
-        echo.sync(&talk)?;
+        echo.sync(&run)?;
         for o in outs.drain(..) {
             match o {
                 Out::Print(text) => {
                     out.write_all(text.as_bytes()).and_then(|()| out.flush()).map_err(|e| e.to_string())?;
                 }
-                Out::Open(mut prompt) => {
-                    start.prompt = prompt.text;
-                    resolve(&mut prompt.images);
-                    start.images.append(&mut prompt.images);
-                    session = Some(signals.open(env, &agent, &start, chat, &tx)?);
-                }
-                // An ended session says so with its last event.
-                Out::Send(mut command) => {
-                    if let Command::Prompt(prompt) = &mut command {
-                        resolve(&mut prompt.images);
-                    }
-                    if let Some(s) = &session {
-                        s.send(command)?;
-                    }
-                }
-                Out::Interrupt => session.iter().for_each(Session::interrupt),
-                Out::Stop => session.iter().for_each(Session::stop),
+                Out::Answer(id, answer) => session.send(Command::Answer(id, answer))?,
+                Out::Stop => session.stop(),
                 Out::Exit(result) => return result,
             }
         }
         let Some(input) = pending.pop_front() else {
-            let wait = if talk.awaits_agent() { SILENCE.saturating_sub(heard.elapsed()) } else { SILENCE };
+            let wait = if run.awaits_agent() { SILENCE.saturating_sub(heard.elapsed()) } else { SILENCE };
             match rx.recv_timeout(wait) {
                 Ok(Msg::Woke) => {
                     heard = Instant::now();
-                    pending.extend(events(session.as_ref()));
+                    pending.extend(events(&session));
                 }
                 Ok(Msg::Gone) | Err(RecvTimeoutError::Disconnected) => {
-                    pending.extend(events(session.as_ref()));
+                    pending.extend(events(&session));
                     pending.push_back(Input::Gone);
                 }
                 Ok(Msg::Line(id, line)) => pending.push_back(match id {
                     id if id == echo.active() => Input::Line(line),
-                    0 => Input::Message(line),
                     _ => Input::Stale,
                 }),
                 Ok(Msg::Closed) => pending.push_back(Input::Closed),
@@ -122,18 +90,18 @@ pub fn converse(env: &Env, cwd: &Path, o: Options, chat: bool, out: &mut impl Wr
             }
             continue;
         };
-        let waited = talk.awaits_agent();
-        outs = talk.step(input);
+        let waited = run.awaits_agent();
+        outs = run.step(input);
         // The agent's silence counts from when it's next owed a word.
-        if !waited && talk.awaits_agent() {
+        if !waited && run.awaits_agent() {
             heard = Instant::now();
         }
     }
 }
 
 /// What the session has said since it last woke this loop.
-fn events(session: Option<&Session>) -> impl Iterator<Item = Input> + '_ {
-    std::iter::from_fn(move || session?.try_event()).map(Input::Event)
+fn events(session: &Session) -> impl Iterator<Item = Input> + '_ {
+    std::iter::from_fn(move || session.try_event()).map(Input::Event)
 }
 
 /// Lines typed, until the input closes. Bytes that aren't UTF-8 are kept as replacement marks.
@@ -207,17 +175,17 @@ impl Signals {
         Ok((Signals(to), scoped))
     }
 
-    fn open(&self, env: &Env, agent: &Profile, start: &Start, chat: bool, tx: &Sender<Msg>) -> Result<Session, String> {
+    fn open(&self, env: &Env, agent: &Profile, start: &Start, tx: &Sender<Msg>) -> Result<Session, String> {
         let waker = Waker(tx.clone());
         let wake = Box::new(move || waker.ring());
-        let session = agent.open(env, start, wake, chat)?;
+        let session = agent.open(env, start, wake, false)?;
         *self.0.lock().unwrap_or_else(PoisonError::into_inner) = Some(tx.clone());
         Ok(session)
     }
 }
 
 /// Ties each line to the request on screen when it was entered (0 for none), so one that closes
-/// can't turn its answer into the next request's, or into a prompt. Hides what's typed for a
+/// can't turn its answer into the next request's. Hides what's typed for a
 /// private question, and restores echo even on error or interruption.
 #[derive(Default)]
 struct Echo {
@@ -230,13 +198,13 @@ impl Echo {
         self.request.load(Ordering::Acquire)
     }
 
-    fn sync(&mut self, talk: &Talk) -> Result<(), String> {
-        let id = talk.asked().map_or(0, |id| id.key());
-        if id == self.active() && talk.hidden() == self.original.is_some() {
+    fn sync(&mut self, run: &Run) -> Result<(), String> {
+        let id = run.asked().map_or(0, |id| id.key());
+        if id == self.active() && run.hidden() == self.original.is_some() {
             return Ok(());
         }
         self.restore().map_err(|e| format!("Could not restore terminal echo: {e}"))?;
-        if talk.hidden() {
+        if run.hidden() {
             let fail = |e| format!("Cannot hide this answer: {e}");
             let original = termios::tcgetattr(std::io::stdin()).map_err(fail)?;
             let mut masked = original.clone();

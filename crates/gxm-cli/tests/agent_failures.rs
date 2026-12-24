@@ -141,7 +141,7 @@ fn a_script_tells_a_limit_from_a_rejected_sign_in_and_from_any_other_failure() {
     assert_eq!(broken.status.code(), Some(1), "{stdout}{stderr}");
     assert!(stdout.ends_with("✗ failed: API Error: 500 Internal server error\n"), "{stdout}");
 
-    // Codex retries on a rate limit, then its sign-in is refused: a chat no one types into ends 77.
+    // Codex retries on a rate limit, then its sign-in is refused: the run exits 77.
     codex(
         &w,
         &[
@@ -150,9 +150,9 @@ fn a_script_tells_a_limit_from_a_rejected_sign_in_and_from_any_other_failure() {
             codex_failed(r#""unauthorized""#, "Your access token could not be refreshed."),
         ],
     );
-    let chat = gxm(&w, &["agents", "chat", "--agent", "codex", "Fix it"]);
-    let (stdout, stderr) = said(&chat);
-    assert_eq!(chat.status.code(), Some(77), "{stdout}{stderr}");
+    let refused = gxm(&w, &["agents", "run", "--agent", "codex", "Fix it"]);
+    let (stdout, stderr) = said(&refused);
+    assert_eq!(refused.status.code(), Some(77), "{stdout}{stderr}");
     assert!(stdout.contains("! Reconnecting... 1/5\n"), "a retry is news: {stdout}");
     assert!(
         stdout.contains(
@@ -180,14 +180,11 @@ fn resume_and_fork_verify_scope_before_a_provider_receives_the_prompt() {
     }
     agents::codex_chat(&w);
     agents::claude_chat(&w);
-    for (name, command, option, dir) in [
-        ("codex", "run", "--resume", "other"),
-        ("codex", "chat", "--fork", "other"),
-        ("claude-code", "run", "--resume", "other"),
-        ("claude-code", "chat", "--fork", "other"),
-    ] {
+    for (name, option) in
+        [("codex", "--resume"), ("codex", "--fork"), ("claude-code", "--resume"), ("claude-code", "--fork")]
+    {
         let output =
-            gxm(&w, &["agents", command, "--agent", name, "--in", dir, option, "earlier", "private follow-up"]);
+            gxm(&w, &["agents", "run", "--agent", name, "--in", "other", option, "earlier", "private follow-up"]);
         let (stdout, stderr) = said(&output);
         assert!(
             !output.status.success() && stderr.contains("folder and profile"),
@@ -236,7 +233,7 @@ const START_TASK: &str =
 const FIRST_RESULT: &str = r#"{"type":"result","subtype":"success","result":"Started in background"}"#;
 
 #[test]
-fn a_run_and_a_piped_chat_wait_for_the_reply_after_a_background_task() {
+fn a_run_waits_for_the_reply_after_a_background_task() {
     let w = World::new();
     claude(
         &w,
@@ -249,27 +246,23 @@ fn a_run_and_a_piped_chat_wait_for_the_reply_after_a_background_task() {
             r#"{"type":"result","subtype":"success","result":"Everything passed"}"#,
         ],
     );
-    for mode in ["run", "chat"] {
-        let out = gxm(&w, &["agents", mode, "--agent", "claude-code", "Test it"]);
-        let (text, err) = said(&out);
-        assert!(out.status.success(), "{mode}: {text} {err}");
-        assert!(text.contains("Started in background"), "{text}");
-        assert!(text.contains("Everything passed"), "{mode}: {text}");
-        assert_eq!(text.matches("Task b1 completed: Suite finished").count(), 1, "{text}");
-        assert!(!text.split_once("Everything passed").unwrap().0.contains("✓ done"), "{text}");
-    }
+    let out = gxm(&w, &["agents", "run", "--agent", "claude-code", "Test it"]);
+    let (text, err) = said(&out);
+    assert!(out.status.success(), "{text} {err}");
+    assert!(text.contains("Started in background"), "{text}");
+    assert!(text.contains("Everything passed"), "{text}");
+    assert_eq!(text.matches("Task b1 completed: Suite finished").count(), 1, "{text}");
+    assert!(!text.split_once("Everything passed").unwrap().0.contains("✓ done"), "{text}");
 }
 
 #[test]
 fn an_agent_that_exits_early_does_not_report_success_with_a_running_task() {
     let w = World::new();
     claude(&w, &[START_TASK, FIRST_RESULT]);
-    for mode in ["run", "chat"] {
-        let out = gxm(&w, &["agents", mode, "--agent", "claude-code", "Test it"]);
-        let (text, err) = said(&out);
-        assert_eq!(out.status.code(), Some(1), "{mode}: {text} {err}");
-        assert!(format!("{text}{err}").contains("background"), "{text} {err}");
-    }
+    let out = gxm(&w, &["agents", "run", "--agent", "claude-code", "Test it"]);
+    let (text, err) = said(&out);
+    assert_eq!(out.status.code(), Some(1), "{text} {err}");
+    assert!(format!("{text}{err}").contains("background"), "{text} {err}");
 }
 
 #[test]

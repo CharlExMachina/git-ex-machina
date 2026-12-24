@@ -1,13 +1,12 @@
-//! `gxm agents`: the agent harnesses on this computer, and working with one: a prompt run once
-//! (`run`) or an ongoing conversation (`chat`), streamed as it happens.
+//! `gxm agents`: manage local agent harnesses and stream a single prompt.
 
 mod args;
 mod ask;
 mod history;
 mod live;
+mod run;
 mod screen;
 mod setup;
-mod talk;
 
 use std::io::Write;
 
@@ -30,8 +29,6 @@ Usage:
                                   Read messages and fork checkpoints without a model call
   gxm agents run [OPTIONS] [--] PROMPT
                                   Run PROMPT once and stream the session
-  gxm agents chat [OPTIONS] [--] [PROMPT]
-                                  Talk with the agent: follow-ups, /steer, /interrupt, /quit (/help)
 
 Options (before the prompt):
   --in DIR          The folder to work in (default: the current one)
@@ -44,13 +41,13 @@ Options (before the prompt):
   --effort LEVEL    How hard it thinks, as the agent names it
   --resume SESSION  Continue an earlier session
   --fork SESSION    Open a new conversation with a copy of the earlier history
-  --through ID      Copy up to this checkpoint from /checkpoints (requires --fork)
-  --image FILE      Attach an image to the first prompt (again for more)
+  --through ID      Copy up to this checkpoint from `gxm agents history` (requires --fork)
+  --image FILE      Attach an image to the prompt (again for more)
   --                The prompt follows, even words starting with -
 
-Exit status of run, and of a chat no one types into:
+Exit status of run:
   0 it finished, 75 a usage or rate limit stopped it, 77 its provider rejected the sign-in,
-  1 anything else. A chat at a terminal goes on after a failed turn.
+  1 anything else.
 ";
 
 /// Why `gxm agents` failed, and the exit status a script tells it by.
@@ -77,13 +74,12 @@ impl From<String> for Failed {
 
 pub fn agents(env: &Env, args: &[String], out: &mut impl Write) -> Result<(), Failed> {
     match args.first().map(String::as_str) {
-        Some("run") => work(env, &args[1..], false, out),
-        Some("chat") => work(env, &args[1..], true, out),
+        Some("run") => work(env, &args[1..], out),
         _ => Ok(manage(env, args, out)?),
     }
 }
 
-/// Everything but a conversation: the agents here, their profiles, models, sign-in and history.
+/// The agents here, their profiles, models, sign-in and history.
 fn manage(env: &Env, args: &[String], out: &mut impl Write) -> Result<(), String> {
     match args.first().map(String::as_str) {
         None => list(&live::discovery(env)?, false, out),
@@ -103,14 +99,13 @@ fn manage(env: &Env, args: &[String], out: &mut impl Write) -> Result<(), String
     }
 }
 
-fn work(env: &Env, args: &[String], chat: bool, out: &mut impl Write) -> Result<(), Failed> {
+fn work(env: &Env, args: &[String], out: &mut impl Write) -> Result<(), Failed> {
     let cwd = std::env::current_dir().map_err(|e| format!("couldn't read the current folder: {e}"))?;
     let Some(o) = args::parse(args, &env.home, &cwd)? else {
         return Ok(out.write_all(USAGE.as_bytes()).map_err(|e| e.to_string())?);
     };
-    if o.prompt.trim().is_empty() && !(chat && o.prompt.is_empty()) {
-        let command = if chat { "chat" } else { "run" };
-        return Err(format!("{command} takes a prompt\n\n{USAGE}").into());
+    if o.prompt.trim().is_empty() {
+        return Err(format!("run takes a prompt\n\n{USAGE}").into());
     }
     if !o.dir.is_dir() {
         return Err(format!("{} isn't a folder", env.tilde(&o.dir)).into());
@@ -118,7 +113,7 @@ fn work(env: &Env, args: &[String], chat: bool, out: &mut impl Write) -> Result<
     if let Some(image) = o.images.iter().find(|i| !i.is_file()) {
         return Err(format!("{} isn't a file", env.tilde(image)).into());
     }
-    live::converse(env, &cwd, o, chat, out)
+    live::run(env, o, out)
 }
 
 /// The harness named, or else the preferred one. Never another in its place.

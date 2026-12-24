@@ -19,13 +19,14 @@ const KEYCHAIN: &str = if cfg!(target_os = "macos") { "your Keychain" } else { "
 /// The sidebar's account control: who's signed in, or Sign in to GitHub.
 pub fn control(s: &App, t: &Theme) -> El {
     let open = |b: El| b.on_press_tx(|s: &mut App, tx| s.account_event(AccountEvent::Open, Some(tx)));
-    match &s.account {
+    match s.account.as_ref().map(|account| &account.user) {
         None => open(ui::button(t, Variant::Ghost, Some(&icons::PERSON), "Sign in to GitHub", None))
             .key(keys::ACCOUNT)
             .help("Sign in with a one-time code, as with gh"),
         Some(a) => open(
             row()
                 .key(keys::ACCOUNT)
+                .min_w(0.0)
                 .role("button")
                 .h(24.0)
                 .px(8.0)
@@ -33,19 +34,29 @@ pub fn control(s: &App, t: &Theme) -> El {
                 .center_y()
                 .radius(size::RADIUS_SM)
                 .hover(t.control_hover)
-                .child(ui::avatar(t, display_name(a), author_color(t, &a.login)))
-                .child(text(a.login.clone()).font(ty::CONTROL).color(t.ink_muted))
+                .child(avatar(s, t, a, keys::ACCOUNT_PHOTO, 20.0))
+                .child(text(a.login.clone()).font(ty::CONTROL).color(t.ink_muted).truncate().min_w(0.0))
                 .help(format!("Signed in to GitHub as {}", a.login)),
         ),
     }
 }
 
-fn display_name(a: &Account) -> &str {
-    &a.name
+fn avatar(s: &App, t: &Theme, a: &Account, key: &'static str, size: f32) -> El {
+    let Some(image) = &s.account_jobs.avatar else {
+        let name = if a.name.trim().is_empty() { &a.login } else { &a.name };
+        return ui::avatar_at(t, name, author_color(t, &a.login), size);
+    };
+    rune::el()
+        .key(key)
+        .role("img")
+        .label(format!("{}’s GitHub profile picture", a.login))
+        .size(size, size)
+        .radius(size / 2.0)
+        .pixels_fit(image.pixels(), rune::SurfaceFit::Fill)
 }
 
 /// The account sheet's title, what it's for, body and buttons.
-pub fn sheet(t: &Theme, state: &SignIn) -> (String, String, Vec<El>, El) {
+pub fn sheet(s: &App, t: &Theme, state: &SignIn) -> (String, String, Vec<El>, El) {
     let cancel = || {
         ui::button(t, Variant::Secondary, None, "Cancel", None)
             .key(keys::SHEET_CANCEL)
@@ -99,16 +110,12 @@ pub fn sheet(t: &Theme, state: &SignIn) -> (String, String, Vec<El>, El) {
         }
         SignIn::Account(a) | SignIn::SigningOut(a) => {
             let signing_out = matches!(state, SignIn::SigningOut(_));
-            let who = row()
-                .w_full()
-                .gap(10.0)
-                .center_y()
-                .child(ui::avatar(t, display_name(a), author_color(t, &a.login)))
-                .child(
+            let who =
+                row().w_full().gap(10.0).center_y().child(avatar(s, t, a, keys::ACCOUNT_DIALOG_PHOTO, 36.0)).child(
                     col()
                         .gap(2.0)
                         .child(text(format!("Signed in to GitHub as {}", a.login)).font(ty::BODY_STRONG).color(t.ink))
-                        .child(text(display_name(a).to_owned()).font(ty::CAPTION).color(t.ink_muted)),
+                        .child(text(a.name.clone()).font(ty::CAPTION).color(t.ink_muted)),
                 );
             let out = ui::button_in(t, Variant::Secondary, None, "Sign out", None, signing_out).key(keys::SIGN_OUT);
             let out = if signing_out {

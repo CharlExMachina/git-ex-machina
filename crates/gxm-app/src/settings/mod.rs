@@ -1,7 +1,5 @@
-//! The repository settings dialog: every setting of the selected repository, on its provider
-//! (GitHub's settings pages, all of them) and on this computer (its `.git/config`, its large
-//! files), tidying up its merged branches, and the app's own settings for every repository (the
-//! agent harness it drives).
+//! Repository settings cover the selected repository on its provider and this computer.
+//! App settings cover the coding agents used across repositories, even before adding one.
 //!
 //! One machine ([`Model`], [`step`]): opening reads the repository, picking a section reads what
 //! it shows, and every change is an [`Action`] carried out off the UI thread, one at a time, in
@@ -47,7 +45,7 @@ pub enum Section {
 }
 
 impl Section {
-    pub const ALL: [Section; 18] = [
+    pub const REPOSITORY: [Section; 17] = [
         Section::General,
         Section::Branches,
         Section::PullRequests,
@@ -64,7 +62,6 @@ impl Section {
         Section::Remotes,
         Section::Identity,
         Section::LargeFiles,
-        Section::Agents,
         Section::DangerZone,
     ];
 
@@ -98,7 +95,6 @@ impl Section {
             Section::Actions => Some("Automation"),
             Section::CodeSecurity => Some("Security"),
             Section::Remotes => Some("This computer"),
-            Section::Agents => Some("Every repository"),
             _ => None,
         }
     }
@@ -353,7 +349,7 @@ impl Default for Model {
 
 #[derive(Debug)]
 pub enum Event {
-    Open,
+    Open(Section),
     Close,
     Pick(Section),
     Scope(Scope),
@@ -372,13 +368,9 @@ pub enum Effect {
 /// One transition. `provider` names where provider settings live (`GitHub`).
 pub fn step(m: &mut Model, event: Event, provider: &str) -> Vec<Effect> {
     match event {
-        Event::Open => {
-            *m = Model { open: true, ..Model::default() };
-            let mut reads = vec![What::Forge(Page::Repo)];
-            reads.extend(m.section.reads(m.scope));
-            reads.dedup();
-            m.reading.extend(reads.iter().copied());
-            vec![Effect::Read(reads)]
+        Event::Open(section) => {
+            *m = Model { open: true, section, ..Model::default() };
+            read(m, section.reads(m.scope))
         }
         Event::Close => {
             m.open = false;
@@ -386,6 +378,9 @@ pub fn step(m: &mut Model, event: Event, provider: &str) -> Vec<Effect> {
             vec![]
         }
         Event::Pick(section) => {
+            if (section == Section::Agents) != (m.section == Section::Agents) {
+                return vec![];
+            }
             if section == Section::Agents {
                 m.found.retain(|what, _| !matches!(what, What::Models(_)));
             }
@@ -539,7 +534,7 @@ impl Model {
         }
     }
 
-    /// The saved profile open in Settings › Agents, as it's saved.
+    /// The saved profile open in App settings › Agents, as it's saved.
     pub fn editing(&self) -> Option<Profile> {
         let (h, name) = (self.profile.harness?, self.profile.saved.as_deref()?);
         self.agents()?.settings.profile(h, name)
@@ -577,7 +572,7 @@ mod tests {
     #[test]
     fn changes_go_one_at_a_time_in_order_and_a_refused_one_reads_the_truth_again() {
         let mut m = Model::default();
-        let opened = step(&mut m, Event::Open, "GitHub");
+        let opened = step(&mut m, Event::Open(Section::General), "GitHub");
         assert_eq!(opened, [Effect::Read(vec![What::Forge(Page::Repo)])]);
         let wiki = Action::Forge(Write::Change(Change::Wiki(true)));
         let rebase = Action::Forge(Write::Change(Change::Rebase(true)));

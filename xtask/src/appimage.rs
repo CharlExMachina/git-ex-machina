@@ -150,9 +150,20 @@ fn try_it(file: &Path, dir: &Path) -> Result<(), String> {
             return Err(format!("the AppImage's desktop entry has {key}={:?}, not {ID}", desktop_key(&entry, key)));
         }
     }
-    release::try_cli(&mut Command::new(root.join("AppRun")))?;
-    release::try_cli(Command::new(file).env("APPIMAGE_EXTRACT_AND_RUN", "1"))?;
+    // Exercise the same launch path as a self-update, entirely inside the test home.
+    let data = dir.join("user data");
+    release::try_cli(Command::new(root.join("AppRun")).env("XDG_DATA_HOME", &data))?;
+    release::try_cli(Command::new(file).env("XDG_DATA_HOME", &data).env("APPIMAGE_EXTRACT_AND_RUN", "1"))?;
+    if data.exists() {
+        return Err("the CLI modified desktop integration".into());
+    }
+    let stale = data.join(format!("icons/hicolor/256x256/apps/{ID}.png"));
+    std::fs::create_dir_all(stale.parent().ok_or("missing icon parent")?).map_err(|e| e.to_string())?;
+    std::fs::write(&stale, b"previous release").map_err(|e| e.to_string())?;
     let mut child = Command::new(file)
+        .env("XDG_DATA_HOME", &data)
+        .env("HOME", dir)
+        .env_remove("GXM_ISOLATED")
         .env_remove("WAYLAND_DISPLAY")
         .env_remove("WAYLAND_SOCKET")
         .env_remove("DISPLAY")
@@ -177,7 +188,19 @@ fn try_it(file: &Path, dir: &Path) -> Result<(), String> {
     if !said.contains("neither WAYLAND_DISPLAY nor WAYLAND_SOCKET nor DISPLAY is set") {
         return Err(format!("{} didn't start as far as opening its window. It said:\n{said}", file.display()));
     }
-    println!("appimage: it extracts, holds what it should, and starts");
+    let launcher = data.join(format!("applications/{ID}.desktop"));
+    let installed = std::fs::read_to_string(&launcher).map_err(|e| format!("{}: {e}", launcher.display()))?;
+    if desktop_key(&installed, "Icon") != Some(ID) || !installed.contains(&*file.to_string_lossy()) {
+        return Err(format!("the installed launcher doesn't target the AppImage: {installed}"));
+    }
+    for size in ICON_SIZES {
+        let icon = format!("icons/hicolor/{size}x{size}/apps/{ID}.png");
+        let new = std::fs::read(root.join("usr/share").join(&icon)).map_err(|e| e.to_string())?;
+        if std::fs::read(data.join(&icon)).as_deref().ok() != Some(&new) {
+            return Err(format!("the installed {size}px icon wasn't refreshed"));
+        }
+    }
+    println!("appimage: it extracts, launches, and refreshes desktop integration");
     Ok(())
 }
 

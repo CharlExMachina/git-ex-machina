@@ -284,7 +284,24 @@ fn files_with_changes(n: u32) -> String {
 
 /// `.gu-avatar`: a 16 circle in the person's lane colour, initial 600 9px.
 pub fn avatar(t: &Theme, name: &str, lane: Color) -> El {
-    row().size(16.0, 16.0).radius(8.0).center().fill(lane).child(text(initial(name)).font(ty::AVATAR).color(t.on_lane))
+    avatar_at(t, name, lane, 16.0)
+}
+
+/// Reserve the same space for an account's initial while its picture loads.
+pub fn avatar_at(t: &Theme, name: &str, lane: Color, size: f32) -> El {
+    let style = if size >= 32.0 {
+        ty::TITLE
+    } else if size >= 20.0 {
+        ty::CONTROL
+    } else {
+        ty::AVATAR
+    };
+    row()
+        .size(size, size)
+        .radius(size / 2.0)
+        .center()
+        .fill(lane)
+        .child(text(initial(name)).font(style).color(t.on_lane))
 }
 
 /// `.gu-repo-tile`: 22 square, radius 6, lit from above and shaded below.

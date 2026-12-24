@@ -90,8 +90,9 @@ pub fn resolve_conflicts() -> Journey {
     )
     .wait_for(pull.clone(), "Load avatars in parallel")
     .see_in(action.clone(), "Resolve conflicts")
-    // The Work view's toolbar opens Settings too, where Agents lives.
-    .see_in(keys::SETTINGS, "Settings")
+    // The toolbar is for this repository. The sidebar is for the whole app.
+    .see_in(keys::SETTINGS, "Repository settings")
+    .see_in(keys::APP_SETTINGS, "App settings")
     // Resolve conflicts merges main into the worktree and opens every conflict at once.
     .tap(action.clone())
     .wait_for(keys::RESOLVE_FILES, "src/theme/motion.rs")
@@ -206,7 +207,7 @@ pub fn resolve_conflicts() -> Journey {
         Ok(())
     })
     // No agent on this computer yet: the button says where to add one.
-    .see_in(keys::ASK_AGENT, "No agent harness yet. Add Claude Code or Codex in Settings › Agents.")
+    .see_in(keys::ASK_AGENT, "No agent harness yet. Add Claude Code or Codex in App settings › Agents.")
     .tap(keys::ASK_AGENT)
     .gone(keys::AGENT_STATUS)
     // Claude Code, installed and signed in from a terminal, is found without asking.

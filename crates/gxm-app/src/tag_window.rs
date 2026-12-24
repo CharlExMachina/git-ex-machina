@@ -3,7 +3,7 @@
 //! screen, full height). The main window opens it on a commit ([`TagLink::open`]); the window
 //! tags off the UI thread, then tells the main window what it made ([`TagLink::done`]) and hides.
 
-use std::sync::{Arc, Mutex, OnceLock};
+use std::sync::{Arc, OnceLock};
 
 use gxm_core::attach;
 use gxm_core::env::Env;
@@ -16,54 +16,13 @@ use crate::keys;
 use crate::ops::Ops;
 use crate::tag::{Opening, TagEffect, TagEvent, TagFields, TagSheet};
 use crate::theme;
+use crate::windows::Mailbox;
 
 /// The window's key among the app's windows (`--window tag` selects it headless).
 pub const KEY: &str = "tag";
 /// The window's size when it first opens: room for a changelog, on a 1440×900 screen.
 pub const SIZE: (f32, f32) = (760.0, 800.0);
 const MIN_SIZE: (f32, f32) = (560.0, 520.0);
-
-/// Messages for a window that's drained when it polls: whatever posts wakes it.
-pub struct Mailbox<T>(Arc<Mutex<(Vec<T>, Option<Waker>)>>);
-
-impl<T> Clone for Mailbox<T> {
-    fn clone(&self) -> Self {
-        Mailbox(self.0.clone())
-    }
-}
-
-impl<T> Default for Mailbox<T> {
-    fn default() -> Self {
-        Mailbox(Arc::new(Mutex::new((Vec::new(), None))))
-    }
-}
-
-impl<T> Mailbox<T> {
-    fn lock(&self) -> std::sync::MutexGuard<'_, (Vec<T>, Option<Waker>)> {
-        self.0.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
-    }
-
-    pub fn post(&self, mail: T) {
-        let mut inbox = self.lock();
-        inbox.0.push(mail);
-        if let Some(wake) = &inbox.1 {
-            wake();
-        }
-    }
-
-    pub fn take(&self) -> Vec<T> {
-        std::mem::take(&mut self.lock().0)
-    }
-
-    pub fn pending(&self) -> bool {
-        !self.lock().0.is_empty()
-    }
-
-    /// Who reads this mailbox: posting wakes it.
-    pub fn set_waker(&self, waker: Waker) {
-        self.lock().1 = Some(waker);
-    }
-}
 
 /// How the main window and the tag window reach each other.
 #[derive(Clone, Default)]
@@ -272,15 +231,12 @@ pub fn app(link: TagLink) -> rune::App<TagWindow> {
     .font_smoothing(crate::FONT_SMOOTHING)
 }
 
-/// The window, added to `main` hidden: it shows when the main window opens it on a commit.
+/// The window, added to `main` on demand: it shows when the main window opens it on a commit.
 /// Returns the link the main window's state keeps.
 pub fn add_to<S: 'static>(main: &mut rune::App<S>) -> TagLink {
     let link = TagLink::default();
     let window = app(link.clone()).on_close(|s: &mut TagWindow, _| s.shown = false);
-    let hidden = rune::WindowOptions { visible: false, min_size: Some(MIN_SIZE), ..Default::default() };
-    let spec = rune::WindowSpec::from_app(KEY, window).options(hidden);
-    let (_, handle) = main.window(spec);
-    link.window.get_or_init(|| handle);
+    link.window.get_or_init(|| crate::windows::on_demand(main, KEY, window));
     link
 }
 

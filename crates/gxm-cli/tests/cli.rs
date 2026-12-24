@@ -357,6 +357,11 @@ fn someone_checks_their_agents_and_runs_a_prompt_from_the_terminal() {
     use gxm_world::fixtures::agents::{self, Agent};
     let w = World::new();
 
+    for args in [&["--help"][..], &["agents", "--help"], &["agents", "run", "--help"]] {
+        let help = gxm(&w, args);
+        assert!(help.contains("agents run") && !help.contains("agents chat"), "{help}");
+    }
+
     // Nothing installed: it says so, and how to add one.
     let none = gxm(&w, &["agents"]);
     assert!(none.contains("claude-code  Claude Code  -          not installed"), "{none}");
@@ -402,7 +407,7 @@ fn someone_checks_their_agents_and_runs_a_prompt_from_the_terminal() {
         ),
         (&["agents", "run", "--mode", "full-access", "--full-access", "Resolve"], "give only one"),
         (&["agents", "run", "--in", "site", "  "], "run takes a prompt"),
-        (&["agents", "chat", "--in", "site", "--", " "], "chat takes a prompt"),
+        (&["agents", "chat", "--in", "site", "Resolve"], r#"unknown agents command "chat""#),
         (&["agents", "run", "--in", "nowhere", "Resolve"], "~/code/nowhere isn't a folder"),
         (&["agents", "run", "--in", "site", "--image", "shot.png", "Resolve"], "~/code/shot.png isn't a file"),
         (&["agents", "run", "--in", "site", "--agent", "claude-code", "Resolve"], "Claude Code is not authenticated"),
@@ -520,32 +525,13 @@ fn gone(pid: &str) -> bool {
 }
 
 #[test]
-fn someone_talks_with_an_agent_and_stops_it_from_the_terminal() {
+fn someone_stops_a_run_from_the_terminal() {
     use gxm_world::fixtures::agents::{self, Agent};
     use nix::sys::signal::Signal;
     let w = World::new();
-    agents::codex(&w, true);
     let site = w.code().join("site");
     std::fs::create_dir_all(&site).expect("make site");
     std::fs::write(site.join("README.md"), "# site\n").expect("write README");
-
-    // Piped in, the first line opens the conversation, and the end of input ends it once the turn
-    // is done.
-    let mut chat = Live::start(&w, &["agents", "chat", "--in", "site"]);
-    {
-        use std::io::Write as _;
-        let mut stdin = chat.child.stdin.take().expect("piped stdin");
-        stdin.write_all(b"Resolve the conflicts\n").expect("type the prompt");
-    }
-    let (said, ok, stderr) = chat.finish();
-    assert!(ok, "{said}\n{stderr}");
-    assert_eq!(
-        said,
-        format!(
-            "› Resolve the conflicts\n● started session 01a0d5eb-f0c0-7481-a417-5e8871805cbc\n→ command: git status\n✎ edited README.md\nResolved: README.md says so.\n✓ done\n● session ended\n  continue with: gxm agents chat --agent codex --profile 'Default' --in '{}' --resume 01a0d5eb-f0c0-7481-a417-5e8871805cbc",
-            site.display()
-        )
-    );
 
     // Ctrl-C stops a run: the agent is interrupted, and the run says it didn't finish.
     agents::claude(&w, true, Agent::Lingers);
@@ -584,7 +570,7 @@ done
         let read = |name: &str| std::fs::read_to_string(w.env().home.join(name)).expect("the agent wrote its pid");
         (read("agent.pid"), read("tool.pid"))
     };
-    let mut stubborn = Live::start(&w, &["agents", "chat", "--in", "site", "Build it"]);
+    let mut stubborn = Live::start(&w, &["agents", "run", "--in", "site", "Build it"]);
     stubborn.until("Working on it…");
     let (agent, tool) = pids();
     if cfg!(target_os = "linux") {
@@ -593,13 +579,9 @@ done
     }
     stubborn.signal(Signal::SIGTERM);
     let (said, ok, stderr) = stubborn.finish();
-    assert!(ok, "{said}\n{stderr}");
-    assert!(
-        said.ends_with(
-            &format!("Working on it…\n■ stopped\n  continue with: gxm agents chat --agent claude-code --profile 'Default' --in '{}' --resume stubborn-1",site.display())
-        ),
-        "{said}"
-    );
+    assert!(!ok, "{said}");
+    assert!(said.ends_with("Working on it…\n■ stopped"), "{said}");
+    assert_eq!(stderr, "gxm: Claude Code didn't finish\n");
     assert!(gone(&agent) && gone(&tool), "the agent and its tool were left running");
 
     let mut hurried = Live::start(&w, &["agents", "run", "--in", "site", "Build it"]);
@@ -675,31 +657,11 @@ done
     assert!(msg.contains("From work"), "{msg}");
     let folder = w.code().join("Jo's files ($here)");
     std::fs::create_dir_all(&folder).unwrap();
-    let chat = gxm(
-        &w,
-        &[
-            "agents",
-            "chat",
-            "--agent",
-            "claude-code",
-            "--profile",
-            "Work account",
-            "--in",
-            "Jo's files ($here)",
-            "hello",
-        ],
-    );
-    let command = chat.split_once("continue with: ").unwrap().1.trim().strip_prefix("gxm ").unwrap();
-    let resumed = Command::new("sh")
-        .args(["-c", &format!(r#"exec "$1" {command} "next""#), "continue", env!("CARGO_BIN_EXE_gxm")])
-        .envs(w.env().child_vars())
-        .current_dir(&w.env().home)
-        .output()
-        .unwrap();
-    assert!(resumed.status.success(), "{command}: {resumed:?}");
-    let reply = String::from_utf8(resumed.stdout).unwrap();
-    assert!(reply.contains("From work") && reply.contains(command), "{reply}");
-    assert!(command.contains("--profile 'Work account'") && command.contains("files ($here)"), "{command}");
+    let scoped = [prefix.as_slice(), &["--in", "Jo's files ($here)"]].concat();
+    let first = gxm(&w, &[scoped.as_slice(), &["hello"]].concat());
+    assert!(first.contains("started session work-session"), "{first}");
+    let reply = gxm(&w, &[scoped.as_slice(), &["--resume", "work-session", "next"]].concat());
+    assert!(reply.contains("From work") && reply.ends_with("✓ done\n"), "{reply}");
     assert_eq!(harness::settings(w.env()).unwrap().active(Harness::ClaudeCode).name, "Default");
     assert!(!gxm_run(&w, &["agents", "--json", "extra"]).status.success());
     assert!(!gxm_run(&w, &["agents", "run", "--profile", "Work account", "test"]).status.success());

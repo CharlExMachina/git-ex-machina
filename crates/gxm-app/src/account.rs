@@ -11,6 +11,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 
 use gxm_core::auth::{self, AuthError, DeviceCode};
 use gxm_core::env::Env;
+use gxm_core::forge::account::GitHubAccount;
 use gxm_core::forge::model::User as Account;
 use rune::{Latest, Tx, Waker};
 
@@ -98,6 +99,8 @@ fn step(sheet: &mut Sheet, signed_in: Option<&Account>, event: AccountEvent) -> 
 #[derive(Default)]
 pub struct AccountJobs {
     code: Latest<Result<DeviceCode, String>>,
+    photo: Latest<Option<rune::Image>>,
+    pub avatar: Option<rune::Image>,
     done: Latest<Result<Option<(Account, String)>, String>>,
     /// Read at startup: who's signed in and their token, as last remembered.
     pub remembered: Latest<Option<(Account, String)>>,
@@ -113,6 +116,7 @@ impl AccountJobs {
     }
 
     pub fn set_waker(&self, waker: Waker) {
+        self.photo.set_waker(waker.clone());
         self.code.set_waker(waker.clone());
         self.done.set_waker(waker.clone());
         self.remembered.set_waker(waker);
@@ -120,7 +124,7 @@ impl AccountJobs {
 
     /// The remembered account is still being read.
     pub fn reading(&self) -> bool {
-        self.remembered.is_pending()
+        self.remembered.is_pending() || self.photo.is_pending()
     }
 
     /// Stops a wait for a code to be entered.
@@ -132,7 +136,7 @@ impl AccountJobs {
 impl App {
     pub fn account_event(&mut self, event: AccountEvent, tx: Option<&mut Tx>) {
         let mut tx = tx;
-        for effect in step(&mut self.sheet, self.account.as_ref(), event) {
+        for effect in step(&mut self.sheet, self.account.as_ref().map(|a| &a.user), event) {
             match effect {
                 Effect::AskForCode => self
                     .account_jobs
@@ -170,7 +174,19 @@ impl App {
             Some((_, token)) => Some(token.clone()),
             None => None,
         };
-        self.account = signed_in.map(|(account, _)| account);
+        self.account_jobs.photo.cancel();
+        self.account_jobs.avatar = None;
+        self.account = signed_in.map(|(user, token)| Arc::new(GitHubAccount::new(&self.env, user, token)));
+        self.clone_link.account_changed(self.account.clone());
+        if let Some(account) = &self.account {
+            self.account_jobs.photo.request((self.env.clone(), account.clone()), |(env, account)| {
+                let bytes = account.avatar(&env)?;
+                // Only hand the UI a decoded image. A bad download keeps the initial.
+                let image = rune::ImageCache::new(Arc::new(|| {})).load(bytes);
+                image.wait().ok()?;
+                Some(image)
+            });
+        }
         if token != self.env.forge.github_token {
             self.env.forge.github_token = token;
             if let Some(r) = self.repo() {
@@ -189,6 +205,10 @@ impl App {
         let mut changed = false;
         if let Some(remembered) = self.account_jobs.remembered.take() {
             self.signed_in(remembered);
+            changed = true;
+        }
+        if let Some(image) = self.account_jobs.photo.take() {
+            self.account_jobs.avatar = image;
             changed = true;
         }
         if let Some(code) = self.account_jobs.code.take() {

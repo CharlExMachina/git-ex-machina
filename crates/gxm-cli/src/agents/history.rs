@@ -42,7 +42,7 @@ pub(super) fn run(env: &Env, args: &[String], out: &mut impl Write) -> Result<()
         if json {
             return screen::json_line(out, &serde_json::to_string_pretty(&past).map_err(|e| e.to_string())?);
         }
-        display(&past, provider.harness.name(), true)
+        display(&past, provider.harness.name())
     } else {
         let list = provider.sessions(env, &dir)?;
         if json {
@@ -57,7 +57,7 @@ pub(super) fn run(env: &Env, args: &[String], out: &mut impl Write) -> Result<()
     out.write_all(screen::clean(&text).as_bytes()).map_err(|e| e.to_string())
 }
 
-pub(super) fn display(past: &Transcript, agent: &str, checkpoints: bool) -> String {
+fn display(past: &Transcript, agent: &str) -> String {
     use std::fmt::Write as _;
     let mut text = String::new();
     for turn in &past.turns {
@@ -67,7 +67,7 @@ pub(super) fn display(past: &Transcript, agent: &str, checkpoints: bool) -> Stri
         if !turn.reply.is_empty() {
             writeln!(text, "{agent}  {}", turn.reply).ok();
         }
-        if checkpoints && let Some(id) = &turn.checkpoint {
+        if let Some(id) = &turn.checkpoint {
             writeln!(text, "  Checkpoint {id}").ok();
         }
         text.push('\n');

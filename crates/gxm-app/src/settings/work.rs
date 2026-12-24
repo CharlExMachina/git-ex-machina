@@ -74,10 +74,16 @@ impl App {
                 Err(why) => (None, Some(why)),
             },
         };
-        self.settings_event(Event::Open);
-        // Without a provider, the dialog opens on the first section that lives here.
-        let open = if self.settings_jobs.admin.is_none() { Section::Remotes } else { self.settings.section };
-        self.settings_event(Event::Pick(open));
+        let section = if self.settings_jobs.admin.is_none() { Section::Remotes } else { Section::General };
+        self.settings_event(Event::Open(section));
+    }
+
+    /// Opens the app's own preferences, without a repository or provider connection.
+    pub fn open_app_settings(&mut self) {
+        self.settings_jobs.repo.clear();
+        self.settings_jobs.admin = None;
+        self.settings_jobs.not_connected = None;
+        self.settings_event(Event::Open(Section::Agents));
     }
 
     pub fn settings_do(&mut self, action: Action) {
@@ -86,6 +92,15 @@ impl App {
 
     /// Feeds the dialog's machine and carries out what it asks for.
     pub fn settings_event(&mut self, event: Event) {
+        if matches!(event, Event::Close) {
+            // Finish the queued writes against their original target before leaving the dialog.
+            if self.settings.writing.is_some() {
+                return;
+            }
+            self.settings_jobs.read.cancel();
+            self.settings_jobs.waiting.clear();
+            self.cancel_step_up();
+        }
         let provider = self.settings_jobs.provider();
         let picked = matches!(event, Event::Pick(_));
         for effect in super::step(&mut self.settings, event, provider) {
@@ -235,6 +250,8 @@ impl App {
 
     pub fn cancel_step_up(&mut self) {
         self.settings_jobs.cancel.store(true, Ordering::Relaxed);
+        self.settings_jobs.code.cancel();
+        self.settings_jobs.approved.cancel();
         self.settings.step_up = StepUp::None;
     }
 
