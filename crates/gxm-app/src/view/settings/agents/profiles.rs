@@ -42,7 +42,7 @@ pub(super) fn editor(s: &App, t: &Theme, agents: &Agents, h: Harness) -> Vec<El>
     let e = Editing { h, draft, typed, saved, checked, busy, catalog, env: &s.env };
     vec![
         parts::controls(vec![
-            text(format!("{} profiles", h.name())).font(ty::BODY_STRONG).color(t.ink).grow(1.0),
+            text(format!("{} profiles", h.name())).font(ty::TITLE).color(t.ink).grow(1.0),
             parts::button(t, "close-profiles", "Back to agents", Variant::Ghost, m.writing.is_none(), |s| {
                 s.settings.profile = ProfileDraft::default();
             }),

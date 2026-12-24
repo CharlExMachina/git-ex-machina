@@ -1,4 +1,4 @@
-//! Bringing your own agent harness: Settings › Agents finds the coding agents installed on this
+//! Bringing your own agent harness: App settings › Agents finds the coding agents installed on this
 //! computer (Claude Code, Codex), says why one can't be used yet, and keeps the one the person
 //! prefers; `gxm agents run` then streams a session in a folder to its end.
 
@@ -16,10 +16,6 @@ fn agents_world(w: &World) {
     gxm_world::fixtures::mockup(w);
 }
 
-fn agents_page() -> String {
-    keys::settings_section("Agents")
-}
-
 fn agent(id: &str) -> String {
     setting_item("agent", id)
 }
@@ -32,15 +28,18 @@ fn profile(name: &str) -> String {
 pub fn agents_settings() -> Journey {
     Journey::new(
         "agents_settings",
-        "Someone who codes with an agent opens Settings › Agents: with nothing installed it says how to add one; it explains why Claude Code isn't usable until they sign in; with Claude Code and Codex both ready they pick Codex, which the app remembers; they give Claude Code a model, add a work account in its own config folder, sign in to it from a terminal, switch to it, rename it and forget it; they point a Codex profile at a newer build, pick from its twelve models and efforts, and go back to Codex's defaults; and a run from the terminal streams Codex's session to its end.",
+        "Someone who codes with an agent opens App settings › Agents: with nothing installed it says how to add one; it explains why Claude Code isn't usable until they sign in; with Claude Code and Codex both ready they pick Codex, which the app remembers; they give Claude Code a model, add a work account in its own config folder, sign in to it from a terminal, switch to it, rename it and forget it; they point a Codex profile at a newer build, pick from its twelve models and efforts, and go back to Codex's defaults; and a run from the terminal streams Codex's session to its end.",
         agents_world,
     )
-    // The app opens on Work; the settings button sits beside the history's commit search.
-    .tap(keys::VIEW_HISTORY)
+    // App preferences live beside the account. They never inherit the selected repository.
+    .tap(keys::APP_SETTINGS)
+    .see_in(keys::SETTINGS_DIALOG, "App settings")
+    .see_in(keys::SETTINGS_DIALOG, "Agents")
+    .see_in(keys::SETTINGS_PAGE, "across all repositories")
+    .gone(keys::settings_section("General"))
+    .gone(keys::settings_section("Danger zone"))
+    .gone(keys::SETTINGS_NOTICE)
     // Nothing installed: the page says what an agent is for here and how to add one.
-    .tap(keys::SETTINGS)
-    .wait_for(keys::SETTINGS_DIALOG, "studio/atlas-web")
-    .tap(agents_page())
     .wait_for(keys::AGENTS_EMPTY, "No coding agent found")
     .see_in(keys::AGENTS_EMPTY, "npm install -g @anthropic-ai/claude-code")
     .see_in(keys::AGENTS_EMPTY, "npm install -g @openai/codex")
@@ -86,9 +85,9 @@ pub fn agents_settings() -> Journey {
     // Closed and opened again, the choice holds.
     .tap(keys::SETTINGS_CLOSE)
     .gone(keys::SETTINGS_DIALOG)
-    .tap(keys::SETTINGS)
-    .wait_for(keys::SETTINGS_DIALOG, "studio/atlas-web")
-    .tap(agents_page())
+    .tap(keys::VIEW_HISTORY)
+    .tap(keys::APP_SETTINGS)
+    .see_in(keys::SETTINGS_DIALOG, "App settings")
     .wait_for(agent("codex"), "Preferred")
     .mark("codex-preferred")
     .outside("signs out of the preferred account", |w| agents::codex(w, false))

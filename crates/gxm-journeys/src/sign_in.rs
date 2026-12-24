@@ -62,14 +62,17 @@ pub fn sign_in() -> Journey {
             (token, login) => Err(format!("token {token:?}, account {login:?}")),
         }
     })
+    .wait_for(keys::ACCOUNT_PHOTO, "ana-ruiz")
     .mark("signed-in")
     // The account control says who it is, and signs out.
     .tap(keys::ACCOUNT)
     .see_in(keys::SHEET, "Signed in to GitHub as ana-ruiz")
     .see_in(keys::SHEET, "Ana Ruiz")
+    .see_in(keys::ACCOUNT_DIALOG_PHOTO, "ana-ruiz")
     .mark("account")
     .tap(keys::SIGN_OUT)
     .wait_for(keys::ACCOUNT, "Sign in to GitHub")
+    .gone(keys::ACCOUNT_PHOTO)
     .gone(keys::SHEET)
     .wait_for(keys::PULL_NOTICE, "Sign in to GitHub to see pull requests.")
     .world_check("the token is gone", |w| match gxm_core::auth::token(w.env()) {
@@ -84,4 +87,17 @@ pub fn sign_in() -> Journey {
     .press(Press::ESCAPE)
     .gone(keys::SHEET)
     .see_in(keys::ACCOUNT, "Sign in to GitHub")
+    // A later sign-in without a photo keeps the initial in both places.
+    .outside("GitHub has no profile picture for this account", |w| {
+        w.hub().script("ViewerAvatar", Some(r#"{"data":{"viewer":{"login":"ana-ruiz","avatarUrl":null}}}"#));
+    })
+    .tap(keys::ACCOUNT)
+    .wait_for(keys::ACCOUNT, "ana-ruiz")
+    .wait_for(keys::PULL_REQUEST_ROW, "#131")
+    .gone(keys::ACCOUNT_PHOTO)
+    .see_in(keys::ACCOUNT, "A")
+    .tap(keys::ACCOUNT)
+    .gone(keys::ACCOUNT_DIALOG_PHOTO)
+    .see_in(keys::SHEET, "Ana Ruiz")
+    .mark("initial")
 }

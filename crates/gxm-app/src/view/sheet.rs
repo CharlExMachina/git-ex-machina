@@ -1,4 +1,4 @@
-//! A sheet over the window (Add, Init, Clone, Account, Update): a 460-wide panel raised over a dimmed window, with a
+//! A sheet over the window (Add, Init, Account, Update): a 460-wide panel raised over a dimmed window, with a
 //! title, what it's for, its fields, what went wrong, and Cancel beside the primary button.
 
 use rune::{El, col, el, row, text};
@@ -15,7 +15,7 @@ pub fn layer(s: &App, t: &Theme) -> Vec<El> {
     let (title, about, fields, phase, confirm) = match &s.sheet {
         Sheet::Closed => return Vec::new(),
         Sheet::Account(state) => {
-            let (title, about, body, footer) = super::account::sheet(t, state);
+            let (title, about, body, footer) = super::account::sheet(s, t, state);
             return panel(t, title, about, body, footer);
         }
         Sheet::Update { error } => {
@@ -51,35 +51,6 @@ pub fn layer(s: &App, t: &Theme) -> Vec<El> {
                 ("Create repository", keys::INIT_CONFIRM),
             )
         }
-        Sheet::Clone(phase) => (
-            "Clone a repository".to_owned(),
-            "Paste its URL from GitHub, GitLab or Bitbucket, or type owner/name for GitHub. It clones over SSH."
-                .to_owned(),
-            vec![
-                ui::field(
-                    t,
-                    &f.url,
-                    "Repository",
-                    "git@github.com:owner/name.git",
-                    keys::CLONE_URL,
-                    |s: &mut App| &mut s.fields.url,
-                    submit,
-                ),
-                ui::field_beside(
-                    t,
-                    &f.into,
-                    "Into",
-                    "~/code",
-                    keys::CLONE_INTO,
-                    |s: &mut App| &mut s.fields.into,
-                    submit,
-                    Some(choose(t, keys::CLONE_CHOOSE, phase)),
-                ),
-                plan(s, t, phase),
-            ],
-            phase,
-            ("Clone", keys::CLONE_CONFIRM),
-        ),
     };
     let mut body = fields;
     if let Phase::Editing { error: Some(e) } = phase {
@@ -141,13 +112,14 @@ fn choose(t: &Theme, key: &str, phase: &Phase) -> El {
     }
 }
 
-/// Cancel (it stops a clone that's running), then the primary button, held down while it works.
+/// Both actions wait for the current operation to finish.
 fn buttons(t: &Theme, phase: &Phase, (label, key): (&str, &str)) -> El {
     let working = !phase.editing();
     let cancel = ui::button(t, Variant::Secondary, None, "Cancel", None).key(keys::SHEET_CANCEL);
-    let cancel = match phase {
-        Phase::Cancelling => cancel.disabled(true).opacity(0.6),
-        _ => cancel.on_press(|s: &mut App| s.sheet_event(Event::Dismiss, None)),
+    let cancel = if working {
+        cancel.disabled(true).opacity(0.6)
+    } else {
+        cancel.on_press(|s: &mut App| s.sheet_event(Event::Dismiss, None))
     };
     let confirm = ui::button_in(t, Variant::Primary, None, label, None, working).key(key);
     let confirm = if working {
@@ -156,36 +128,6 @@ fn buttons(t: &Theme, phase: &Phase, (label, key): (&str, &str)) -> El {
         confirm.on_press_tx(|s: &mut App, tx| s.sheet_event(Event::Submit, Some(tx)))
     };
     row().w_full().gap(8.0).justify_end().child(cancel).child(confirm)
-}
-
-/// Where the clone comes from and where it lands, as the fields stand; git's progress while it
-/// runs.
-fn plan(s: &App, t: &Theme, phase: &Phase) -> El {
-    let line = |label: &str, value: String, ink| {
-        row()
-            .w_full()
-            .gap(8.0)
-            .child(text(label.to_owned()).font(ty::CAPTION).color(t.ink_faint).w(36.0))
-            .child(text(value).font(ty::MONO).color(ink).truncate().grow(1.0).min_w(0.0))
-    };
-    let mut box_ = col().key(keys::CLONE_PLAN).w_full().gap(2.0).padding(10.0).radius(size::RADIUS_SM).fill(t.canvas);
-    match sheet::plan(&s.env, &s.fields) {
-        Some((source, dest)) => {
-            box_ = box_.child(line("From", source.url, t.ink)).child(line("To", s.env.tilde(&dest), t.ink));
-        }
-        None => {
-            box_ = box_.child(text("Where it clones from and to shows here").font(ty::CAPTION).color(t.ink_faint));
-        }
-    }
-    if !phase.editing() {
-        let said = match (phase, &s.sheet_jobs.shown) {
-            (Phase::Cancelling, _) => "Cancelling…".to_owned(),
-            (_, Some(progress)) => progress.clone(),
-            (_, None) => "Connecting…".to_owned(),
-        };
-        box_ = box_.child(line("", said, t.ink_muted).mt(4.0));
-    }
-    box_
 }
 
 /// Init's fields: the name, where the repository lives, the README and the ignore list. A

@@ -173,10 +173,11 @@ pub fn work_queue() -> Journey {
     .see_in(keys::CHECKOUT_PICKER, "fade-merged")
     .see_in(keys::CHECKOUT_PICKER, "~/worktrees/atlas-web/fade-merged · ±3")
     .mark("picked")
-    // An agent works where git does: in the worktree picked.
-    .tap("agent-chat")
-    .see_in("agent-place", "~/worktrees/atlas-web/fade-merged")
-    .tap("agent-back")
+    // Neither the sidebar nor the former keyboard shortcut opens a standalone chat.
+    .gone("agent-chat")
+    .press(crate::Press { shift: true, ..crate::Press::cmd("a") })
+    .gone("agent-back")
+    .see_in(keys::CHECKOUT_PICKER, "fade-merged")
     .tap(keys::VIEW_HISTORY)
     .wait_for(keys::BRANCH_SUMMARY, "graph/fade-merged")
     .see_in(keys::INSPECTOR, "HEAD OF GRAPH/FADE-MERGED")

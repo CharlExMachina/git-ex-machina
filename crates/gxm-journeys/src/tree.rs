@@ -11,7 +11,7 @@ pub(crate) fn tree<S>(rt: &Runtime<S>, t: f64, dark: bool) -> Value {
     let elements: Vec<Value> = rt.elements().iter().map(element).collect();
     json!({
         "t": t,
-        "viewport": [gxm_app::SIZE.0, gxm_app::SIZE.1],
+        "viewport": rt.viewport,
         "dark_system": dark,
         "elements": elements,
     })

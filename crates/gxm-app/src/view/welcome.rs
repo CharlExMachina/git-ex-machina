@@ -20,7 +20,7 @@ pub fn screen(s: &App, t: &Theme) -> El {
         .on_press_tx(|s: &mut App, tx| s.sheet_event(Event::OpenAdd, Some(tx)));
     let clone = ui::button(t, Variant::Primary, Some(&icons::FETCH), "Clone repository", None)
         .key(keys::EMPTY_CLONE)
-        .on_press_tx(|s: &mut App, tx| s.sheet_event(Event::OpenClone, Some(tx)));
+        .on_press(App::open_clone);
     let ask = col()
         .key(keys::EMPTY_STATE)
         .center()
@@ -45,7 +45,7 @@ pub fn screen(s: &App, t: &Theme) -> El {
                 .center_y()
                 .child(corner(super::update::control(s, t)))
                 .child(row().grow(1.0).justify_center().child(super::account::control(s, t)))
-                .child(corner(None)),
+                .child(row().w(CORNER).justify_end().child(super::settings::app_button(s, t))),
         )
 }
 

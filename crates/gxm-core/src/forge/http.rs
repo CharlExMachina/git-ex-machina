@@ -38,6 +38,23 @@ fn download_agent() -> &'static ureq::Agent {
     })
 }
 
+/// Small public profile images only. Redirects must not bypass the host check.
+pub(super) fn avatar(url: &str) -> Option<Vec<u8>> {
+    let mut response = agent()
+        .get(url)
+        .header("Accept", "image/*")
+        .config()
+        .max_redirects(0)
+        .timeout_global(Some(Duration::from_secs(8)))
+        .build()
+        .call()
+        .ok()?;
+    if !response.status().is_success() {
+        return None;
+    }
+    response.body_mut().with_config().limit(1024 * 1024).read_to_vec().ok()
+}
+
 /// GETs `url` without a token, as GitHub's REST API answers anyone about a public repository,
 /// and reads the JSON answer.
 pub fn get_json(url: &str) -> Result<Value, ForgeError> {

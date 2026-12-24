@@ -9,6 +9,7 @@ use crate::{Journey, Press};
 pub fn all() -> Vec<Journey> {
     vec![
         get_started(),
+        crate::clone::clone_from_github(),
         crate::sign_in::sign_in(),
         first_look(),
         push_and_pull(),
@@ -21,7 +22,6 @@ pub fn all() -> Vec<Journey> {
         crate::update::update_app(),
         crate::agents::agents_settings(),
         crate::work::work_queue(),
-        crate::chat::agent_conversation(),
         crate::resolve::resolve_conflicts(),
     ]
 }
@@ -39,7 +39,7 @@ fn mockup_world(w: &World) {
 /// with LFS needs `git-lfs` installed, as CI's runners have it), and `~/code/field-notes` is on a
 /// `drafts` branch that was never pushed. `studio/site` is only on GitHub.
 fn first_run_world(w: &World) {
-    use gxm_world::fixtures::{ANA, KENJI, LEA};
+    use gxm_world::fixtures::{ANA, KENJI};
     use gxm_world::{days, hours};
     // A first run: not signed in to GitHub either.
     w.sign_out();
@@ -73,13 +73,7 @@ fn first_run_world(w: &World) {
     {
         std::fs::write(lantern.join(file), bytes).unwrap_or_else(|e| panic!("write {file}: {e}"));
     }
-    let site = w.repo("github.com", "studio", "site");
-    site.commit(KENJI, w.ago(days(20)), "Scaffold the site", &["index.html"]);
-    site.commit(LEA, w.ago(days(12)), "Add the pricing page", &["pricing.html"]);
-    site.commit(KENJI, w.ago(days(1)), "Publish the landing page", &["index.html"]);
-    site.push("main");
-    // Only GitHub has it: the working copy that built it goes.
-    std::fs::remove_dir_all(site.path()).unwrap_or_else(|e| panic!("remove site's working copy: {e}"));
+    crate::clone::remote_site(w);
 }
 
 /// Starting out: an empty workspace, a Godot project made a repository where it is and
@@ -108,6 +102,18 @@ pub fn get_started() -> Journey {
     // The band along the top is still the window's title bar.
     .moves_window(keys::TITLE_BAND)
     .mark("empty")
+    // App settings are available even with no repository or GitHub account.
+    .tap(keys::APP_SETTINGS)
+    .see_in(keys::SETTINGS_DIALOG, "App settings")
+    .wait_for(keys::AGENTS_EMPTY, "No coding agent found")
+    .gone(keys::settings_section("Remotes"))
+    .gone(keys::SETTINGS_NOTICE)
+    .press(Press::ESCAPE)
+    .gone(keys::SETTINGS_DIALOG)
+    .press(Press::cmd(","))
+    .see_in(keys::SETTINGS_DIALOG, "App settings")
+    .tap(keys::SETTINGS_CLOSE)
+    .gone(keys::SETTINGS_DIALOG)
     // Checking by hand says what it found: this is the latest.
     .tap(keys::UPDATE)
     .wait_for(keys::UPDATE, "Up to date: git-ex-machina 0.1.0 is the latest")
@@ -213,18 +219,21 @@ pub fn get_started() -> Journey {
     // Clone takes the URL as GitHub's page shows it, and clones over SSH beside the others.
     .tap(keys::ADD_REPO)
     .tap(keys::ADD_MENU_CLONE)
-    .see_in(keys::SHEET, "Clone a repository")
+    .see_in(keys::CLONE_WINDOW, "Clone a repository")
     .see_in(keys::CLONE_INTO, "~/code")
+    .gone(keys::SHEET)
+    .gone(keys::CLONE_REPOS)
     .type_text("https://github.com/studio/site")
     .see_in(keys::CLONE_PLAN, "git@github.com:studio/site.git")
     .see_in(keys::CLONE_PLAN, "~/code/site")
+    .moves_window(keys::CLONE_TOOLBAR)
     // Where it lands can be chosen too: picking a folder fills Into, and cloning waits.
     .tap(keys::CLONE_CHOOSE)
     .chooser_shows("Choose where to clone it", "code")
     .choose_folder("")
     .see_in(keys::CLONE_INTO, "~")
     .see_in(keys::CLONE_PLAN, "~/site")
-    .see_in(keys::SHEET, "Clone a repository")
+    .see_in(keys::CLONE_WINDOW, "Clone a repository")
     .tap(keys::CLONE_CHOOSE)
     .chooser_shows("Choose where to clone it", "")
     .choose_folder("code")
@@ -245,9 +254,14 @@ pub fn get_started() -> Journey {
     .tap(keys::ADD_MENU_CLONE)
     .type_text("git@github.com:studio/site.git")
     .tap(keys::CLONE_CONFIRM)
-    .wait_for(keys::SHEET_ERROR, "~/code/site already exists")
+    .wait_for(keys::CLONE_ERROR, "~/code/site already exists")
     .press(Press::ESCAPE)
-    .gone(keys::SHEET)
+    .gone(keys::CLONE_WINDOW)
+    // Escape also closes a fresh window with the URL field focused.
+    .tap(keys::ADD_REPO)
+    .tap(keys::ADD_MENU_CLONE)
+    .press(Press::ESCAPE)
+    .gone(keys::CLONE_WINDOW)
     // drafts was never pushed: Push publishes it to origin and tracks it there.
     .tap(keys::repo("field-notes"))
     .see_in(keys::BRANCH_SUMMARY, "drafts not pushed yet")

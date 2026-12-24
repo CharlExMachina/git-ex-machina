@@ -20,6 +20,11 @@ fn get_started() {
 }
 
 #[test]
+fn clone_from_github() {
+    journey("clone_from_github");
+}
+
+#[test]
 fn sign_in() {
     journey("sign_in");
 }
@@ -91,9 +96,4 @@ fn every_journey_is_tested() {
     for j in catalog::all() {
         assert!(tested.contains(&format!("fn {}()", j.name)), "journey {:?} has no test in tests/journeys.rs", j.name);
     }
-}
-
-#[test]
-fn agent_conversation() {
-    journey("agent_conversation");
 }

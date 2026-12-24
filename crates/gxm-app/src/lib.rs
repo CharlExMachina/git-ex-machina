@@ -5,7 +5,7 @@
 //! (journeys live in `gxm-journeys`, so this crate never links test scaffolding).
 
 pub mod account;
-pub mod chat;
+pub mod clone_window;
 pub mod icons;
 pub mod keys;
 pub mod load;
@@ -26,6 +26,7 @@ pub mod toast;
 pub mod ui;
 pub mod update;
 pub mod view;
+mod windows;
 pub mod work;
 
 use gxm_core::env::Env;
@@ -66,14 +67,13 @@ fn poll(s: &mut App, t: f64, tx: &mut Tx) -> bool {
         // A pull request's index can arrive after its commit was selected: read it now.
         s.prefetch_pull();
     }
-    let chats = s.land_chats(tx);
-    let sheet = s.land_sheet(tx) | s.land_tagged(tx);
+    let sheet = s.land_sheet(tx) | s.land_tagged(tx) | s.land_cloned(tx);
     let account = s.land_account(tx);
     let update = s.land_update(tx);
     let settings = s.land_settings();
     let work = s.land_work(tx) | s.land_resolve(tx);
     let toasts = s.toasts.tick(t, tx);
-    s.land() | landed | chats | pulled | sheet | account | update | settings | work | toasts
+    s.land() | landed | pulled | sheet | account | update | settings | work | toasts
 }
 
 fn on_key(s: &mut App, ev: &KeyEvent, tx: &mut Tx) -> bool {
@@ -82,11 +82,8 @@ fn on_key(s: &mut App, ev: &KeyEvent, tx: &mut Tx) -> bool {
     if !matches!(s.sheet, sheet::Sheet::Closed) || s.add_menu || s.settings.open {
         return false;
     }
-    if s.chats.current.is_some() {
-        return s.chat_key(ev, tx);
-    }
-    if ev.is_command('a') && ev.mods.shift {
-        s.open_chat();
+    if ev.is_command(',') {
+        s.open_app_settings();
         return true;
     }
     if shell::is_sidebar_toggle(ev) {
@@ -140,13 +137,15 @@ fn on_key(s: &mut App, ev: &KeyEvent, tx: &mut Tx) -> bool {
 }
 
 /// The app as both the window and headless runs build it: the main window, and beside it the
-/// tag window and the resolve-conflicts window, each hidden until it's opened.
+/// clone, tag and resolve windows, each created on demand.
 pub fn app() -> rune::App<App> {
     let mut app = main_app();
+    let clone = clone_window::add_to(&mut app);
     let link = tag_window::add_to(&mut app);
     let resolve = resolve_window::add_to(&mut app);
     app.init(move || {
         let mut s = init();
+        s.clone_link = clone;
         s.tag_link = link;
         s.resolve_link = resolve;
         s
@@ -181,8 +180,7 @@ fn quit_on_signal(quit: impl FnOnce() + Send + 'static) -> std::io::Result<()> {
     Ok(())
 }
 
-/// The main window alone, as journeys drive it (beside a tag window and a resolve window of
-/// their own).
+/// The main window alone, as journeys drive it alongside their secondary windows.
 pub fn main_app() -> rune::App<App> {
     rune::App::new(AppSpec {
         poll: Some(poll),
@@ -190,7 +188,7 @@ pub fn main_app() -> rune::App<App> {
             s.ops.set_waker(waker.clone());
             s.pulls.set_waker(&waker);
             s.sheet_jobs.set_waker(waker.clone());
-            s.chats.set_waker(waker.clone());
+            s.clone_link.done.set_waker(waker.clone());
             s.tag_link.done.set_waker(waker.clone());
             s.resolve_link.notes.set_waker(waker.clone());
             s.account_jobs.set_waker(waker.clone());
@@ -207,8 +205,8 @@ pub fn main_app() -> rune::App<App> {
     })
     .chrome(CHROME)
     .font_smoothing(FONT_SMOOTHING)
-    .on_close(chat::shutdown)
-    .on_quit(chat::shutdown)
+    .on_close(|s, _| s.settings_jobs.probes.cancel())
+    .on_quit(|s, _| s.settings_jobs.probes.cancel())
 }
 
 #[test]

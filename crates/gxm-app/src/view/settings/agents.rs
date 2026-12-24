@@ -23,10 +23,9 @@ pub fn agents(s: &App, t: &Theme) -> Vec<El> {
         return profiles::editor(s, t, a, harness);
     }
     let checking = m.reading.contains(&What::Agents);
-    let mut out = vec![parts::note(
-        t,
-        "Run your installed coding agent in a pull request’s worktree. Sign in through the agent’s own CLI. Your choice applies to every repository.",
-    )];
+    let mut out = vec![col().w_full().gap(6.0)
+        .child(text("Agents").key(keys::settings_section("Agents")).font(ty::TITLE).color(t.ink))
+        .child(parts::note(t, "Choose a coding agent for conflict resolution across all repositories. Sign in through the agent’s CLI."))];
     if a.statuses.iter().all(|h| !h.installed() && a.settings.active(h.harness).binary.is_none()) {
         out.push(empty(t));
         out.push(parts::controls(

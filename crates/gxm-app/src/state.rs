@@ -44,22 +44,23 @@ pub struct App {
     pub mode: Mode,
     /// Where a field's edits land once what it edited is gone (a comment kept a moment ago).
     pub scratch: TextEdit,
-    /// Add or Clone, over the window.
+    /// The sheet over the main window.
     pub sheet: Sheet,
     pub fields: Fields,
     pub sheet_jobs: SheetJobs,
-    pub chats: crate::chat::Desk,
+    /// Opens the clone window and receives completed working copies.
+    pub clone_link: crate::clone_window::CloneLink,
     /// The tag window: opening it on a commit, and hearing what it tagged.
     pub tag_link: crate::tag_window::TagLink,
     /// Who's signed in to GitHub; None when no one is.
-    pub account: Option<gxm_core::forge::model::User>,
+    pub account: Option<std::sync::Arc<gxm_core::forge::account::GitHubAccount>>,
     pub account_jobs: AccountJobs,
     /// The sidebar's + menu (Add, Clone) is open.
     pub add_menu: bool,
     /// A newer release, from offered to restarted into.
     pub update: Update,
     pub update_jobs: UpdateJobs,
-    /// The repository settings dialog, and its work off the UI thread.
+    /// The app or repository settings dialog, and its work off the UI thread.
     pub settings: crate::settings::Model,
     pub settings_jobs: crate::settings::Jobs,
     /// What just happened, in the window's corner for a moment.
@@ -225,7 +226,7 @@ impl App {
             sheet: Sheet::Closed,
             fields: Fields::default(),
             sheet_jobs: SheetJobs::default(),
-            chats: crate::chat::Desk::default(),
+            clone_link: crate::clone_window::CloneLink::default(),
             tag_link: crate::tag_window::TagLink::default(),
             account: None,
             account_jobs: AccountJobs::new(env_token),
@@ -269,8 +270,7 @@ impl App {
 
     /// A read, a write or a provider call is in flight: what's on screen may be about to change.
     pub fn busy(&self) -> bool {
-        self.chats.busy()
-            || self.loads.busy()
+        self.loads.busy()
             || self.pulls.busy()
             || self.account_jobs.reading()
             || self.update_jobs.checking()

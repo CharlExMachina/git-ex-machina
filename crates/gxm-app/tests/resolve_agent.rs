@@ -6,8 +6,7 @@
 use std::time::{Duration, Instant};
 
 use gxm_app::keys;
-use gxm_app::resolve_window::{self, AgentAt, Note, Opening, ResolveLink, ResolveWindow};
-use gxm_app::state::App;
+use gxm_app::resolve_window::{self, Note, Opening, ResolveLink, ResolveWindow};
 use gxm_core::harness::{self, Harness};
 use gxm_core::resolve::flow::Agent;
 use gxm_core::resolve::{Event, Phase, Target};
@@ -46,7 +45,7 @@ impl Opened {
         link.open.post(Box::new(Opening { env: w.env().clone(), target: target.clone(), origin: None }));
         let mut o = Opened { w, target, link, rt, notes: Vec::new() };
         o.until("the merge", |s| s.flow.phase == Phase::Resolving);
-        o.until("the look for an agent", |s| s.solver.chat.as_ref().is_some_and(|c| !c.jobs.busy()));
+        o.until("the look for an agent", |s| !s.solver.busy());
         o
     }
 
@@ -133,7 +132,7 @@ fn an_agent_that_cant_be_used_says_why_and_none_is_put_in_its_place() {
     harness::prefer(o.w.env(), Harness::Codex).unwrap();
     o.rt.state.look_for_agent();
     o.ask("Claude Code");
-    assert_eq!(o.said(), "Claude Code couldn't start: Settings › Agents has Codex now. Ask again to use it.");
+    assert_eq!(o.said(), "Claude Code couldn't start: App settings › Agents has Codex now. Ask again to use it.");
     o.until("the look after it", |s| !s.busy());
     assert_eq!(o.button(), "Ask Codex to solve 4 conflicts");
 }
@@ -143,65 +142,9 @@ fn a_question_asked_with_the_window_closed_reaches_the_main_window() {
     let mut o = Opened::new(agents::claude_resolver);
     o.ask("Claude Code");
     o.rt.state.send(Event::Close, None);
-    o.until("its question", |s| s.solver.asking().is_some());
+    o.until("its question", |s| s.solver.asking());
     let asks = Note::Asks("The agent resolving #118's conflicts needs your answer".to_owned());
     assert!(o.notes.contains(&asks), "{:?}", o.notes);
     let waiting = o.notes.iter().any(|n| matches!(n, Note::Agent(Some(at)) if at.asking));
     assert!(waiting, "its worktree is marked: {:?}", o.notes);
-}
-
-#[test]
-fn one_agent_at_a_time_works_in_a_worktree() {
-    let w = World::new();
-    let m = gxm_world::fixtures::mockup(&w);
-    agents::claude(&w, true, agents::Agent::Lingers);
-    let here = gxm_world::fixtures::worktrees_dir(&w).join("avatar-loading");
-    let mut rt = gxm_app::main_app().headless_runtime(gxm_app::SIZE, rune::Env::default());
-    rt.state = App::new(w.env().clone());
-    let until = |rt: &mut Runtime<App>, what: &str, done: &dyn Fn(&App) -> bool| {
-        let started = Instant::now();
-        while !done(&rt.state) {
-            assert!(started.elapsed() < Duration::from_secs(20), "{what}");
-            rt.frame(1.0 / 60.0);
-            std::thread::sleep(Duration::from_millis(1));
-        }
-    };
-    let ready = |s: &App| s.chats.active().is_some_and(gxm_app::chat::Chat::ready);
-    // Agent chat waits while the resolve window's agent has the worktree, and only there.
-    rt.state.chat_in(here.clone());
-    until(&mut rt, "the chat", &ready);
-    let note = |at| rt.state.resolve_link.notes.post(Note::Agent(at));
-    note(Some(AgentAt { worktree: here.clone(), asking: false }));
-    until(&mut rt, "the resolve window's agent", &|s| s.agent_at.is_some());
-    let problem = rt.state.chats.active().and_then(|c| c.problem()).unwrap_or_default().to_owned();
-    assert!(problem.contains("resolving conflicts here"), "{problem:?}");
-    rt.state.chat_in(m.atlas_web);
-    until(&mut rt, "the chat beside it", &ready);
-    rt.state.chat_in(here.clone());
-    assert!(!ready(&rt.state), "opened again, it still waits");
-    rt.state.resolve_link.notes.post(Note::Agent(None));
-    until(&mut rt, "its end", &ready);
-    // And the resolve window isn't opened where Agent chat's agent is at work.
-    let element = |rt: &Runtime<App>, key: &str| rt.elements().into_iter().find(|e| e.key.as_deref() == Some(key));
-    let back = |rt: &mut Runtime<App>| {
-        let [x, y, w, h] = element(rt, "agent-back").unwrap().rect;
-        let at = (x + w / 2.0, y + h / 2.0);
-        rt.pointer_move(at.0, at.1);
-        rt.pointer_down(at.0, at.1);
-        rt.pointer_up(at.0, at.1);
-        rt.frame(1.0 / 60.0);
-    };
-    let button = |rt: &Runtime<App>| element(rt, &keys::work_action("atlas-web", 118)).and_then(|e| e.help);
-    back(&mut rt);
-    until(&mut rt, "the work", &|s| s.work_rows().iter().any(|r| r.work.push_target(118).is_ok()));
-    let offer = "Merge main into perf/avatar-loading in its worktree, and resolve every conflict";
-    assert_eq!(button(&rt).as_deref(), Some(offer));
-    rt.state.chat_in(here);
-    until(&mut rt, "the chat, to send", &ready);
-    let chat = rt.state.chats.active_mut().unwrap();
-    chat.flow.prompt = rune::TextEdit::new("Look around.");
-    chat.input(gxm_app::chat::Input::Send);
-    back(&mut rt);
-    let why = "Agent chat is at work in avatar-loading. Let it finish, or stop it, first.";
-    assert_eq!(button(&rt).as_deref(), Some(why));
 }

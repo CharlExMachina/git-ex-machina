@@ -441,7 +441,7 @@ impl App {
     }
 
     /// Makes `path` (one of the selected repository's checkouts, or None for the one the
-    /// sidebar lists) what Fetch, Pull, Push, History and Agent chat act on.
+    /// sidebar lists) what Fetch, Pull, Push and History act on.
     pub fn pick_checkout(&mut self, path: Option<PathBuf>) {
         self.checkout_menu = false;
         let path = path.filter(|p| !self.repo().is_some_and(|r| r.summary.path == *p || r.summary.worktree == *p));

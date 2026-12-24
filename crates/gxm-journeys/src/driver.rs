@@ -1,7 +1,6 @@
-//! The windows a journey drives, as the runner holds them: the main window, and the tag and
-//! resolve windows that come in front of it; what moves their clocks, what's on screen, and how
-//! a person's pointer and wheel reach them.
+//! The windows a journey drives and how a person's pointer and wheel reach them.
 
+use gxm_app::clone_window::{self, CloneWindow};
 use gxm_app::resolve_window::{self, ResolveWindow};
 use gxm_app::state::App;
 use gxm_app::tag_window::{self, TagWindow};
@@ -25,17 +24,20 @@ pub(crate) const WHEEL: f32 = 60.0;
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Front {
     Main,
+    Clone,
     Tag,
     Resolve,
 }
 
 pub(crate) struct Driver {
     pub(crate) rt: Runtime<App>,
+    pub(crate) cloning: Runtime<CloneWindow>,
     /// The tag window, in front of the main one while it shows.
     pub(crate) tag: Runtime<TagWindow>,
     /// The resolve-conflicts window, in front of the main one while it shows.
     pub(crate) resolve: Runtime<ResolveWindow>,
     pub(crate) painter: crate::paint::Painter,
+    pub(crate) clone_painter: Option<crate::paint::Painter>,
     pub(crate) tag_painter: Option<crate::paint::Painter>,
     pub(crate) resolve_painter: Option<crate::paint::Painter>,
     /// Another window has shown: the video records every window, as a screen recording would.
@@ -54,9 +56,11 @@ pub(crate) struct Driver {
 }
 
 impl Driver {
-    /// The window in front, with the keyboard: the tag or resolve window while one shows.
+    /// The window in front, with the keyboard.
     pub(crate) fn front(&self) -> Front {
-        if self.tag.state.shown {
+        if self.cloning.state.shown {
+            Front::Clone
+        } else if self.tag.state.shown {
             Front::Tag
         } else if self.resolve.state.shown {
             Front::Resolve
@@ -68,6 +72,7 @@ impl Driver {
     /// The window in front: where input goes and what expectations look at.
     pub(crate) fn win(&self) -> &dyn Window {
         match self.front() {
+            Front::Clone => &self.cloning,
             Front::Tag => &self.tag,
             Front::Resolve => &self.resolve,
             Front::Main => &self.rt,
@@ -76,6 +81,7 @@ impl Driver {
 
     pub(crate) fn win_mut(&mut self) -> &mut dyn Window {
         match self.front() {
+            Front::Clone => &mut self.cloning,
             Front::Tag => &mut self.tag,
             Front::Resolve => &mut self.resolve,
             Front::Main => &mut self.rt,
@@ -87,6 +93,7 @@ impl Driver {
     pub(crate) fn origin(&self) -> (f32, f32) {
         let (w, h) = match self.front() {
             Front::Main => return (0.0, 0.0),
+            Front::Clone => self.cloning.viewport,
             Front::Tag => self.tag.viewport,
             Front::Resolve => self.resolve.viewport,
         };
@@ -96,6 +103,8 @@ impl Driver {
     /// Any window is waiting on work off the UI thread, or on another.
     pub(crate) fn busy(&self) -> bool {
         self.rt.state.busy()
+            || self.cloning.state.busy()
+            || self.rt.state.clone_link.done.pending()
             || self.tag.state.busy()
             || self.resolve.state.busy()
             || self.rt.state.tag_link.done.pending()
@@ -108,6 +117,12 @@ impl Driver {
         let origin = self.origin();
         match self.front() {
             Front::Main => {}
+            Front::Clone => {
+                let window = &mut self.cloning;
+                let painter =
+                    self.clone_painter.get_or_insert_with(|| crate::paint::Painter::new(window, clone_window::SIZE));
+                pixels.composite(&painter.paint(window), origin);
+            }
             Front::Tag => {
                 let tag = &mut self.tag;
                 let painter = self.tag_painter.get_or_insert_with(|| crate::paint::Painter::new(tag, tag_window::SIZE));
@@ -130,14 +145,16 @@ impl Driver {
         while self.now + DT / 2.0 < t {
             let frames = if std::mem::take(&mut first) { 1 } else { self.frames_until(t) };
             let dt = frames as f64 * DT;
+            let cloning = self.cloning.frame(dt);
             let tag = self.tag.frame(dt);
             let resolve = self.resolve.frame(dt);
-            self.animating = self.rt.frame(dt) | tag | resolve;
+            self.animating = self.rt.frame(dt) | tag | resolve | cloning;
             self.now += dt;
             self.opened.extend(self.rt.take_url_requests());
+            self.opened.extend(self.cloning.take_url_requests());
             self.opened.extend(self.tag.take_url_requests());
             self.opened.extend(self.resolve.take_url_requests());
-            self.windows |= self.tag.state.shown || self.resolve.state.shown;
+            self.windows |= self.cloning.state.shown || self.tag.state.shown || self.resolve.state.shown;
         }
     }
 
@@ -153,6 +170,7 @@ impl Driver {
         let left = ((t - self.now) / DT).round();
         let wake = [
             self.rt.wake_deadline().map(|at| at - self.rt.clock),
+            self.cloning.wake_deadline().map(|at| at - self.cloning.clock),
             self.tag.wake_deadline().map(|at| at - self.tag.clock),
             self.resolve.wake_deadline().map(|at| at - self.resolve.clock),
         ]

@@ -103,7 +103,7 @@ pub const EMPTY_STATE: &str = "empty-state";
 /// The empty workspace's own Add and Clone buttons.
 pub const EMPTY_ADD: &str = "empty-add";
 pub const EMPTY_CLONE: &str = "empty-clone";
-/// The sheet over the window (Add, Clone), and what it says went wrong.
+/// The sheet over the window (Add, Init), and what it says went wrong.
 pub const SHEET: &str = "sheet";
 pub const SHEET_ERROR: &str = "sheet-error";
 pub const SHEET_CANCEL: &str = "sheet-cancel";
@@ -111,6 +111,16 @@ pub const ADD_PATH: &str = "add-path";
 /// Add's Choose…: the folder, picked in the system's folder chooser.
 pub const ADD_CHOOSE: &str = "add-choose";
 pub const ADD_CONFIRM: &str = "add-confirm";
+/// Cloning in a separate window.
+pub const CLONE_WINDOW: &str = "clone-window";
+pub const CLONE_TOOLBAR: &str = "clone-toolbar";
+pub const CLONE_REPOS: &str = "clone-repositories";
+pub const CLONE_MANUAL: &str = "clone-manual";
+pub const CLONE_GITHUB: &str = "clone-github";
+pub const CLONE_RETRY: &str = "clone-retry";
+pub const CLONE_ERROR: &str = "clone-error";
+pub const CLONE_CANCEL: &str = "clone-cancel";
+pub const CLONE_PROGRESS: &str = "clone-progress";
 pub const CLONE_URL: &str = "clone-url";
 pub const CLONE_INTO: &str = "clone-into";
 /// Clone's Choose…: where it clones into, picked in the system's folder chooser.
@@ -130,6 +140,8 @@ pub const INIT_CONFIRM: &str = "init-confirm";
 
 /// The sidebar's account control: who's signed in to GitHub, or Sign in.
 pub const ACCOUNT: &str = "account";
+pub const ACCOUNT_PHOTO: &str = "account-photo";
+pub const ACCOUNT_DIALOG_PHOTO: &str = "account-dialog-photo";
 /// The one-time code a sign-in shows, and the sheet's buttons.
 pub const SIGNIN_CODE: &str = "signin-code";
 pub const SIGNIN_COPY: &str = "signin-copy";
@@ -253,6 +265,9 @@ pub fn pull_commit(short: &str) -> String {
 /// Back to every commit's changes in the cockpit.
 pub const PULL_COMMITS_ALL: &str = "pull-commits-all";
 
+// Application settings are available even with no repository.
+pub const APP_SETTINGS: &str = "app-settings";
+
 // Repository settings.
 /// The history header's button that opens them.
 pub const SETTINGS: &str = "settings";
@@ -264,7 +279,7 @@ pub const SETTINGS_STATUS: &str = "settings-status";
 pub const SETTINGS_NOTICE: &str = "settings-notice";
 /// The section's content.
 pub const SETTINGS_PAGE: &str = "settings-page";
-/// Settings › Agents with no agent harness installed: how to add one.
+/// App settings › Agents with no agent harness installed: how to add one.
 pub const AGENTS_EMPTY: &str = "agents-empty";
 /// An agent profile's account in its editor: whether it's signed in, and the provider's own
 /// sign-in command for it.

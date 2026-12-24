@@ -14,8 +14,8 @@ use gxm_core::resolve::{Conflict, Effect, Event, Flow, Target, flow};
 use rune::{AppSpec, Key, KeyEvent, Latest, TextEdit, Tx, Waker, WindowHandle};
 
 use crate::resolve_agent::Solver;
-use crate::tag_window::Mailbox;
 use crate::theme;
+use crate::windows::Mailbox;
 
 /// The window's key among the app's windows (`--window resolve` selects it headless).
 pub const KEY: &str = "resolve";
@@ -237,21 +237,18 @@ pub fn app(link: ResolveLink) -> rune::App<ResolveWindow> {
             s.look_for_agent();
         }
     })
-    // Its process goes with the app, as Agent chat's do.
+    // Stop the agent even if its window is closed when the app quits.
     .on_quit(|s, _| s.solver = Solver::default())
     .chrome(crate::CHROME)
     .font_smoothing(crate::FONT_SMOOTHING)
 }
 
-/// The window, added to `main` hidden: it shows when the main window opens it on a pull
+/// The window, added to `main` on demand: it shows when the main window opens it on a pull
 /// request. Returns the link the main window's state keeps.
 pub fn add_to<S: 'static>(main: &mut rune::App<S>) -> ResolveLink {
     let link = ResolveLink::default();
     let window = app(link.clone()).on_close(|s: &mut ResolveWindow, _| s.send(Event::Close, None));
-    let hidden = rune::WindowOptions { visible: false, min_size: Some(MIN_SIZE), ..Default::default() };
-    let spec = rune::WindowSpec::from_app(KEY, window).options(hidden);
-    let (_, handle) = main.window(spec);
-    link.window.get_or_init(|| handle);
+    link.window.get_or_init(|| crate::windows::on_demand(main, KEY, window));
     link
 }
 
@@ -287,10 +284,7 @@ impl crate::state::App {
                     self.read_work();
                     self.reload_repo();
                 }
-                Note::Agent(at) => {
-                    self.agent_at.clone_from(at);
-                    self.hold_chats();
-                }
+                Note::Agent(at) => self.agent_at.clone_from(at),
                 Note::Asks(said) => self.toasts.show(said, tx),
             }
         }

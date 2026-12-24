@@ -45,6 +45,25 @@ fn follow_pushes(s: &mut State) {
 
 pub(super) fn answer(s: &mut State, body: &str) -> Value {
     let Ok(req) = serde_json::from_str::<Value>(body) else { return error("Problems parsing JSON") };
+    if req["operationName"] == "ViewerAvatar" {
+        let viewer = json!({ "login": s.viewer.login, "avatarUrl": format!("{}/avatar.png", s.url) });
+        return json!({ "data": { "viewer": viewer } });
+    }
+    if req["operationName"] == "CloneRepositories" {
+        // Short pages exercise the real cursor loop even in small worlds.
+        let start = req["variables"]["after"].as_str().and_then(|n| n.parse().ok()).unwrap_or(0);
+        let nodes: Vec<_> = s
+            .accessible
+            .iter()
+            .skip(start)
+            .take(2)
+            .map(|(name, private)| json!({"nameWithOwner": name, "isPrivate": private}))
+            .collect();
+        let end = start + nodes.len();
+        let page = json!({"hasNextPage": end < s.accessible.len(), "endCursor": end.to_string()});
+        let repos = json!({"nodes": nodes, "pageInfo": page});
+        return json!({"data": {"viewer": {"login": s.viewer.login, "repositories": repos}}});
+    }
     follow_pushes(s);
     let vars = &req["variables"];
     let str_var = |k: &str| vars[k].as_str().unwrap_or_default().to_owned();

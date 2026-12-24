@@ -1,4 +1,4 @@
-//! The options `gxm agents run` and `chat` take, read strictly: an unknown or misplaced flag is
+//! The options `gxm agents run` takes, read strictly: an unknown or misplaced flag is
 //! an error, never part of the prompt, and never more access than was asked for.
 
 use std::path::{Path, PathBuf};
@@ -120,7 +120,7 @@ pub fn named(name: &str) -> Result<Harness, String> {
     })
 }
 
-pub fn runtime_mode(id: &str) -> Result<RuntimeMode, String> {
+fn runtime_mode(id: &str) -> Result<RuntimeMode, String> {
     RuntimeMode::ALL.into_iter().find(|m| m.id() == id).ok_or_else(|| {
         let ids: Vec<&str> = RuntimeMode::ALL.iter().map(|m| m.id()).collect();
         format!("no mode named {id:?} ({})", ids.join(", "))

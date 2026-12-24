@@ -4,7 +4,7 @@
 
 use gxm_core::work::rules;
 use gxm_core::work::{Item, Staleness, Tone};
-use rune::{El, col, icon, row, text};
+use rune::{El, ScrollSpec, col, icon, row, text};
 
 use super::bar;
 use crate::icons;
@@ -50,7 +50,7 @@ pub fn sidebar(s: &App, t: &Theme) -> El {
         )
         .grow(1.0),
     );
-    let mut list = col().w_full().grow(1.0).min_h(0.0).child(top).child(filter);
+    let mut list = col().w_full();
     if s.view == View::Work {
         list = list
             .child(row().pt(18.0).px(16.0).pb(8.0).child(ui::label(t, "Everywhere")))
@@ -84,8 +84,10 @@ pub fn sidebar(s: &App, t: &Theme) -> El {
         .fill(t.chrome)
         .border_sides([0.0, 1.0, 0.0, 0.0], t.line)
         .border_layout()
-        .child(list)
-        .child(super::chat::entry(s, t))
+        .child(top)
+        .child(filter)
+        .child(col().w_full().grow(1.0).min_h(0.0).scroll(ScrollSpec { stick_bottom: false }).child(list))
+        .child(row().px(12.0).py(8.0).child(super::settings::app_button(s, t)))
         .child(footer)
 }
 
@@ -273,12 +275,9 @@ pub fn add_menu(t: &Theme) -> Vec<El> {
             ),
         )
         .child(
-            item(&icons::FETCH, "Clone repository…", "From its URL, over SSH").key(keys::ADD_MENU_CLONE).on_press_tx(
-                |s: &mut App, tx| {
-                    s.add_menu = false;
-                    s.sheet_event(Event::OpenClone, Some(tx));
-                },
-            ),
+            item(&icons::FETCH, "Clone repository…", "From GitHub or a URL")
+                .key(keys::ADD_MENU_CLONE)
+                .on_press(App::open_clone),
         );
     for sh in t.shadow_overlay() {
         menu = menu.box_shadow(sh);
