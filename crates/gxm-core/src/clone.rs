@@ -1,9 +1,10 @@
 //! Cloning: what a person pastes (a provider's page, an SSH URL, `owner/name`), the URL that
 //! becomes `origin`, and `git clone` with its progress.
 //!
-//! SSH is the default: an HTTPS URL on GitHub, GitLab or Bitbucket clones over SSH. SSH URLs
-//! stay exactly as typed (an `ssh` config alias picks the key), and so do HTTPS URLs on other
-//! hosts, where SSH may not be set up.
+//! HTTPS is the default: it needs no setup, and a GitHub sign-in opens private repositories
+//! (see [`crate::auth::git_credential`]). A URL is cloned over the protocol it names. SSH URLs
+//! stay exactly as typed (an `ssh` config alias picks the key), and so do URLs on hosts we
+//! don't know. [`Source::with_transport`] switches a repository on GitHub, GitLab or Bitbucket.
 
 use std::fmt;
 use std::io::Read as _;
@@ -16,12 +17,63 @@ use crate::env::Env;
 use crate::git::{self, GitError};
 use crate::remote::{Protocol, Provider, Remote};
 
+/// How git reaches a repository a provider serves both ways.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Transport {
+    #[default]
+    Https,
+    Ssh,
+}
+
 /// What to clone.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Source {
     /// The URL git clones from, and `origin` from then on.
     pub url: String,
     pub remote: Remote,
+}
+
+impl Source {
+    fn at(url: String) -> Option<Source> {
+        Remote::parse(&url).map(|remote| Source { url, remote })
+    }
+
+    /// Which way `url` goes, or None for a repository on this computer.
+    pub fn transport(&self) -> Option<Transport> {
+        match self.remote.protocol {
+            Protocol::Https => Some(Transport::Https),
+            Protocol::Ssh => Some(Transport::Ssh),
+            Protocol::File => None,
+        }
+    }
+
+    /// Whether the same repository's other URL follows from this one. It doesn't when the URL
+    /// says more than the repository (a port, a user, an `ssh` config alias), nor on a host
+    /// whose addresses we don't know.
+    pub fn can_switch_transport(&self) -> bool {
+        let r = &self.remote;
+        let host = r.host.to_ascii_lowercase();
+        let serves_both = match r.provider {
+            Provider::GitHub => host == "github.com",
+            Provider::Bitbucket => host == "bitbucket.org",
+            // Self-hosted GitLab serves both too; `gitlab` and `gitlab.com-work` are aliases.
+            Provider::GitLab => host.contains('.') && !host.starts_with("gitlab.com-"),
+            Provider::Other => false,
+        };
+        serves_both && r.protocol != Protocol::File && (self.url == r.https_url() || self.url == r.ssh_url())
+    }
+
+    /// The same repository over `transport`, or unchanged when it can't be switched.
+    pub fn with_transport(&self, transport: Transport) -> Source {
+        if !self.can_switch_transport() {
+            return self.clone();
+        }
+        let (protocol, url) = match transport {
+            Transport::Https => (Protocol::Https, self.remote.https_url()),
+            Transport::Ssh => (Protocol::Ssh, self.remote.ssh_url()),
+        };
+        Source { url, remote: Remote { protocol, ..self.remote.clone() } }
+    }
 }
 
 /// What `typed` asks to clone, or None when it isn't a repository URL.
@@ -31,32 +83,33 @@ pub struct Source {
 pub fn source(typed: &str) -> Option<Source> {
     let typed = typed.trim().trim_end_matches('/');
     let scp = typed.split_once(':').is_some_and(|(a, _)| !a.contains('/'));
-    let url = if typed.contains("://") || scp {
-        typed.to_owned()
+    if typed.contains("://") || scp {
+        Source::at(repository_url(typed))
     } else if typed.split('/').next().is_some_and(|host| host.contains('.')) {
-        format!("https://{typed}")
+        Source::at(repository_url(&format!("https://{typed}")))
     } else {
         match typed.split('/').collect::<Vec<_>>().as_slice() {
             [owner, name] if !owner.is_empty() && !name.is_empty() => {
-                format!("git@github.com:{owner}/{}.git", name.trim_end_matches(".git"))
+                github(&format!("{owner}/{}", name.trim_end_matches(".git")), Transport::default())
             }
-            _ => return None,
+            _ => None,
         }
-    };
-    let remote = Remote::parse(&repository_page(&url))?;
-    let url = match (remote.protocol, remote.provider) {
-        (Protocol::Https, Provider::GitHub | Provider::GitLab | Provider::Bitbucket) => remote.ssh_url(),
-        _ => url,
-    };
-    Some(Source { url, remote })
+    }
 }
 
-/// A provider's HTTPS page trimmed to its repository: GitHub and Bitbucket pages go
-/// `owner/name/…`, GitLab's `group/…/name/-/…`.
-fn repository_page(url: &str) -> String {
-    let Some(rest) = url.strip_prefix("https://").or_else(|| url.strip_prefix("http://")) else {
-        return url.to_owned();
-    };
+/// The GitHub repository `full_name` (`studio/site`) over `transport`.
+pub fn github(full_name: &str, transport: Transport) -> Option<Source> {
+    Source::at(match transport {
+        Transport::Https => format!("https://github.com/{full_name}.git"),
+        Transport::Ssh => format!("git@github.com:{full_name}.git"),
+    })
+}
+
+/// A provider's web page trimmed to its repository: GitHub and Bitbucket pages go
+/// `owner/name/…`, GitLab's `group/…/name/-/…`. Over HTTPS it ends in `.git`, as the provider
+/// writes it. Any other URL is already the repository's.
+fn repository_url(url: &str) -> String {
+    let Some((scheme @ ("https" | "http"), rest)) = url.split_once("://") else { return url.to_owned() };
     let Some((host, path)) = rest.split_once('/') else { return url.to_owned() };
     let segments: Vec<&str> = path.split(['?', '#']).next().unwrap_or("").split('/').collect();
     let keep = match Provider::from_host(host) {
@@ -64,7 +117,9 @@ fn repository_page(url: &str) -> String {
         Provider::GitLab => segments.iter().position(|s| *s == "-").unwrap_or(segments.len()),
         Provider::Other => return url.to_owned(),
     };
-    format!("https://{host}/{}", segments[..keep].join("/"))
+    let repository = segments[..keep].join("/");
+    let git = if scheme == "https" && !repository.ends_with(".git") { ".git" } else { "" };
+    format!("{scheme}://{host}/{repository}{git}")
 }
 
 /// Where cloning `source` into the folder `into` puts it.
@@ -194,31 +249,94 @@ mod tests {
     }
 
     #[test]
-    fn what_people_paste_clones_over_ssh() {
-        let ssh = Some("git@github.com:studio/site.git".to_owned());
-        assert_eq!(url("https://github.com/studio/site"), ssh);
-        assert_eq!(url("https://github.com/studio/site.git"), ssh);
-        assert_eq!(url("https://github.com/studio/site/tree/main/src?tab=readme#top"), ssh, "a deeper page");
-        assert_eq!(url("github.com/studio/site"), ssh, "the address bar without https://");
-        assert_eq!(url("studio/site"), ssh, "owner/name is on GitHub");
-        assert_eq!(url("git@github.com:studio/site.git"), ssh);
+    fn what_people_paste_clones_over_the_protocol_it_names() {
+        let https = Some("https://github.com/studio/site.git".to_owned());
+        assert_eq!(url("https://github.com/studio/site"), https);
+        assert_eq!(url("https://github.com/studio/site.git"), https);
+        assert_eq!(url(" https://github.com/studio/site/ "), https);
+        assert_eq!(url("https://github.com/studio/site/tree/main/src?tab=readme#top"), https, "a deeper page");
+        assert_eq!(url("https://github.com/studio/site?tab=readme"), https);
+        assert_eq!(url("github.com/studio/site"), https, "the address bar without https://");
+        assert_eq!(url("studio/site"), https, "owner/name is on GitHub");
+        assert_eq!(url("studio/site.git"), https);
         assert_eq!(
             url("https://gitlab.com/group/sub/infra/-/tree/main"),
-            Some("git@gitlab.com:group/sub/infra.git".to_owned())
+            Some("https://gitlab.com/group/sub/infra.git".to_owned())
         );
         assert_eq!(
             url("https://bitbucket.org/team/payments-api/src/main/"),
-            Some("git@bitbucket.org:team/payments-api.git".to_owned())
+            Some("https://bitbucket.org/team/payments-api.git".to_owned())
         );
-        // SSH stays exactly as typed: an alias picks the key, a port matters.
-        assert_eq!(url("git@github.com-work:studio/site.git"), Some("git@github.com-work:studio/site.git".to_owned()));
-        assert_eq!(url("ssh://git@host.example:2222/a/b.git"), Some("ssh://git@host.example:2222/a/b.git".to_owned()));
-        // HTTPS elsewhere stays HTTPS: SSH may not be set up there.
-        assert_eq!(url("https://git.example.com/a/b.git"), Some("https://git.example.com/a/b.git".to_owned()));
+        for as_typed in [
+            // An alias picks the key, a port matters.
+            "git@github.com:studio/site.git",
+            "git@github.com-work:studio/site.git",
+            "ssh://git@host.example:2222/a/b.git",
+            // Never upgraded: a server on plain HTTP may have nothing on HTTPS.
+            "http://github.com/studio/site",
+            "http://gitlab.example.com/ops/tf.git",
+            // Bitbucket's own Clone button names the person.
+            "https://ana@bitbucket.org/team/payments-api.git",
+            "https://gitlab.example.com:8443/ops/tf.git",
+            "https://git.example.com/a/b.git",
+            "file:///srv/git/site.git",
+        ] {
+            assert_eq!(url(as_typed).as_deref(), Some(as_typed));
+        }
+        assert_eq!(
+            url("http://gitlab.example.com/ops/tf/-/tree/main").as_deref(),
+            Some("http://gitlab.example.com/ops/tf"),
+            "a page is trimmed to its repository over plain HTTP too"
+        );
         assert_eq!(source("https://github.com/studio/site").map(|s| s.remote.name), Some("site".to_owned()));
-        for nothing in ["", "site", "a/b/c", "not a url"] {
+        for nothing in ["", "site", "a/b/c", "not a url", "/site", "studio/"] {
             assert_eq!(url(nothing), None, "{nothing:?}");
         }
+    }
+
+    #[test]
+    fn a_repository_switches_between_https_and_ssh_where_both_addresses_are_known() {
+        for (https, ssh) in [
+            ("https://github.com/studio/site.git", "git@github.com:studio/site.git"),
+            ("https://bitbucket.org/team/payments-api.git", "git@bitbucket.org:team/payments-api.git"),
+            ("https://gitlab.com/group/sub/infra.git", "git@gitlab.com:group/sub/infra.git"),
+            ("https://gitlab.example.com/ops/tf.git", "git@gitlab.example.com:ops/tf.git"),
+        ] {
+            let (over_https, over_ssh) = (source(https).unwrap(), source(ssh).unwrap());
+            assert_eq!(over_https.transport(), Some(Transport::Https));
+            assert_eq!(over_ssh.transport(), Some(Transport::Ssh));
+            assert!(over_https.can_switch_transport() && over_ssh.can_switch_transport(), "{https}");
+            assert_eq!(over_https.with_transport(Transport::Ssh), over_ssh);
+            assert_eq!(over_ssh.with_transport(Transport::Https), over_https);
+            assert_eq!(over_ssh.with_transport(Transport::Ssh), over_ssh);
+        }
+        for only_as_typed in [
+            "git@github.com-work:studio/site.git",
+            "git@bitbucket.org-work:team/payments-api.git",
+            "git@gitlab.com-work:group/infra.git",
+            "git@gitlab:group/infra.git",
+            "ssh://git@github.com:22/studio/site.git",
+            "http://github.com/studio/site.git",
+            "https://ana@bitbucket.org/team/payments-api.git",
+            "https://gitlab.example.com:8443/ops/tf.git",
+            "https://git.example.com/a/b.git",
+            "git@git.sr.ht:~me/notes",
+            "file:///srv/git/site.git",
+        ] {
+            let source = source(only_as_typed).unwrap();
+            assert!(!source.can_switch_transport(), "{only_as_typed}");
+            for transport in [Transport::Https, Transport::Ssh] {
+                assert_eq!(source.with_transport(transport).url, only_as_typed);
+            }
+        }
+        assert_eq!(source("file:///srv/git/site.git").unwrap().transport(), None);
+    }
+
+    #[test]
+    fn a_repository_picked_on_github_goes_over_the_transport_asked_for() {
+        let url = |transport| github("studio/site", transport).map(|s| s.url);
+        assert_eq!(url(Transport::default()).as_deref(), Some("https://github.com/studio/site.git"));
+        assert_eq!(url(Transport::Ssh).as_deref(), Some("git@github.com:studio/site.git"));
     }
 
     #[test]

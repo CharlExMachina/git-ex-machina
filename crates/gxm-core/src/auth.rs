@@ -4,9 +4,11 @@
 //! say who's signed in without asking the network.
 //!
 //! A token the process environment gives (`GH_TOKEN`, see [`crate::env::ForgeAccess`]) comes
-//! first; a sign-in's token is used when there's none.
+//! first; a sign-in's token is used when there's none. Git gets the same token for GitHub over
+//! HTTPS, by asking us for it ([`git_credential`]).
 
 use std::fmt;
+use std::io::{BufRead, Write};
 use std::time::Duration;
 
 use serde::Deserialize;
@@ -173,6 +175,41 @@ pub fn sign_out(env: &Env) -> Result<(), AuthError> {
     write_account(env, None)
 }
 
+/// Answers git as its credential helper (gitcredentials(7)): asked to `get` a credential for the
+/// GitHub this environment signs in to, writes the sign-in's token. Any other host gets no
+/// answer, and git moves on. Git also tells a helper what to `store` and `erase`; signing in and
+/// out does that here.
+pub fn git_credential(
+    env: &Env,
+    action: &str,
+    input: &mut dyn BufRead,
+    output: &mut dyn Write,
+) -> Result<(), AuthError> {
+    if action != "get" {
+        return Ok(());
+    }
+    let broken = |e: std::io::Error| AuthError::Store(format!("couldn't answer git: {e}"));
+    let (mut protocol, mut host) = (String::new(), String::new());
+    for line in input.lines() {
+        let line = line.map_err(broken)?;
+        match line.split_once('=') {
+            Some(("protocol", value)) => value.clone_into(&mut protocol),
+            Some(("host", value)) => value.clone_into(&mut host),
+            _ if line.is_empty() => break,
+            _ => {}
+        }
+    }
+    let Some((scheme, rest)) = env.forge.github_web.split_once("://") else { return Ok(()) };
+    let authority = rest.split('/').next().unwrap_or(rest);
+    if !protocol.eq_ignore_ascii_case(scheme) || !host.eq_ignore_ascii_case(authority) {
+        return Ok(());
+    }
+    let token = env.forge.github_token.clone().or_else(|| token(env).ok().flatten());
+    // A line break would let the token write lines of its own into the answer.
+    let Some(token) = token.filter(|t| !t.is_empty() && !t.contains(['\r', '\n'])) else { return Ok(()) };
+    write!(output, "protocol={protocol}\nhost={host}\nusername=x-access-token\npassword={token}\n").map_err(broken)
+}
+
 fn write_account(env: &Env, account: Option<&User>) -> Result<(), AuthError> {
     let path = env.config_dir.join("accounts.json");
     env.off_ui_thread(&format_args!("writing {}", path.display()));
@@ -186,4 +223,67 @@ fn write_account(env: &Env, account: Option<&User>) -> Result<(), AuthError> {
     std::fs::create_dir_all(&env.config_dir).map_err(|e| store(&e))?;
     let text = serde_json::to_string_pretty(&all).map_err(|e| store(&e))?;
     std::fs::write(&path, text + "\n").map_err(|e| store(&e))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn asked(env: &Env, action: &str, request: &str) -> String {
+        let mut answer = Vec::new();
+        git_credential(env, action, &mut request.as_bytes(), &mut answer).unwrap();
+        String::from_utf8(answer).unwrap()
+    }
+
+    #[test]
+    fn git_gets_the_sign_in_for_github_and_nothing_for_anyone_else() {
+        let home = tempfile::tempdir().unwrap();
+        let mut env = Env::sandbox(home.path(), jiff::Timestamp::UNIX_EPOCH);
+        let github = "protocol=https\nhost=github.com\nwwwauth[]=Basic realm=\"GitHub\"\n\n";
+        assert_eq!(asked(&env, "get", github), "", "signed out");
+
+        let ana = User { login: "ana-ruiz".to_owned(), name: "Ana Ruiz".to_owned() };
+        remember(&env, &ana, "saved-token").unwrap();
+        let answer =
+            |token: &str| format!("protocol=https\nhost=github.com\nusername=x-access-token\npassword={token}\n");
+        assert_eq!(asked(&env, "get", github), answer("saved-token"));
+        assert_eq!(asked(&env, "get", "protocol=https\nhost=github.com"), answer("saved-token"), "no blank line");
+        assert_eq!(
+            asked(&env, "get", "protocol=HTTPS\nhost=GitHub.com\n\n"),
+            answer("saved-token").replace("protocol=https\nhost=github.com", "protocol=HTTPS\nhost=GitHub.com")
+        );
+
+        for elsewhere in [
+            "protocol=http\nhost=github.com\n\n",
+            "protocol=https\nhost=gitlab.com\n\n",
+            "protocol=https\nhost=github.com.example.com\n\n",
+            "protocol=https\nhost=github.com:8443\n\n",
+            "protocol=https\n\nhost=github.com\n",
+            "host=github.com\n\n",
+            "",
+        ] {
+            assert_eq!(asked(&env, "get", elsewhere), "", "{elsewhere:?}");
+        }
+
+        // Git reports what worked and what didn't; the sign-in is kept either way.
+        for action in ["store", "erase", "something-new"] {
+            assert_eq!(asked(&env, action, github), "");
+        }
+        assert_eq!(token(&env), Ok(Some("saved-token".to_owned())));
+
+        // The environment's token comes first.
+        env.forge.github_token = Some("environment-token".to_owned());
+        assert_eq!(asked(&env, "get", github), answer("environment-token"));
+        for unusable in ["", "two\nlines", "carriage\rreturn"] {
+            env.forge.github_token = Some(unusable.to_owned());
+            assert_eq!(asked(&env, "get", github), "", "{unusable:?}");
+        }
+
+        // A world's GitHub is on a port of its own.
+        env.forge.github_token = Some("environment-token".to_owned());
+        env.forge.github_web = "http://127.0.0.1:4000/".to_owned();
+        assert!(asked(&env, "get", "protocol=http\nhost=127.0.0.1:4000\n\n").contains("password=environment-token"));
+        assert_eq!(asked(&env, "get", "protocol=http\nhost=127.0.0.1:4001\n\n"), "");
+        assert_eq!(asked(&env, "get", github), "");
+    }
 }

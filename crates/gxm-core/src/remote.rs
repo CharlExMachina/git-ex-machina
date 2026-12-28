@@ -1,6 +1,7 @@
 //! Remote URLs: which host and provider a remote lives on, who owns it, and over which protocol.
 //!
-//! SSH is the default everywhere; HTTPS is something a person opts into.
+//! A remote keeps the protocol its URL names. New clones use HTTPS unless SSH is asked for (see
+//! [`crate::clone`]).
 
 /// A parsed remote URL.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -95,7 +96,7 @@ impl Remote {
         format!("git@{}:{}.git", self.host, self.repo_path())
     }
 
-    /// The same repository over HTTPS, for people who opt in.
+    /// The same repository over HTTPS: `https://host/owner/name.git`.
     pub fn https_url(&self) -> String {
         format!("https://{}/{}.git", self.host, self.repo_path())
     }

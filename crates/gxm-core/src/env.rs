@@ -29,6 +29,9 @@ pub struct Env {
     pub isolated: bool,
     /// Variables every git invocation gets.
     pub git_vars: Vec<(OsString, OsString)>,
+    /// The program, and its arguments, that hands git the GitHub sign-in when a network command
+    /// asks for it (`gxm auth git-credential`). None leaves git to the person's own helpers.
+    pub git_credential_helper: Option<Vec<OsString>>,
     /// The thread that draws a window, set by [`Env::claim_ui_thread`]. Git and file reads on
     /// it would stall frames, so debug builds panic there (see [`Env::off_ui_thread`]).
     ui_thread: Option<std::thread::ThreadId>,
@@ -244,6 +247,7 @@ impl Env {
             tz,
             isolated,
             git_vars,
+            git_credential_helper: None,
             forge,
             secrets,
             install,
@@ -278,6 +282,7 @@ impl Env {
             tz: TimeZone::UTC,
             isolated: true,
             git_vars: sandbox_git_vars(home),
+            git_credential_helper: None,
             forge: ForgeAccess::none(),
             secrets: Secrets::File(home.join(".config/git-ex-machina/secrets.json")),
             install: Install::this_build(),
@@ -290,6 +295,12 @@ impl Env {
             agent_config: None,
             ui_thread: None,
         }
+    }
+
+    /// This environment, where git asks `command` for the GitHub sign-in.
+    pub fn with_git_credential_helper(mut self, command: Vec<OsString>) -> Env {
+        self.git_credential_helper = Some(command);
+        self
     }
 
     /// Marks the calling thread as the one that draws the window. From then on, debug builds
