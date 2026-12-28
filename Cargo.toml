@@ -42,7 +42,9 @@ ureq = { version = "3", default-features = false, features = ["rustls-no-provide
 dryoc = { version = "2.1.1", default-features = false, features = ["std"] }
 base64 = "0.22"
 # Tokens in the macOS Keychain and the Linux Secret Service (over zbus, no libdbus).
-keyring = { version = "3", default-features = false, features = ["apple-native", "async-secret-service", "async-io", "crypto-rust"] }
+keyring-core = "1"
+apple-native-keyring-store = { version = "1", features = ["keychain"] }
+zbus-secret-service-keyring-store = { version = "2", default-features = false, features = ["rt-default", "crypto-rust"] }
 
 [patch.crates-io]
 winit = { git = "https://github.com/anomalyco/rune", rev = "f3461ea8fc68a17b4ce653d49b19c9b6e65f0749" }
