@@ -93,7 +93,6 @@ pub fn remotes(s: &App, t: &Theme) -> Vec<El> {
 
 fn remote_row(t: &Theme, r: &RemoteEntry) -> El {
     let mut item = parts::item("remote", &r.name).child(parts::named(t, &r.name, &r.url, false));
-    // Whichever the remote uses now, the other is one click away.
     if let Some(parsed) = Remote::parse(&r.url).filter(|p| p.protocol != Protocol::File) {
         let (ssh, https) = (parsed.ssh_url(), parsed.https_url());
         let name = r.name.clone();

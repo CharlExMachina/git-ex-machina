@@ -8,7 +8,7 @@ use rune::{Color, El, GrowthSpec, ScrollSpec, col, icon, row, text};
 use super::graph::{self, Node, RowLook};
 use crate::icons;
 use crate::keys;
-use crate::ops::{OpState, Ops};
+use crate::ops::OpState;
 use crate::state::{App, History, Pick, Row};
 use crate::theme::{Theme, size, ty};
 use crate::ui;
@@ -114,7 +114,7 @@ fn summary(s: &App, h: &History, t: &Theme) -> El {
 /// `· Push failed: …`, after an operation git refused.
 pub fn failed(s: &App, t: &Theme) -> Option<El> {
     let OpState::Failed { op, message } = &s.ops.state else { return None };
-    let said = text(format!("· {} failed: {}", op.verb(), Ops::reason(message)));
+    let said = text(format!("· {} failed: {}", op.verb(), gxm_core::git::reason(message)));
     Some(said.key(keys::OP_ERROR).font(ty::CAPTION).color(t.removed).truncate().help(message.clone()))
 }
 

@@ -47,12 +47,10 @@ pub const SIZE: (f32, f32) = (1552.0, 852.0);
 /// Journeys draw their screenshots with it too.
 pub const FONT_SMOOTHING: rune::FontSmoothing = rune::FontSmoothing::Off;
 pub const CHROME: Chrome = Chrome { full_size_content: true, traffic_lights: Some((12.0, 18.0)), drag_regions: true };
+pub const CLI_FLAG: &str = "--cli";
 
-/// The process's environment, as every window runs git in it: asking the app itself for the
-/// GitHub sign-in, and never for a password in the terminal the app was started from, where
-/// nobody would see it wait.
-pub(crate) fn process_env() -> Env {
-    let mut env = gxm_cli::process_env(&["--cli"]);
+pub(crate) fn app_env() -> Env {
+    let mut env = gxm_cli::process_env(&[CLI_FLAG]);
     if !env.isolated {
         env.git_vars.push(("GIT_TERMINAL_PROMPT".into(), "0".into()));
     }
@@ -60,7 +58,7 @@ pub(crate) fn process_env() -> Env {
 }
 
 fn init() -> App {
-    App::new(process_env())
+    App::new(app_env())
 }
 
 /// Nothing is read before the first frame; the workspace starts loading on the first poll, off
@@ -222,10 +220,9 @@ pub fn main_app() -> rune::App<App> {
 
 #[test]
 fn git_asks_the_app_for_the_sign_in_and_never_a_terminal() {
-    let env = process_env();
-    // The binary answers behind `--cli` (tests/terminal.rs); without it, another window opens.
+    let env = app_env();
     let helper = env.git_credential_helper.unwrap_or_default();
-    assert_eq!(helper.get(1..), Some(["--cli", "auth", "git-credential"].map(Into::into).as_slice()));
+    assert_eq!(helper.get(1..), Some([CLI_FLAG, "auth", "git-credential"].map(Into::into).as_slice()));
     assert!(env.git_vars.contains(&("GIT_TERMINAL_PROMPT".into(), "0".into())));
 }
 

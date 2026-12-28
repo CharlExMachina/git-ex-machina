@@ -222,11 +222,11 @@ pub fn app(link: TagLink) -> rune::App<TagWindow> {
         ..AppSpec::new(
             "Tag a release",
             SIZE,
-            || TagWindow::new(crate::process_env(), TagLink::default()),
+            || TagWindow::new(crate::app_env(), TagLink::default()),
             crate::view::tag_window,
         )
     })
-    .init(move || TagWindow::new(crate::process_env(), init_link))
+    .init(move || TagWindow::new(crate::app_env(), init_link))
     .chrome(crate::CHROME)
     .font_smoothing(crate::FONT_SMOOTHING)
 }

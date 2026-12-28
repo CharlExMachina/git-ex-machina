@@ -31,8 +31,6 @@ fn the_desktop_binary_can_drive_either_agent_without_a_display() -> Result<(), B
     Ok(())
 }
 
-/// The window runs git with the desktop binary as its credential helper, so what it answers is
-/// what cloning, fetching, pulling and pushing sign in with.
 #[test]
 fn the_desktop_binary_signs_git_in_to_github() -> Result<(), Box<dyn std::error::Error>> {
     use gxm_world::fixtures::{ANA, KENJI};

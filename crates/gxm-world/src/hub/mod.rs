@@ -278,7 +278,6 @@ struct State {
     scripted: Vec<(String, String)>,
     /// Every ask to run a check again is refused with this status and message.
     refuse_reruns: Option<(u16, &'static str)>,
-    /// Every sign-in git sent, as `user:password`.
     git_sign_ins: Vec<String>,
 }
 
@@ -339,7 +338,12 @@ impl Hub {
             // The photo host must never see the API token.
             if req.method == "GET" && req.path == "/avatar.png" && req.authorization.is_none() {
                 let photo = include_bytes!("avatar.png");
-                return server::Reply { status: 200, body: photo.to_vec(), kind: "image/png".to_owned(), paced: false };
+                return server::Reply {
+                    status: 200,
+                    body: photo.to_vec(),
+                    content_type: "image/png".to_owned(),
+                    paced: false,
+                };
             }
             // Releases are public, as GitHub's are: no token.
             if req.method == "GET" && (req.path.starts_with("/releases/") || req.path.ends_with("/releases/latest")) {

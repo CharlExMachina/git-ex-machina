@@ -271,7 +271,6 @@ mod tests {
         }
         assert_eq!(token(&env), Ok(Some("saved-token".to_owned())));
 
-        // The environment's token comes first.
         env.forge.github_token = Some("environment-token".to_owned());
         assert_eq!(asked(&env, "get", github), answer("environment-token"));
         for unusable in ["", "two\nlines", "carriage\rreturn"] {
@@ -279,7 +278,6 @@ mod tests {
             assert_eq!(asked(&env, "get", github), "", "{unusable:?}");
         }
 
-        // A world's GitHub is on a port of its own.
         env.forge.github_token = Some("environment-token".to_owned());
         env.forge.github_web = "http://127.0.0.1:4000/".to_owned();
         assert!(asked(&env, "get", "protocol=http\nhost=127.0.0.1:4000\n\n").contains("password=environment-token"));

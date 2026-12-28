@@ -157,15 +157,13 @@ fn clone(env: &Env, args: &[String], out: &mut impl Write) -> Result<(), String>
     let source = gxm_core::clone::source(typed).ok_or_else(|| format!("{typed:?} isn't a repository URL"))?;
     let dest = gxm_core::clone::destination(&into, &source);
     writeln!(out, "Cloning {} into {}", source.url, env.tilde(&dest)).map_err(|e| e.to_string())?;
-    gxm_core::clone::run(&signed_in(env), &source.url, &dest, &mut |_| {}, &|| false).map_err(|e| e.to_string())?;
+    gxm_core::clone::run(&with_stored_github_token(env), &source.url, &dest, &mut |_| {}, &|| false)
+        .map_err(|e| e.to_string())?;
     workspace::add_repo(env, &dest).map_err(|e| e.to_string())?;
     writeln!(out, "Added {}", env.tilde(&dest)).map_err(|e| e.to_string())
 }
 
-/// `env` with a token for git to reach GitHub with: the process's (`GH_TOKEN`) first, else the
-/// sign-in's. A Keychain that can't be read is no reason to stop: a public repository, another
-/// host and SSH all work without it.
-fn signed_in(env: &Env) -> Env {
+fn with_stored_github_token(env: &Env) -> Env {
     let mut env = env.clone();
     if env.forge.github_token.is_none() {
         env.forge.github_token = gxm_core::auth::token(&env).ok().flatten();
@@ -205,7 +203,6 @@ fn auth(env: &Env, args: &[String], out: &mut impl Write) -> Result<(), String> 
             auth::sign_out(env).map_err(fail)?;
             say(out, format!("Signed out of github.com ({})", who.login)).map_err(|e| e.to_string())
         }
-        // What git runs to sign in (see `process_env`); not a command for a person.
         Some("git-credential") => {
             let action = args.get(1).ok_or("git-credential takes get, store or erase")?;
             auth::git_credential(env, action, &mut io::stdin().lock(), out).map_err(fail)

@@ -9,11 +9,10 @@ use std::sync::{Arc, OnceLock, mpsc};
 use gxm_core::clone::{self, CloneError, Transport};
 use gxm_core::env::Env;
 use gxm_core::forge::account::{GitHubAccount, Repository};
-use gxm_core::git::GitError;
+use gxm_core::git::{self, GitError};
 use rune::{AppSpec, FileDialogOptions, Key, Latest, TextEdit, Tx, Waker, WindowHandle};
 use rune_kit::ComboboxState;
 
-use crate::ops::Ops;
 use crate::sheet::{self, Sheet};
 use crate::state::{App, RepoEntry};
 use crate::windows::Mailbox;
@@ -90,10 +89,8 @@ pub struct CloneWindow {
     pub(crate) picker: ComboboxState,
     pub(crate) repos: Vec<Repository>,
     pub(crate) selected: Option<usize>,
-    /// How a repository picked from GitHub is cloned.
     pub(crate) github_transport: Transport,
-    /// How the typed address is cloned, when it isn't the way the address says.
-    pub(crate) manual_transport: Option<Transport>,
+    pub(crate) manual_transport_override: Option<Transport>,
     pub(crate) list_error: Option<String>,
     discovery: Discovery,
     pub(crate) error: Option<String>,
@@ -120,7 +117,7 @@ impl CloneWindow {
             repos: Vec::new(),
             selected: None,
             github_transport: Transport::default(),
-            manual_transport: None,
+            manual_transport_override: None,
             list_error: None,
             discovery: Discovery::default(),
             error: None,
@@ -238,7 +235,7 @@ impl CloneWindow {
         }
         let source = if self.manual {
             let typed = clone::source(&self.url.text)?;
-            match self.manual_transport {
+            match self.manual_transport_override {
                 Some(transport) => typed.with_transport(transport),
                 None => typed,
             }
@@ -249,20 +246,18 @@ impl CloneWindow {
         Some((source, dest))
     }
 
-    /// HTTPS or SSH, as it stands. None when there's no choice to make: nothing is typed yet, or
-    /// the address only works as it's written.
     pub(crate) fn transport_choice(&self) -> Option<Transport> {
         if !self.manual {
             return Some(self.github_transport);
         }
         let typed = clone::source(&self.url.text).filter(clone::Source::can_switch_transport)?;
-        self.manual_transport.or_else(|| typed.transport())
+        self.manual_transport_override.or_else(|| typed.transport())
     }
 
     pub(crate) fn set_transport(&mut self, transport: Transport) {
         self.error = None;
         if self.manual {
-            self.manual_transport = Some(transport);
+            self.manual_transport_override = Some(transport);
         } else {
             self.github_transport = transport;
         }
@@ -295,7 +290,7 @@ impl CloneWindow {
             clone::run(&env, &source.url, &dest, &mut heard, &|| stopping.load(Ordering::Relaxed)).map_err(
                 |e| match e {
                     CloneError::Exists(path) => format!("{} already exists. Pick another folder.", env.tilde(&path)),
-                    CloneError::Git(GitError::Failed { stderr, .. }) => Ops::reason(&stderr),
+                    CloneError::Git(GitError::Failed { stderr, .. }) => git::reason(&stderr),
                     other => other.to_string(),
                 },
             )?;
@@ -327,7 +322,7 @@ impl CloneWindow {
             self.account = None;
             self.url = TextEdit::new("");
             self.github_transport = Transport::default();
-            self.manual_transport = None;
+            self.manual_transport_override = None;
             self.error = None;
         }
     }
@@ -406,11 +401,11 @@ pub fn app(link: CloneLink) -> rune::App<CloneWindow> {
         ..AppSpec::new(
             "Clone a repository",
             SIZE,
-            || CloneWindow::new(crate::process_env(), CloneLink::default()),
+            || CloneWindow::new(crate::app_env(), CloneLink::default()),
             crate::view::clone::window,
         )
     })
-    .init(move || CloneWindow::new(crate::process_env(), link))
+    .init(move || CloneWindow::new(crate::app_env(), link))
     .on_close(|s, _| s.hide())
     .on_quit(|s, _| s.stopping.store(true, Ordering::Relaxed))
     .chrome(crate::CHROME)

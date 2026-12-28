@@ -225,11 +225,11 @@ pub fn app(link: ResolveLink) -> rune::App<ResolveWindow> {
         ..AppSpec::new(
             "Resolve conflicts",
             SIZE,
-            || ResolveWindow::new(crate::process_env(), ResolveLink::default()),
+            || ResolveWindow::new(crate::app_env(), ResolveLink::default()),
             crate::view::resolve_window,
         )
     })
-    .init(move || ResolveWindow::new(crate::process_env(), init_link))
+    .init(move || ResolveWindow::new(crate::app_env(), init_link))
     // Back from an editor or a terminal: what changed there shows before anything's pressed.
     .on_focus(|s, focused, tx| {
         if focused && s.shown {

@@ -1,6 +1,3 @@
-//! Git over HTTP, as GitHub serves it: the world's `github.com` repositories at
-//! `/owner/name.git`. All of them are private, so every request signs in with the token.
-
 use std::io::Write as _;
 use std::process::Stdio;
 use std::sync::{Mutex, PoisonError};
@@ -17,7 +14,6 @@ impl Hub {
     }
 }
 
-/// The answer to a request git made, or None for any other request.
 pub(super) fn answer(state: &Mutex<State>, req: &Request) -> Option<Reply> {
     let (path, query) = req.path.split_once('?').unwrap_or((&req.path, ""));
     let (repository, ask) = path.trim_start_matches('/').split_once(".git/")?;
@@ -31,7 +27,7 @@ pub(super) fn answer(state: &Mutex<State>, req: &Request) -> Option<Reply> {
         (s.env.clone(), s.remotes.join("github.com").join(format!("{repository}.git")))
     };
     let text = |status, says: &str| {
-        Some(Reply { status, body: says.as_bytes().to_vec(), kind: "text/plain".to_owned(), paced: false })
+        Some(Reply { status, body: says.as_bytes().to_vec(), content_type: "text/plain".to_owned(), paced: false })
     };
     if sign_in.is_none_or(|s| s.split_once(':').is_none_or(|(_, password)| password != TOKEN)) {
         return text(401, "Invalid username or token.");
@@ -60,6 +56,6 @@ pub(super) fn answer(state: &Mutex<State>, req: &Request) -> Option<Reply> {
     }
     let said = git.wait_with_output().unwrap_or_else(|e| panic!("gxm-world couldn't read git {service}: {e}"));
     body.extend(said.stdout);
-    let kind = format!("application/x-git-{service}-{}", if advertise { "advertisement" } else { "result" });
-    Some(Reply { status: 200, body, kind, paced: false })
+    let content_type = format!("application/x-git-{service}-{}", if advertise { "advertisement" } else { "result" });
+    Some(Reply { status: 200, body, content_type, paced: false })
 }

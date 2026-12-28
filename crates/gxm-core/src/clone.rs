@@ -53,14 +53,13 @@ impl Source {
     pub fn can_switch_transport(&self) -> bool {
         let r = &self.remote;
         let host = r.host.to_ascii_lowercase();
-        let serves_both = match r.provider {
+        let standard_host = match r.provider {
             Provider::GitHub => host == "github.com",
             Provider::Bitbucket => host == "bitbucket.org",
-            // Self-hosted GitLab serves both too; `gitlab` and `gitlab.com-work` are aliases.
-            Provider::GitLab => host.contains('.') && !host.starts_with("gitlab.com-"),
+            Provider::GitLab => !is_ssh_alias_host(&host),
             Provider::Other => false,
         };
-        serves_both && r.protocol != Protocol::File && (self.url == r.https_url() || self.url == r.ssh_url())
+        standard_host && r.protocol != Protocol::File && (self.url == r.https_url() || self.url == r.ssh_url())
     }
 
     /// The same repository over `transport`, or unchanged when it can't be switched.
@@ -106,8 +105,7 @@ pub fn github(full_name: &str, transport: Transport) -> Option<Source> {
 }
 
 /// A provider's web page trimmed to its repository: GitHub and Bitbucket pages go
-/// `owner/name/…`, GitLab's `group/…/name/-/…`. Over HTTPS it ends in `.git`, as the provider
-/// writes it. Any other URL is already the repository's.
+/// `owner/name/…`, GitLab's `group/…/name/-/…`.
 fn repository_url(url: &str) -> String {
     let Some((scheme @ ("https" | "http"), rest)) = url.split_once("://") else { return url.to_owned() };
     let Some((host, path)) = rest.split_once('/') else { return url.to_owned() };
@@ -118,8 +116,13 @@ fn repository_url(url: &str) -> String {
         Provider::Other => return url.to_owned(),
     };
     let repository = segments[..keep].join("/");
-    let git = if scheme == "https" && !repository.ends_with(".git") { ".git" } else { "" };
-    format!("{scheme}://{host}/{repository}{git}")
+    let git_suffix = if scheme == "https" && !repository.ends_with(".git") { ".git" } else { "" };
+    format!("{scheme}://{host}/{repository}{git_suffix}")
+}
+
+fn is_ssh_alias_host(host: &str) -> bool {
+    let Some((_, tld)) = host.rsplit_once('.') else { return true };
+    tld.contains('-') && !tld.starts_with("xn--")
 }
 
 /// Where cloning `source` into the folder `into` puts it.
@@ -314,6 +317,7 @@ mod tests {
             "git@github.com-work:studio/site.git",
             "git@bitbucket.org-work:team/payments-api.git",
             "git@gitlab.com-work:group/infra.git",
+            "git@gitlab.example.com-work:ops/tf.git",
             "git@gitlab:group/infra.git",
             "ssh://git@github.com:22/studio/site.git",
             "http://github.com/studio/site.git",

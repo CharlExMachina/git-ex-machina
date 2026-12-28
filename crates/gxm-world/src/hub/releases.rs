@@ -37,7 +37,7 @@ pub(super) fn answer(s: &mut State, path: &str) -> Reply {
         // The same length, so only the digest can tell.
         body.reverse();
     }
-    Reply { status: 200, body, kind: "application/octet-stream".to_owned(), paced: true }
+    Reply { status: 200, body, content_type: "application/octet-stream".to_owned(), paced: true }
 }
 
 fn not_found() -> Reply {

@@ -53,11 +53,10 @@ pub(crate) fn window(s: &CloneWindow, cx: &mut Cx<CloneWindow>) -> El {
             "Paste a URL or type owner/name for GitHub",
             keys::CLONE_URL,
             |s: &mut CloneWindow| &mut s.url,
-            // Another address is another choice of HTTPS or SSH.
             |field| {
                 handlers(field).on_input_change(|s: &mut CloneWindow, _| {
                     s.error = None;
-                    s.manual_transport = None;
+                    s.manual_transport_override = None;
                 })
             },
         ));
@@ -212,7 +211,8 @@ fn path(t: &Theme, label: &'static str, value: String) -> El {
         .child(text(value).font(ty::MONO).color(t.ink).wrap_anywhere().selectable(true).grow(1.0).min_w(0.0))
 }
 
-/// HTTPS or SSH, for a repository that has both.
+const FOOTER_MIN_HEIGHT: f32 = 28.0 + 16.0 * 2.0 + 1.0;
+
 fn transports(t: &Theme, current: Transport) -> El {
     let option = |label, key, transport| {
         let on = current == transport;
@@ -229,8 +229,7 @@ fn footer(s: &CloneWindow, t: &Theme, kit: &Kit, ready: bool) -> El {
     let mut footer = row()
         .key(keys::CLONE_FOOTER)
         .w_full()
-        // The height HTTPS or SSH gives it, so it stays put when the choice comes and goes.
-        .min_h(61.0)
+        .min_h(FOOTER_MIN_HEIGHT)
         .px(20.0)
         .py(16.0)
         .center_y()

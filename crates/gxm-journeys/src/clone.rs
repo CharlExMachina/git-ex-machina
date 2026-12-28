@@ -64,14 +64,12 @@ done
     .see("ana-ruiz/site")
     .see("studio/site")
     .tap_text("studio/site")
-    // Signed in is enough to clone: HTTPS, unless SSH is asked for.
     .see_in(keys::CLONE_PLAN, "https://github.com/studio/site.git")
     .see_in(keys::CLONE_PLAN, "~/code/site")
     .see_in(keys::CLONE_HTTPS, "HTTPS")
     .tap(keys::CLONE_SSH)
     .see_in(keys::CLONE_PLAN, "git@github.com:studio/site.git")
     .mark("over-ssh")
-    // A pasted address says which it is, and can be switched too.
     .tap(keys::CLONE_MANUAL)
     .gone(keys::CLONE_SSH)
     .type_text("https://gitlab.com/design-team/field-notes-from-the-northern-atlantic-expedition")
@@ -79,13 +77,11 @@ done
     .tap(keys::CLONE_SSH)
     .see_in(keys::CLONE_PLAN, "git@gitlab.com:design-team/field-notes-from-the-northern-atlantic-expedition.git")
     .mark("manual")
-    // Another address is another choice.
     .tap(keys::CLONE_URL)
     .press(Press::cmd("a"))
     .type_text("studio/lantern")
     .see_in(keys::CLONE_PLAN, "https://github.com/studio/lantern.git")
-    // An SSH address stays as it's written. A host only this computer's SSH config knows has
-    // no HTTPS address to switch to.
+    // A host only this computer's SSH config knows has no HTTPS address to switch to.
     .press(Press::cmd("a"))
     .type_text("git@github.com:studio/lantern.git")
     .see_in(keys::CLONE_PLAN, "git@github.com:studio/lantern.git")
@@ -94,7 +90,6 @@ done
     .type_text("git@github.com-work:studio/lantern.git")
     .see_in(keys::CLONE_PLAN, "git@github.com-work:studio/lantern.git")
     .gone(keys::CLONE_HTTPS)
-    // The repository picked keeps its own choice.
     .tap(keys::CLONE_GITHUB)
     .see_in(keys::CLONE_PLAN, "git@github.com:studio/site.git")
     .tap(keys::CLONE_HTTPS)

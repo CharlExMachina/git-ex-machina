@@ -111,7 +111,6 @@ fn a_clone_signs_in_as_the_app_is_signed_in_and_says_why_it_failed() {
     site.push("main");
     std::fs::remove_dir_all(site.path()).unwrap();
     w.github_over_http();
-    // What the app's binary answers git, and an SSH server that knows none of Ana's keys.
     let helper = w.install_tool("helper", "#!/bin/sh\necho username=x-access-token\necho password=$GXM_GITHUB_TOKEN\n");
     let ssh = w.install_tool("ssh", "#!/bin/sh\necho 'git@github.com: Permission denied (publickey).' >&2\nexit 255\n");
     let mut env = w.env().clone().with_git_credential_helper(vec![helper.into()]);
@@ -139,14 +138,12 @@ fn a_clone_signs_in_as_the_app_is_signed_in_and_says_why_it_failed() {
     assert_eq!(signed_out.as_deref(), Some("Authentication failed. Sign in to GitHub or check your credentials."));
     let refused = clone(&mut rt, "git@github.com-work:studio/site.git");
     assert_eq!(refused.as_deref(), Some("SSH key was rejected by the remote. Check your SSH key or switch to HTTPS."));
-    // Signing in from the main window is enough for the window that's already open.
     main.account_event(AccountEvent::Done(Ok(gxm_core::auth::stored(w.env()))), None);
     settle(&mut rt);
     assert_eq!(clone(&mut rt, "studio/site"), None);
     assert!(w.code().join("site/index.html").exists() && !rt.state.shown);
     assert!(matches!(main.clone_link.done.take().as_slice(), [Ok(_)]));
 
-    // Signing out is too, while the window is closed.
     main.account_event(AccountEvent::Done(Ok(None)), None);
     settle(&mut rt);
     main.open_clone();
@@ -154,7 +151,6 @@ fn a_clone_signs_in_as_the_app_is_signed_in_and_says_why_it_failed() {
     rt.update(|s, _| s.into = TextEdit::new("~/again"));
     assert_eq!(clone(&mut rt, "studio/site"), signed_out);
 
-    // Opening the window when the app is already signed in carries the token directly.
     main.env.forge.github_token = gxm_core::auth::token(w.env()).unwrap();
     rt.update(|s, _| s.hide());
     main.open_clone();
@@ -188,7 +184,6 @@ fn https_or_ssh_is_offered_where_there_is_a_choice_and_the_buttons_never_move() 
     let (https, ssh) = (rect(&rt, keys::CLONE_HTTPS).unwrap(), rect(&rt, keys::CLONE_SSH).unwrap());
     assert!(https[0] < 24.0 && https[0] + https[2] <= ssh[0] && ssh[0] + ssh[2] < cancel[0], "{https:?} {ssh:?}");
 
-    // Nothing typed yet, and an address with no other form: no choice, and nothing moves.
     rt.update(|s, tx| s.switch(true, tx));
     for (typed, choice) in [
         ("", None),
@@ -206,7 +201,6 @@ fn https_or_ssh_is_offered_where_there_is_a_choice_and_the_buttons_never_move() 
     rt.update(|s, _| s.set_transport(Transport::Https));
     assert_eq!(rt.state.transport_choice(), Some(Transport::Https));
     assert_eq!(url(&rt).as_deref(), Some("https://github.com/studio/site.git"));
-    // Switching to GitHub and back keeps the manual address's transport choice.
     rt.update(|s, tx| s.switch(false, tx));
     assert_eq!(rt.state.transport_choice(), Some(Transport::Ssh));
     rt.update(|s, tx| s.switch(true, tx));
@@ -217,7 +211,6 @@ fn https_or_ssh_is_offered_where_there_is_a_choice_and_the_buttons_never_move() 
     assert!(rect(&rt, keys::CLONE_HTTPS).is_none());
     assert_eq!(rect(&rt, keys::CLONE_FOOTER), Some(footer));
 
-    // A window opened afresh starts from HTTPS again.
     rt.update(|s, _| {
         s.running = None;
         s.hide();

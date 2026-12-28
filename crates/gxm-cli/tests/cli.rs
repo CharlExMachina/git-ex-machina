@@ -85,18 +85,14 @@ fn someone_adds_and_clones_repositories_from_the_terminal() {
     // A folder inside a repository adds the repository.
     std::fs::create_dir_all(w.code().join("field-notes/drafts")).unwrap();
     assert_eq!(gxm(&w, &["add", "~/code/field-notes/drafts"]), "Added ~/code/field-notes\n");
-    // A GitHub page clones over HTTPS, into ~/code.
     let cloned = gxm(&w, &["clone", "https://github.com/studio/site"]);
     assert_eq!(cloned, "Cloning https://github.com/studio/site.git into ~/code/site\nAdded ~/code/site\n");
     let repos = gxm(&w, &["repos"]);
     assert!(repos.contains("field-notes") && repos.contains("site"), "{repos}");
-    // An SSH address clones over SSH.
     let cloned = gxm(&w, &["clone", "git@github.com:studio/site.git", "~/work"]);
     assert_eq!(cloned, "Cloning git@github.com:studio/site.git into ~/work/site\nAdded ~/work/site\n");
 }
 
-/// Git reaches GitHub over HTTP that asks for a sign-in: the person has no SSH key and no
-/// credential helper, only what `gxm auth login` kept.
 #[test]
 fn someone_clones_and_releases_a_private_repository_with_only_their_github_sign_in() {
     use gxm_world::fixtures::ANA;
@@ -116,22 +112,18 @@ fn someone_clones_and_releases_a_private_repository_with_only_their_github_sign_
     assert_eq!(w.git(&site, &["rev-parse", "HEAD"]).trim(), head);
     let signed_in = format!("x-access-token:{TOKEN}");
     assert!(w.hub().git_sign_ins().iter().all(|s| *s == signed_in) && !w.hub().git_sign_ins().is_empty());
-    // The sign-in stays in the Keychain: nothing of it is written with the clone.
     assert_eq!(w.git(&site, &["config", "remote.origin.url"]).trim(), "https://github.com/studio/site.git");
     let config = std::fs::read_to_string(site.join(".git/config")).unwrap();
     assert!(!config.contains(TOKEN) && !config.contains("credential"), "{config}");
 
-    // Pushing signs in the same way.
     assert!(gxm(&w, &["tag", "v1.0.0", "-C", "site", "--push"]).contains("Pushed v1.0.0 to origin"));
     assert_eq!(w.remote_head("github.com", "studio", "site", "v1.0.0^{commit}"), head);
 
-    // Another host asking for a sign-in never gets GitHub's.
     let other = World::new();
     let elsewhere = gxm_run(&w, &["clone", &format!("{}/studio/site.git", other.hub().url()), "~/elsewhere"]);
     assert!(!elsewhere.status.success());
     assert_eq!(other.hub().git_sign_ins(), Vec::<String>::new());
 
-    // Signed out, there's nothing to sign in with, and it says so instead of waiting for a password.
     gxm(&w, &["auth", "logout"]);
     let before = w.hub().git_sign_ins().len();
     let refused = gxm_run(&w, &["clone", "studio/site", "~/again"]);

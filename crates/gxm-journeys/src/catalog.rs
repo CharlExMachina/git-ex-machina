@@ -94,7 +94,6 @@ pub fn get_started() -> Journey {
     .gone(keys::REPO_FILTER)
     .gone(keys::FETCH)
     .gone(keys::INSPECTOR)
-    // Signing in can wait (public repositories clone without it), so it's offered quietly, apart.
     .see_in(keys::ACCOUNT, "Sign in to GitHub")
     // Updates, in the corner: none found on start, so it offers to check, as an icon.
     .see_in(keys::UPDATE, "Check for updates")
@@ -216,7 +215,6 @@ pub fn get_started() -> Journey {
         if has("lantern") && has("field-notes") { Ok(()) } else { Err(format!("workspace: {:?}", ws.repos)) }
     })
     .mark("added")
-    // Clone takes the URL as GitHub's page shows it, and clones over HTTPS beside the others.
     .tap(keys::ADD_REPO)
     .tap(keys::ADD_MENU_CLONE)
     .see_in(keys::CLONE_WINDOW, "Clone a repository")
@@ -249,7 +247,6 @@ pub fn get_started() -> Journey {
         if url.trim() == "https://github.com/studio/site.git" { Ok(()) } else { Err(format!("origin is {url:?}")) }
     })
     .mark("cloned")
-    // Cloning it again, over SSH this time, would land on the copy that's there, so it says so.
     .tap(keys::ADD_REPO)
     .tap(keys::ADD_MENU_CLONE)
     .type_text("git@github.com:studio/site.git")

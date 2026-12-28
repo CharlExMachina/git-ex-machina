@@ -2,9 +2,7 @@
 //!
 //! Network operations and writes go through the user's own `git` so their ssh config, credential
 //! helpers and hooks behave exactly as on the command line. The one exception is GitHub over
-//! HTTPS: signed in, git asks us for the token first (see [`crate::auth::git_credential`]).
-//! Reads go through it too for now; a faster reader (gix) replaces them only when a perf budget
-//! asks for it.
+//! HTTPS: signed in, git asks us for the token instead (see [`crate::auth::git_credential`]).
 
 use std::ffi::OsString;
 use std::fmt;
@@ -76,7 +74,6 @@ pub fn command(env: &Env, repo: &Path, args: &[&str]) -> Command {
         let key = format!("credential.{}.helper", env.forge.github_web.trim_end_matches('/'));
         cmd.arg("-c").arg(format!("{key}="));
         cmd.arg("-c").arg(format!("{key}=!{}", shell_quoted(helper)));
-        // The helper is this program again: in a sandbox, it answers from the same sandbox.
         cmd.envs(env.child_vars());
     }
     cmd.arg("-C").arg(repo).args(args);
@@ -95,12 +92,14 @@ pub fn command(env: &Env, repo: &Path, args: &[&str]) -> Command {
     cmd
 }
 
-/// Whether git talks to a remote for `args`, and may need to sign in to it.
 fn is_network_command(args: &[&str]) -> bool {
-    matches!(args.first().copied(), Some("clone" | "fetch" | "pull" | "push" | "ls-remote"))
+    match args.first().copied() {
+        Some("clone" | "fetch" | "pull" | "push") => true,
+        Some("ls-remote") => !args.contains(&"--get-url"),
+        _ => false,
+    }
 }
 
-/// `command` as one line of shell, each word in single quotes: an app's path has spaces.
 fn shell_quoted(command: &[OsString]) -> String {
     let quoted = command.iter().map(|word| format!("'{}'", word.to_string_lossy().replace('\'', r"'\''")));
     quoted.collect::<Vec<_>>().join(" ")
@@ -119,8 +118,7 @@ pub fn run(env: &Env, repo: &Path, args: &[&str]) -> Result<String, GitError> {
     Ok(String::from_utf8_lossy(&out.stdout).into_owned())
 }
 
-/// Causes a person can act on, by what git or ssh says.
-const KNOWN: &[(&[&str], &str)] = &[
+const CAUSE_ADVICE: &[(&[&str], &str)] = &[
     (
         &["Host key verification failed"],
         "SSH couldn't verify this host's key. Trust the host in a terminal first, or switch to HTTPS.",
@@ -133,8 +131,7 @@ const KNOWN: &[(&[&str], &str)] = &[
     ),
 ];
 
-/// What comes before the cause: progress, and notes about the connection.
-const NOISE: &[&str] = &[
+const IGNORED_PREFIXES: &[&str] = &[
     "Cloning into ",
     "Warning: Permanently added",
     "** ",
@@ -150,8 +147,8 @@ const NOISE: &[&str] = &[
 /// or refused, the reason is what ssh or the remote said before it.
 pub fn reason(stderr: &str) -> String {
     let lines: Vec<&str> = stderr.split(['\r', '\n']).map(str::trim).filter(|l| !l.is_empty()).collect();
-    if let Some((_, known)) = KNOWN.iter().find(|(says, _)| says.iter().any(|s| stderr.contains(s))) {
-        return (*known).to_owned();
+    if let Some((_, advice)) = CAUSE_ADVICE.iter().find(|(says, _)| says.iter().any(|s| stderr.contains(s))) {
+        return (*advice).to_owned();
     }
     let fatal = |l: &str| l.strip_prefix("fatal: ").or_else(|| l.strip_prefix("error: ")).map(str::to_owned);
     let vague = |l: &&str| {
@@ -160,7 +157,7 @@ pub fn reason(stderr: &str) -> String {
                 || l.ends_with("The requested URL returned error: 403"))
     };
     let before = lines.iter().position(vague).map_or(&[][..], |at| &lines[..at]);
-    let said_before = before.iter().filter(|l| !NOISE.iter().any(|n| l.starts_with(n))).find_map(|l| {
+    let said_before = before.iter().filter(|l| !IGNORED_PREFIXES.iter().any(|n| l.starts_with(n))).find_map(|l| {
         let l = l.strip_prefix("remote:").unwrap_or(l).trim();
         let l = l.strip_prefix("ERROR: ").unwrap_or(l);
         // GitLab frames its message in rules of `=`.
@@ -179,8 +176,6 @@ mod tests {
 
     use super::*;
 
-    /// What git would sign in with for `url`, given the options `command` puts before `-C`.
-    /// Git itself reads them, so the quoting and the order are proven, not compared.
     fn signs_in(env: &Env, args: &[&str], url: &str) -> String {
         let cmd = command(env, &env.home, args);
         let options: Vec<_> = cmd.get_args().take_while(|a| *a != "-C").collect();
@@ -201,7 +196,6 @@ mod tests {
     fn git_signs_in_to_github_with_our_token_and_elsewhere_as_it_always_did() {
         let home = tempfile::tempdir().unwrap();
         let mut env = Env::sandbox(home.path(), jiff::Timestamp::UNIX_EPOCH);
-        // The person's own helper, with a password for everywhere that has since expired.
         let script = |name: &str, body: &str| {
             let path = home.path().join(name);
             std::fs::write(&path, body).unwrap();
@@ -213,7 +207,6 @@ mod tests {
             format!("[credential]\n\thelper = \"!sh '{}'\"\n", own.display()),
         )
         .unwrap();
-        // Ours sits on a path a shell would split, and says what it was given.
         let ours = script(
             "Ana's Git App.sh",
             "echo username=x-access-token; echo \"password=$1 $2 $GXM_ISOLATED $GXM_GITHUB_TOKEN $GXM_CONFIG_DIR\"\n",
@@ -239,9 +232,9 @@ mod tests {
             assert!(signs_in(&env, &["fetch"], elsewhere).ends_with(own_password), "{elsewhere}");
         }
         assert!(signs_in(&env, &["status"], github).ends_with(own_password), "only what talks to a remote");
+        assert!(signs_in(&env, &["ls-remote", "--get-url", "--", github], github).ends_with(own_password));
         assert!(signs_in(&env, &[], github).ends_with(own_password));
 
-        // Outside a sandbox, the token stays out of git's environment too.
         env.isolated = false;
         let cmd = command(&env, home.path(), &["fetch"]);
         assert!(!format!("{cmd:?}").contains("secret-token"), "{cmd:?}");
@@ -273,7 +266,6 @@ mod tests {
             assert_eq!(reason(said), sign_in);
         }
 
-        // Anything else ssh or the remote says is the cause as it stands.
         for (said, cause) in [
             (
                 "ssh: Could not resolve hostname github.com: nodename nor servname provided, or not known",
@@ -312,7 +304,6 @@ mod tests {
             "the same refusal over HTTPS"
         );
 
-        // Failures with nothing to do with the connection read as they always did.
         assert_eq!(
             reason("warning: something\nfatal: Not possible to fast-forward, aborting.\n"),
             "Not possible to fast-forward, aborting."

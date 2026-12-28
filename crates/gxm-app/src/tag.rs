@@ -15,7 +15,6 @@ use rune::TextEdit;
 
 use crate::keys;
 use crate::notes::{Draft, NotesEditor};
-use crate::ops::Ops;
 use crate::sheet::Phase;
 
 /// What the main window knows about the commit to tag, sent to the tag window to open it.
@@ -211,7 +210,7 @@ pub fn step(sheet: &mut Option<TagSheet>, fields: &mut TagFields, event: TagEven
             vec![TagEffect::Close, TagEffect::Done(said)]
         }
         (Some(t), TagEvent::Landed(Err(message))) => {
-            t.phase = Phase::Editing { error: Some(Ops::reason(&message)) };
+            t.phase = Phase::Editing { error: Some(gxm_core::git::reason(&message)) };
             vec![]
         }
         (Some(t), TagEvent::Cancel) if t.phase.editing() => {
@@ -264,7 +263,7 @@ mod tests {
 
     fn opening(commit: &str) -> Box<Opening> {
         Box::new(Opening {
-            env: crate::process_env(),
+            env: crate::app_env(),
             repo: PathBuf::from("/code/beacon"),
             commit: commit.to_owned(),
             short: commit.get(..7).unwrap_or(commit).to_owned(),
