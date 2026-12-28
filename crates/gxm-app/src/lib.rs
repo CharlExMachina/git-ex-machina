@@ -35,7 +35,7 @@ use rune_kit::shell;
 
 use crate::state::{App, Load};
 
-pub const TITLE: &str = "git-ex-machina";
+pub const TITLE: &str = "Git Ex Machina";
 /// The window's application id, which is also the name of its desktop entry and icon. Reverse
 /// DNS with no dash: KDE shortens an icon name it can't find in the person's theme at each dash,
 /// before it looks in hicolor, and `git-ex-machina` came up as the theme's `git` icon.

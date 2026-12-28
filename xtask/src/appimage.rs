@@ -38,6 +38,8 @@ const TOOLS: &[Tools] = &[Tools {
 /// The icon sizes in `assets/icon/`, each installed into the hicolor theme.
 const ICON_SIZES: &[u32] = &[16, 32, 48, 64, 128, 256, 512, 1024];
 
+/// What the app is called in desktop launchers.
+const NAME: &str = gxm_app::TITLE;
 /// The binary, which also names the AppImage the updater looks for.
 const BIN: &str = "git-ex-machina";
 /// The window's id, which names its desktop entry and icon.
@@ -143,11 +145,11 @@ fn try_it(file: &Path, dir: &Path) -> Result<(), String> {
     if !missing.is_empty() {
         return Err(format!("the AppImage is missing {missing:?}"));
     }
-    // The desktop matches the window to this entry by its id, and finds the icon by it.
+    // The desktop names the app, matches the window to this entry by its id, and finds the icon by it.
     let entry = std::fs::read_to_string(root.join(format!("{ID}.desktop"))).map_err(|e| e.to_string())?;
-    for key in ["Icon", "StartupWMClass"] {
-        if desktop_key(&entry, key) != Some(ID) {
-            return Err(format!("the AppImage's desktop entry has {key}={:?}, not {ID}", desktop_key(&entry, key)));
+    for (key, want) in [("Name", NAME), ("Icon", ID), ("StartupWMClass", ID)] {
+        if desktop_key(&entry, key) != Some(want) {
+            return Err(format!("the AppImage's desktop entry has {key}={:?}, not {want}", desktop_key(&entry, key)));
         }
     }
     // Exercise the same launch path as a self-update, entirely inside the test home.
@@ -190,7 +192,10 @@ fn try_it(file: &Path, dir: &Path) -> Result<(), String> {
     }
     let launcher = data.join(format!("applications/{ID}.desktop"));
     let installed = std::fs::read_to_string(&launcher).map_err(|e| format!("{}: {e}", launcher.display()))?;
-    if desktop_key(&installed, "Icon") != Some(ID) || !installed.contains(&*file.to_string_lossy()) {
+    if desktop_key(&installed, "Name") != Some(NAME)
+        || desktop_key(&installed, "Icon") != Some(ID)
+        || !installed.contains(&*file.to_string_lossy())
+    {
         return Err(format!("the installed launcher doesn't target the AppImage: {installed}"));
     }
     for size in ICON_SIZES {
@@ -255,6 +260,7 @@ mod tests {
         assert!(!ID.contains('-'), "{ID} has a dash, so icon themes shorten it to one of theirs");
         let entry = std::fs::read_to_string(root().join(format!("assets/linux/{ID}.desktop")))
             .unwrap_or_else(|e| panic!("assets/linux/{ID}.desktop: {e}"));
+        assert_eq!(desktop_key(&entry, "Name"), Some(NAME));
         assert_eq!(desktop_key(&entry, "Icon"), Some(ID));
         assert_eq!(desktop_key(&entry, "StartupWMClass"), Some(ID));
         assert_eq!(desktop_key(&entry, "Exec"), Some(format!("{BIN} %U").as_str()));

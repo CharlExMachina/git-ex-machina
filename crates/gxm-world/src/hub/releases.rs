@@ -50,7 +50,7 @@ fn latest_json(url: &str, r: &ReleaseData) -> serde_json::Value {
     let digest: String = Sha256::digest(&r.bytes).iter().map(|b| format!("{b:02x}")).collect();
     serde_json::json!({
         "tag_name": format!("v{}", r.version),
-        "name": format!("git-ex-machina {}", r.version),
+        "name": format!("Git Ex Machina {}", r.version),
         "body": r.notes,
         "html_url": format!("https://github.com/{}/releases/tag/v{}", gxm_core::update::REPO, r.version),
         "draft": false,

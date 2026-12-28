@@ -1,5 +1,5 @@
 //! `cargo xtask macapp`: the macOS release, as a disk image per architecture,
-//! `git-ex-machina-<arch>.dmg`, holding `git-ex-machina.app` beside a link to Applications.
+//! `git-ex-machina-<arch>.dmg`, holding `Git Ex Machina.app` beside a link to Applications.
 //!
 //! Gatekeeper opens an app downloaded from the internet only when it's signed with a Developer
 //! ID, with the hardened runtime and a secure timestamp, and Apple has notarized it. So both the
@@ -21,7 +21,10 @@ use std::process::{Command, Stdio};
 
 use crate::{build_world, release, root, run, target};
 
-/// The binary, which also names the app and the disk image.
+/// What the app is called on macOS: the `.app` bundle, its executable, `Info.plist`, and the
+/// mounted disk image volume.
+const NAME: &str = gxm_app::TITLE;
+/// The binary Cargo builds, which also names the disk image the updater downloads.
 const BIN: &str = "git-ex-machina";
 /// The bundle id, the same id the Linux desktop entry and window use.
 const ID: &str = gxm_app::APP_ID;
@@ -47,7 +50,7 @@ pub fn macapp(args: &[String]) -> Result<(), String> {
     run(Command::new("cargo")
         .args(["build", "--release", "--quiet", "-p", "gxm-app", "--bin", BIN])
         .current_dir(root()))?;
-    let app = out.join(format!("{BIN}.app"));
+    let app = out.join(format!("{NAME}.app"));
     lay_out(&app, &target().join("release").join(BIN), &version, &out)?;
 
     let dmg = out.join(format!("{BIN}-{arch}.dmg"));
@@ -75,7 +78,7 @@ pub fn macapp(args: &[String]) -> Result<(), String> {
     Ok(())
 }
 
-/// `git-ex-machina.app`: the binary, `Info.plist`, and the icon.
+/// `Git Ex Machina.app`: the binary, `Info.plist`, and the icon.
 ///
 /// The icon's source is `assets/macos/AppIcon.icon`, in Icon Composer's format. macOS 26 and
 /// later draw only an icon compiled from that (into `Assets.car`) as a full tile; an `.icns`
@@ -86,7 +89,7 @@ fn lay_out(app: &Path, binary: &Path, version: &str, scratch: &Path) -> Result<(
     for dir in [contents.join("MacOS"), resources.clone()] {
         std::fs::create_dir_all(dir).map_err(|e| e.to_string())?;
     }
-    std::fs::copy(binary, contents.join("MacOS").join(BIN)).map_err(|e| format!("copy {}: {e}", binary.display()))?;
+    std::fs::copy(binary, contents.join("MacOS").join(NAME)).map_err(|e| format!("copy {}: {e}", binary.display()))?;
     std::fs::write(contents.join("Info.plist"), info_plist(version)).map_err(|e| e.to_string())?;
     run(Command::new("plutil").arg("-lint").arg(contents.join("Info.plist")).stdout(Stdio::null()))?;
     run(Command::new("xcrun")
@@ -116,9 +119,9 @@ fn info_plist(version: &str) -> String {
 	<key>CFBundleDevelopmentRegion</key>
 	<string>en</string>
 	<key>CFBundleDisplayName</key>
-	<string>{BIN}</string>
+	<string>{NAME}</string>
 	<key>CFBundleExecutable</key>
-	<string>{BIN}</string>
+	<string>{NAME}</string>
 	<key>CFBundleIconFile</key>
 	<string>AppIcon</string>
 	<key>CFBundleIconName</key>
@@ -128,7 +131,7 @@ fn info_plist(version: &str) -> String {
 	<key>CFBundleInfoDictionaryVersion</key>
 	<string>6.0</string>
 	<key>CFBundleName</key>
-	<string>{BIN}</string>
+	<string>{NAME}</string>
 	<key>CFBundlePackageType</key>
 	<string>APPL</string>
 	<key>CFBundleShortVersionString</key>
@@ -203,10 +206,10 @@ fn json_field<'a>(json: &'a str, key: &str) -> Option<&'a str> {
 fn disk_image(app: &Path, dmg: &Path) -> Result<(), String> {
     let stage = dmg.with_extension("stage");
     std::fs::create_dir_all(&stage).map_err(|e| e.to_string())?;
-    run(Command::new("ditto").arg(app).arg(stage.join(format!("{BIN}.app"))))?;
+    run(Command::new("ditto").arg(app).arg(stage.join(format!("{NAME}.app"))))?;
     std::os::unix::fs::symlink("/Applications", stage.join("Applications")).map_err(|e| e.to_string())?;
     run(Command::new("hdiutil")
-        .args(["create", "-quiet", "-volname", BIN, "-fs", "HFS+", "-format", "UDZO", "-ov", "-srcfolder"])
+        .args(["create", "-quiet", "-volname", NAME, "-fs", "HFS+", "-format", "UDZO", "-ov", "-srcfolder"])
         .arg(&stage)
         .arg(dmg))?;
     std::fs::remove_dir_all(&stage).map_err(|e| e.to_string())
@@ -251,7 +254,7 @@ fn try_it(app: &Path, dmg: &Path, signed: bool) -> Result<(), String> {
         .args(["attach", "-quiet", "-nobrowse", "-readonly", "-mountpoint"])
         .arg(&mount)
         .arg(dmg))?;
-    let started = start(&mount.join(format!("{BIN}.app/Contents/MacOS/{BIN}")));
+    let started = start(&mount.join(format!("{NAME}.app/Contents/MacOS/{NAME}")));
     run(Command::new("hdiutil").args(["detach", "-quiet"]).arg(&mount))?;
     std::fs::remove_dir(&mount).map_err(|e| e.to_string())?;
     started?;
@@ -316,7 +319,9 @@ mod tests {
     fn the_bundle_names_its_binary_icon_and_version() {
         let plist = info_plist("1.2.3");
         for want in [
-            format!("<key>CFBundleExecutable</key>\n\t<string>{BIN}</string>"),
+            format!("<key>CFBundleDisplayName</key>\n\t<string>{NAME}</string>"),
+            format!("<key>CFBundleName</key>\n\t<string>{NAME}</string>"),
+            format!("<key>CFBundleExecutable</key>\n\t<string>{NAME}</string>"),
             format!("<key>CFBundleIdentifier</key>\n\t<string>{ID}</string>"),
             "<key>CFBundleShortVersionString</key>\n\t<string>1.2.3</string>".to_owned(),
             "<key>CFBundleIconFile</key>\n\t<string>AppIcon</string>".to_owned(),
@@ -324,5 +329,6 @@ mod tests {
         ] {
             assert!(plist.contains(&want), "Info.plist lacks {want}:\n{plist}");
         }
+        assert_eq!(NAME, "Git Ex Machina");
     }
 }

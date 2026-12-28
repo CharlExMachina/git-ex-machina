@@ -30,7 +30,7 @@ pub fn control(s: &App, t: &Theme) -> Option<(El, Option<El>)> {
                 Variant::Ghost,
                 &icons::CHECK,
                 Some(t.added),
-                &format!("Up to date: git-ex-machina {version} is the latest. Check again"),
+                &format!("Up to date: {} {version} is the latest. Check again", crate::TITLE),
             )),
             None,
         ),
@@ -86,7 +86,7 @@ pub fn sheet(s: &App, t: &Theme, error: Option<&str>) -> (String, String, Vec<El
     let Some(release) = s.update.release() else {
         return (String::new(), String::new(), Vec::new(), row());
     };
-    let title = format!("git-ex-machina {} is ready", release.version);
+    let title = format!("{} {} is ready", crate::TITLE, release.version);
     let about = "It's installed, and takes over from the next start. Restart now to use it; your repositories and settings stay as they are."
         .to_owned();
     let mut lines = col().w_full().gap(6.0);

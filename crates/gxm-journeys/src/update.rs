@@ -78,7 +78,7 @@ pub fn update_app() -> Journey {
     #[cfg(target_os = "macos")]
     let journey = journey.wait_for(keys::UPDATE, "Installing 0.2.0…").mark("installing");
     journey
-        .wait_for(keys::SHEET, "git-ex-machina 0.2.0 is ready")
+        .wait_for(keys::SHEET, "Git Ex Machina 0.2.0 is ready")
         .see_in(keys::SHEET, "takes over from the next start")
         .see_in(keys::UPDATE_NOTES, "What's new")
         .see_in(keys::UPDATE_NOTES, "Restart to update: new versions install themselves, and say what changed.")
@@ -101,7 +101,7 @@ pub fn update_app() -> Journey {
         .see_in(keys::UPDATE, "Restart to update to 0.2.0")
         .mark("later")
         .tap(keys::UPDATE)
-        .see_in(keys::SHEET, "git-ex-machina 0.2.0 is ready")
+        .see_in(keys::SHEET, "Git Ex Machina 0.2.0 is ready")
         // Restart starts the new version from the same place, then this one quits.
         .tap(keys::UPDATE_RESTART)
         .quits()
@@ -151,7 +151,7 @@ mod build {
     }
 }
 
-/// The Mac app: the program inside `git-ex-machina.app`, signed (ad hoc, as a world has no
+/// The Mac app: the program inside `Git Ex Machina.app`, signed (ad hoc, as a world has no
 /// Developer ID), and released in a disk image beside a link to Applications, as `cargo xtask
 /// macapp` builds it.
 #[cfg(target_os = "macos")]
@@ -162,15 +162,17 @@ mod build {
 
     use gxm_world::World;
 
-    const NAME: &str = "git-ex-machina";
+    const NAME: &str = gxm_app::TITLE;
 
     fn bundle(app: &Path, program: &str) {
         let made = (|| {
             std::fs::create_dir_all(app.join("Contents/MacOS"))?;
             let plist = format!(
                 "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<plist version=\"1.0\"><dict>\
+                 <key>CFBundleDisplayName</key><string>{NAME}</string>\
                  <key>CFBundleExecutable</key><string>{NAME}</string>\
                  <key>CFBundleIdentifier</key><string>com.charlexmachina.GitExMachina.world</string>\
+                 <key>CFBundleName</key><string>{NAME}</string>\
                  <key>CFBundlePackageType</key><string>APPL</string></dict></plist>\n"
             );
             std::fs::write(app.join("Contents/Info.plist"), plist)?;
