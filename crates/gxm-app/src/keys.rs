@@ -119,13 +119,17 @@ pub const CLONE_MANUAL: &str = "clone-manual";
 pub const CLONE_GITHUB: &str = "clone-github";
 pub const CLONE_RETRY: &str = "clone-retry";
 pub const CLONE_ERROR: &str = "clone-error";
+pub const CLONE_FOOTER: &str = "clone-footer";
 pub const CLONE_CANCEL: &str = "clone-cancel";
 pub const CLONE_PROGRESS: &str = "clone-progress";
 pub const CLONE_URL: &str = "clone-url";
 pub const CLONE_INTO: &str = "clone-into";
 /// Clone's Choose…: where it clones into, picked in the system's folder chooser.
 pub const CLONE_CHOOSE: &str = "clone-choose";
-/// What Clone will do: the URL it clones over SSH, and the folder it clones into.
+/// The choice between HTTPS and SSH, for a repository that has both.
+pub const CLONE_HTTPS: &str = "clone-https";
+pub const CLONE_SSH: &str = "clone-ssh";
+/// What Clone will do: the URL it clones from, and the folder it clones into.
 pub const CLONE_PLAN: &str = "clone-plan";
 pub const CLONE_CONFIRM: &str = "clone-confirm";
 /// Making a folder a repository: its name, where it lives, the README and the ignore list.

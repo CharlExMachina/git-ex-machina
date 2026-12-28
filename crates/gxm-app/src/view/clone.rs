@@ -1,6 +1,7 @@
 //! The clone window. The title bar and actions stay in reach while long addresses and
 //! paths wrap in the scrolling form.
 
+use gxm_core::clone::Transport;
 use rune::{Cx, El, ScrollSpec, col, icon, row, text};
 use rune_kit::{Combobox, ComboboxOption, Kit, Loader, PaletteSeed};
 
@@ -52,7 +53,13 @@ pub(crate) fn window(s: &CloneWindow, cx: &mut Cx<CloneWindow>) -> El {
             "Paste a URL or type owner/name for GitHub",
             keys::CLONE_URL,
             |s: &mut CloneWindow| &mut s.url,
-            handlers,
+            // Another address is another choice of HTTPS or SSH.
+            |field| {
+                handlers(field).on_input_change(|s: &mut CloneWindow, _| {
+                    s.error = None;
+                    s.manual_transport = None;
+                })
+            },
         ));
     } else {
         let width = cx.layout_size(keys::CLONE_REPOS).map_or(400.0, |size| size[0]);
@@ -205,9 +212,25 @@ fn path(t: &Theme, label: &'static str, value: String) -> El {
         .child(text(value).font(ty::MONO).color(t.ink).wrap_anywhere().selectable(true).grow(1.0).min_w(0.0))
 }
 
+/// HTTPS or SSH, for a repository that has both.
+fn transports(t: &Theme, current: Transport) -> El {
+    let option = |label, key, transport| {
+        let on = current == transport;
+        let label = ui::segment_label(t, label, on).key(key);
+        (label.role("button").on_press(move |s: &mut CloneWindow| s.set_transport(transport)), on)
+    };
+    ui::segmented(
+        t,
+        vec![option("HTTPS", keys::CLONE_HTTPS, Transport::Https), option("SSH", keys::CLONE_SSH, Transport::Ssh)],
+    )
+}
+
 fn footer(s: &CloneWindow, t: &Theme, kit: &Kit, ready: bool) -> El {
     let mut footer = row()
+        .key(keys::CLONE_FOOTER)
         .w_full()
+        // The height HTTPS or SSH gives it, so it stays put when the choice comes and goes.
+        .min_h(61.0)
         .px(20.0)
         .py(16.0)
         .center_y()
@@ -232,6 +255,9 @@ fn footer(s: &CloneWindow, t: &Theme, kit: &Kit, ready: bool) -> El {
                 .wrap(),
         );
     } else {
+        if let Some(current) = s.transport_choice() {
+            footer = footer.child(transports(t, current)).child(row().grow(1.0));
+        }
         cancel = cancel.on_press_tx(CloneWindow::cancel);
         clone = if ready { clone.on_press(CloneWindow::submit) } else { clone.disabled(true).opacity(0.55) };
     }

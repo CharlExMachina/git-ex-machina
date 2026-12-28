@@ -64,14 +64,41 @@ done
     .see("ana-ruiz/site")
     .see("studio/site")
     .tap_text("studio/site")
-    .see_in(keys::CLONE_PLAN, "git@github.com:studio/site.git")
+    // Signed in is enough to clone: HTTPS, unless SSH is asked for.
+    .see_in(keys::CLONE_PLAN, "https://github.com/studio/site.git")
     .see_in(keys::CLONE_PLAN, "~/code/site")
+    .see_in(keys::CLONE_HTTPS, "HTTPS")
+    .tap(keys::CLONE_SSH)
+    .see_in(keys::CLONE_PLAN, "git@github.com:studio/site.git")
+    .mark("over-ssh")
+    // A pasted address says which it is, and can be switched too.
     .tap(keys::CLONE_MANUAL)
+    .gone(keys::CLONE_SSH)
     .type_text("https://gitlab.com/design-team/field-notes-from-the-northern-atlantic-expedition")
+    .see_in(keys::CLONE_PLAN, "https://gitlab.com/design-team/field-notes-from-the-northern-atlantic-expedition.git")
+    .tap(keys::CLONE_SSH)
     .see_in(keys::CLONE_PLAN, "git@gitlab.com:design-team/field-notes-from-the-northern-atlantic-expedition.git")
     .mark("manual")
+    // Another address is another choice.
+    .tap(keys::CLONE_URL)
+    .press(Press::cmd("a"))
+    .type_text("studio/lantern")
+    .see_in(keys::CLONE_PLAN, "https://github.com/studio/lantern.git")
+    // An SSH address stays as it's written. A host only this computer's SSH config knows has
+    // no HTTPS address to switch to.
+    .press(Press::cmd("a"))
+    .type_text("git@github.com:studio/lantern.git")
+    .see_in(keys::CLONE_PLAN, "git@github.com:studio/lantern.git")
+    .see_in(keys::CLONE_SSH, "SSH")
+    .press(Press::cmd("a"))
+    .type_text("git@github.com-work:studio/lantern.git")
+    .see_in(keys::CLONE_PLAN, "git@github.com-work:studio/lantern.git")
+    .gone(keys::CLONE_HTTPS)
+    // The repository picked keeps its own choice.
     .tap(keys::CLONE_GITHUB)
     .see_in(keys::CLONE_PLAN, "git@github.com:studio/site.git")
+    .tap(keys::CLONE_HTTPS)
+    .see_in(keys::CLONE_PLAN, "https://github.com/studio/site.git")
     .mark("selected")
     .tap(keys::CLONE_CONFIRM)
     .wait_for(keys::CLONE_CONFIRM, "Cloning…")
@@ -79,6 +106,7 @@ done
     .press(Press::ESCAPE)
     .tap(keys::CLONE_CONFIRM)
     .see_in(keys::CLONE_CONFIRM, "Cloning…")
+    .gone(keys::CLONE_HTTPS)
     .wait_for(keys::CLONE_PROGRESS, "100%")
     .mark("cloning")
     .outside("the checkout finishes", |w| {
@@ -90,7 +118,7 @@ done
         let ws = gxm_core::workspace::Workspace::load(w.env()).map_err(|e| e.to_string())?;
         let path = w.code().join("site");
         let url = w.git(&path, &["config", "--get", "remote.origin.url"]);
-        if ws.repos.iter().any(|r| r.path == path) && url.trim() == "git@github.com:studio/site.git" {
+        if ws.repos.iter().any(|r| r.path == path) && url.trim() == "https://github.com/studio/site.git" {
             Ok(())
         } else {
             Err(format!("workspace {:?}, origin {url:?}", ws.repos))

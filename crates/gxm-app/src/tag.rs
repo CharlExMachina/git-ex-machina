@@ -211,7 +211,7 @@ pub fn step(sheet: &mut Option<TagSheet>, fields: &mut TagFields, event: TagEven
             vec![TagEffect::Close, TagEffect::Done(said)]
         }
         (Some(t), TagEvent::Landed(Err(message))) => {
-            t.phase = Phase::Editing { error: Some(Ops::reason(&message).to_owned()) };
+            t.phase = Phase::Editing { error: Some(Ops::reason(&message)) };
             vec![]
         }
         (Some(t), TagEvent::Cancel) if t.phase.editing() => {
@@ -264,7 +264,7 @@ mod tests {
 
     fn opening(commit: &str) -> Box<Opening> {
         Box::new(Opening {
-            env: gxm_core::env::Env::from_process(),
+            env: crate::process_env(),
             repo: PathBuf::from("/code/beacon"),
             commit: commit.to_owned(),
             short: commit.get(..7).unwrap_or(commit).to_owned(),

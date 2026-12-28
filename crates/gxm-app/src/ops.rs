@@ -2,7 +2,7 @@
 //! while git works, then back to `Idle` with the repository re-read (`load.rs`), or `Failed` with git's
 //! message until the next attempt or another repository.
 
-use gxm_core::git::GitError;
+use gxm_core::git::{self, GitError};
 use gxm_core::ops::{self, Op};
 use rune::Latest;
 
@@ -48,13 +48,9 @@ impl Ops {
         }
     }
 
-    /// Git's reason, from its output: the `fatal:` or `error:` line, else the first line.
-    pub fn reason(message: &str) -> &str {
-        let lines = || message.lines().map(str::trim).filter(|l| !l.is_empty());
-        lines()
-            .find_map(|l| l.strip_prefix("fatal: ").or_else(|| l.strip_prefix("error: ")))
-            .or_else(|| lines().next())
-            .unwrap_or("git failed")
+    /// Git's reason, in a sentence, from its output (see [`git::reason`]).
+    pub fn reason(message: &str) -> String {
+        git::reason(message)
     }
 }
 

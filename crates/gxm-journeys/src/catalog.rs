@@ -94,7 +94,7 @@ pub fn get_started() -> Journey {
     .gone(keys::REPO_FILTER)
     .gone(keys::FETCH)
     .gone(keys::INSPECTOR)
-    // Signing in can wait (cloning goes over SSH), so it's offered quietly, apart.
+    // Signing in can wait (public repositories clone without it), so it's offered quietly, apart.
     .see_in(keys::ACCOUNT, "Sign in to GitHub")
     // Updates, in the corner: none found on start, so it offers to check, as an icon.
     .see_in(keys::UPDATE, "Check for updates")
@@ -216,7 +216,7 @@ pub fn get_started() -> Journey {
         if has("lantern") && has("field-notes") { Ok(()) } else { Err(format!("workspace: {:?}", ws.repos)) }
     })
     .mark("added")
-    // Clone takes the URL as GitHub's page shows it, and clones over SSH beside the others.
+    // Clone takes the URL as GitHub's page shows it, and clones over HTTPS beside the others.
     .tap(keys::ADD_REPO)
     .tap(keys::ADD_MENU_CLONE)
     .see_in(keys::CLONE_WINDOW, "Clone a repository")
@@ -224,7 +224,7 @@ pub fn get_started() -> Journey {
     .gone(keys::SHEET)
     .gone(keys::CLONE_REPOS)
     .type_text("https://github.com/studio/site")
-    .see_in(keys::CLONE_PLAN, "git@github.com:studio/site.git")
+    .see_in(keys::CLONE_PLAN, "https://github.com/studio/site.git")
     .see_in(keys::CLONE_PLAN, "~/code/site")
     .moves_window(keys::CLONE_TOOLBAR)
     // Where it lands can be chosen too: picking a folder fills Into, and cloning waits.
@@ -244,12 +244,12 @@ pub fn get_started() -> Journey {
     .gone(keys::SHEET)
     .see_in(keys::repo("site"), "main · studio")
     .see_in(keys::INSPECTOR_TITLE, "Publish the landing page")
-    .world_check("site is cloned, with the SSH URL as its origin", |w| {
+    .world_check("site is cloned, with the HTTPS URL as its origin", |w| {
         let url = w.git(&w.code().join("site"), &["config", "--get", "remote.origin.url"]);
-        if url.trim() == "git@github.com:studio/site.git" { Ok(()) } else { Err(format!("origin is {url:?}")) }
+        if url.trim() == "https://github.com/studio/site.git" { Ok(()) } else { Err(format!("origin is {url:?}")) }
     })
     .mark("cloned")
-    // Cloning it again would land on the copy that's there, so it says so.
+    // Cloning it again, over SSH this time, would land on the copy that's there, so it says so.
     .tap(keys::ADD_REPO)
     .tap(keys::ADD_MENU_CLONE)
     .type_text("git@github.com:studio/site.git")

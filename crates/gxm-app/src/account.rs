@@ -177,7 +177,9 @@ impl App {
         self.account_jobs.photo.cancel();
         self.account_jobs.avatar = None;
         self.account = signed_in.map(|(user, token)| Arc::new(GitHubAccount::new(&self.env, user, token)));
-        self.clone_link.account_changed(self.account.clone());
+        let reconnect = token != self.env.forge.github_token;
+        self.env.forge.github_token = token;
+        self.clone_link.account_changed(self.account.clone(), self.env.forge.github_token.clone());
         if let Some(account) = &self.account {
             self.account_jobs.photo.request((self.env.clone(), account.clone()), |(env, account)| {
                 let bytes = account.avatar(&env)?;
@@ -187,8 +189,7 @@ impl App {
                 Some(image)
             });
         }
-        if token != self.env.forge.github_token {
-            self.env.forge.github_token = token;
+        if reconnect {
             if let Some(r) = self.repo() {
                 let (path, origin) = (r.summary.path.clone(), r.summary.origin.clone());
                 self.pulls.open(&self.env, path, origin.as_ref());
