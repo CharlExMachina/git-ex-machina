@@ -8,6 +8,7 @@ mod settings;
 mod tags;
 mod work;
 
+use std::ffi::OsString;
 use std::io::{self, Write};
 use std::path::PathBuf;
 use std::process::ExitCode;
@@ -34,7 +35,7 @@ Usage:
   gxm tag NAME [COMMIT] [-C PATH] [-m MESSAGE] [--push]
                                   Tag COMMIT (default HEAD); --push sends the tag to origin
   gxm add PATH                    Add a repository on disk to the workspace
-  gxm clone URL [INTO]            Clone over SSH into INTO (default ~/code) and add it
+  gxm clone URL [INTO]            Clone into INTO (default ~/code) and add it. OWNER/NAME is on GitHub
   gxm auth login                  Sign in to GitHub with a one-time code
   gxm auth status                 Who's signed in, checked with GitHub
   gxm auth token                  Print the token, for scripts
@@ -48,12 +49,20 @@ Usage:
   gxm help                        This message
 ";
 
-pub fn run(args: &[String]) -> ExitCode {
+/// This process's environment, where git asks this same program for the GitHub sign-in.
+/// `before` is what the program takes before a gxm command: the app's `--cli`.
+pub fn process_env(before: &[&str]) -> Env {
     let env = Env::from_process();
+    let Ok(program) = std::env::current_exe() else { return env };
+    let command = before.iter().chain(&["auth", "git-credential"]).map(OsString::from);
+    env.with_git_credential_helper([program.into()].into_iter().chain(command).collect())
+}
+
+pub fn run(env: &Env, args: &[String]) -> ExitCode {
     let mut out = io::stdout().lock();
     let result = match args.first().map(String::as_str) {
-        Some("agents") => agents::agents(&env, &args[1..], &mut out),
-        command => other(&env, command, args, &mut out).map_err(agents::Failed::from),
+        Some("agents") => agents::agents(env, &args[1..], &mut out),
+        command => other(env, command, args, &mut out).map_err(agents::Failed::from),
     };
     match result {
         Ok(()) => ExitCode::SUCCESS,
@@ -148,9 +157,20 @@ fn clone(env: &Env, args: &[String], out: &mut impl Write) -> Result<(), String>
     let source = gxm_core::clone::source(typed).ok_or_else(|| format!("{typed:?} isn't a repository URL"))?;
     let dest = gxm_core::clone::destination(&into, &source);
     writeln!(out, "Cloning {} into {}", source.url, env.tilde(&dest)).map_err(|e| e.to_string())?;
-    gxm_core::clone::run(env, &source.url, &dest, &mut |_| {}, &|| false).map_err(|e| e.to_string())?;
+    gxm_core::clone::run(&signed_in(env), &source.url, &dest, &mut |_| {}, &|| false).map_err(|e| e.to_string())?;
     workspace::add_repo(env, &dest).map_err(|e| e.to_string())?;
     writeln!(out, "Added {}", env.tilde(&dest)).map_err(|e| e.to_string())
+}
+
+/// `env` with a token for git to reach GitHub with: the process's (`GH_TOKEN`) first, else the
+/// sign-in's. A Keychain that can't be read is no reason to stop: a public repository, another
+/// host and SSH all work without it.
+fn signed_in(env: &Env) -> Env {
+    let mut env = env.clone();
+    if env.forge.github_token.is_none() {
+        env.forge.github_token = gxm_core::auth::token(&env).ok().flatten();
+    }
+    env
 }
 
 fn auth(env: &Env, args: &[String], out: &mut impl Write) -> Result<(), String> {
@@ -184,6 +204,11 @@ fn auth(env: &Env, args: &[String], out: &mut impl Write) -> Result<(), String> 
             let who = auth::signed_in(env).ok_or("not signed in to github.com")?;
             auth::sign_out(env).map_err(fail)?;
             say(out, format!("Signed out of github.com ({})", who.login)).map_err(|e| e.to_string())
+        }
+        // What git runs to sign in (see `process_env`); not a command for a person.
+        Some("git-credential") => {
+            let action = args.get(1).ok_or("git-credential takes get, store or erase")?;
+            auth::git_credential(env, action, &mut io::stdin().lock(), out).map_err(fail)
         }
         _ => Err(format!("auth takes login, status, token or logout\n\n{USAGE}")),
     }

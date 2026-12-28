@@ -1,5 +1,5 @@
-//! A tiny HTTP/1.1 server on 127.0.0.1: one request per connection, JSON in and out (or a
-//! download, sent slowly enough to watch it arrive). Enough to stand in for a provider's API at
+//! A tiny HTTP/1.1 server on 127.0.0.1: one request per connection, JSON in and out (or git's
+//! packs, or a download sent slowly enough to watch it arrive). Enough to stand in for a provider's API at
 //! the network edge, and nothing more.
 
 use std::io::{BufRead, BufReader, Read, Write};
@@ -13,20 +13,21 @@ pub struct Request {
     pub method: String,
     pub path: String,
     pub authorization: Option<String>,
-    pub body: String,
+    pub body: Vec<u8>,
 }
 
-/// An answer: its status and body, and whether to send the body slowly, as a download over a
-/// real connection arrives, so its progress shows.
+/// An answer: its status and body, the body's content type, and whether to send it slowly, as a
+/// download over a real connection arrives, so its progress shows.
 pub struct Reply {
     pub status: u16,
     pub body: Vec<u8>,
+    pub kind: String,
     pub paced: bool,
 }
 
 impl From<(u16, String)> for Reply {
     fn from((status, body): (u16, String)) -> Reply {
-        Reply { status, body: body.into_bytes(), paced: false }
+        Reply { status, body: body.into_bytes(), kind: "application/json".to_owned(), paced: false }
     }
 }
 
@@ -99,8 +100,8 @@ fn serve(stream: TcpStream, handle: &impl Fn(Request) -> Reply) -> std::io::Resu
     }
     let mut body = vec![0; length];
     reader.read_exact(&mut body)?;
-    let request = Request { method, path, authorization, body: String::from_utf8_lossy(&body).into_owned() };
-    let Reply { status, body, paced } = handle(request);
+    let request = Request { method, path, authorization, body };
+    let Reply { status, body, kind, paced } = handle(request);
     let reason = match status {
         200 => "OK",
         201 => "Created",
@@ -113,10 +114,11 @@ fn serve(stream: TcpStream, handle: &impl Fn(Request) -> Reply) -> std::io::Resu
         _ => "Error",
     };
     let mut stream = stream;
-    let kind = if paced { "application/octet-stream" } else { "application/json" };
+    // Git sends a sign-in only once it's asked for one.
+    let challenge = if status == 401 { "WWW-Authenticate: Basic realm=\"GitHub\"\r\n" } else { "" };
     write!(
         stream,
-        "HTTP/1.1 {status} {reason}\r\nContent-Type: {kind}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+        "HTTP/1.1 {status} {reason}\r\nContent-Type: {kind}\r\n{challenge}Content-Length: {}\r\nConnection: close\r\n\r\n",
         body.len()
     )?;
     let piece = if paced { body.len().div_ceil(PIECES).max(1) } else { body.len().max(1) };

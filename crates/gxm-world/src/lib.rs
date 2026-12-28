@@ -7,7 +7,8 @@
 //!
 //! Remotes keep realistic URLs (`git@github.com:studio/atlas-web.git`). The world's
 //! `.gitconfig` rewrites them with `insteadOf` to the local bare repositories, so fetch, pull
-//! and push are real git operations that never touch the network.
+//! and push are real git operations that never touch the network. [`World::github_over_http`]
+//! puts the world's GitHub, and its sign-in, between git and those repositories.
 
 use std::path::{Path, PathBuf};
 
@@ -30,7 +31,7 @@ pub const VERSION: &str = "0.1.0";
 /// elsewhere.
 pub const INSTALLED: &str = if cfg!(target_os = "macos") { "Git Ex Machina.app" } else { "git-ex-machina.AppImage" };
 
-/// Hosts whose SSH URLs the world serves locally.
+/// Hosts whose SSH and HTTPS URLs the world serves locally.
 pub const HOSTS: &[&str] = &["github.com", "gitlab.com", "bitbucket.org"];
 
 /// A sandbox. Deleted on drop unless it was made with [`World::create_in`].
@@ -98,7 +99,6 @@ impl World {
         );
         for host in HOSTS {
             let base = root.join("remotes").join(host);
-            // HTTPS too, for someone who switches a remote to it.
             cfg.push_str(&format!(
                 "[url \"file://{}/\"]\n\tinsteadOf = git@{host}:\n\tinsteadOf = https://{host}/\n",
                 base.display()
@@ -115,6 +115,15 @@ impl World {
     /// Forgets Ana's sign-in, so the world starts signed out of GitHub.
     pub fn sign_out(&self) {
         gxm_core::auth::sign_out(&self.env).unwrap_or_else(|e| fail("sign Ana out", e));
+    }
+
+    /// From here on, `https://github.com` is the world's GitHub ([`hub`]), where every repository
+    /// is private: git has to sign in, as it does over HTTPS. SSH URLs stay as they were.
+    pub fn github_over_http(&self) {
+        let https = "https://github.com/";
+        let local = format!("url.file://{}/.insteadOf", self.root.join("remotes/github.com").display());
+        self.git(&self.root, &["config", "--global", "--unset", &local, &format!("^{https}$")]);
+        self.git(&self.root, &["config", "--global", &format!("url.{}/.insteadOf", self.hub.url()), https]);
     }
 
     /// Puts an executable `name` on the world's tool path (`~/.local/bin`), running `script`
