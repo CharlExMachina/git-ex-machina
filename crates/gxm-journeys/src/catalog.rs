@@ -116,7 +116,7 @@ pub fn get_started() -> Journey {
     .gone(keys::SETTINGS_DIALOG)
     // Checking by hand says what it found: this is the latest.
     .tap(keys::UPDATE)
-    .wait_for(keys::UPDATE, "Up to date: git-ex-machina 0.1.0 is the latest")
+    .wait_for(keys::UPDATE, "Up to date: Git Ex Machina 0.1.0 is the latest")
     // Add asks for a folder, starting where repositories usually live.
     .tap(keys::EMPTY_ADD)
     .see_in(keys::SHEET, "Add a repository")

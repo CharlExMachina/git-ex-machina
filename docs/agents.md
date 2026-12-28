@@ -28,7 +28,7 @@ The desktop download includes the CLI. Use the example for your system in a Bash
 alias gxm='"$HOME/Applications/git-ex-machina-x86_64.AppImage" --cli'
 
 # macOS
-alias gxm='/Applications/git-ex-machina.app/Contents/MacOS/git-ex-machina --cli'
+alias gxm='"/Applications/Git Ex Machina.app/Contents/MacOS/Git Ex Machina" --cli'
 ```
 
 On Linux without FUSE, extract the AppImage once in an empty folder with `~/Applications/git-ex-machina-x86_64.AppImage --appimage-extract`. Use the resulting `squashfs-root/AppRun --cli` by its full path. For agent runs, avoid the temporary `--appimage-extract-and-run` wrapper. Ctrl-C can end that wrapper before the CLI has finished stopping.

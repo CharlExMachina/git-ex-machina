@@ -38,7 +38,7 @@ fn install_from(
         .arg(&disk)
         .arg(&image))
     .map_err(|e| UpdateError::Write(format!("couldn't open the disk image: {e}")))?;
-    let new = stage.join(app.file_name().unwrap_or("git-ex-machina.app".as_ref()));
+    let new = stage.join(app.file_name().unwrap_or("Git Ex Machina.app".as_ref()));
     let copied = copy_app(&disk, &new);
     // A disk image left open only costs a mount; a stubborn one is forced.
     if run(Command::new("hdiutil").args(["detach", "-quiet"]).arg(&disk)).is_err() {
@@ -49,7 +49,7 @@ fn install_from(
     swap(app, &new, &stage.join("old.app"))
 }
 
-/// `/Applications/.git-ex-machina.app.update` for `/Applications/git-ex-machina.app`.
+/// `/Applications/.Git Ex Machina.app.update` for `/Applications/Git Ex Machina.app`.
 fn staging(app: &Path) -> PathBuf {
     let name = app.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
     app.with_file_name(format!(".{name}.update"))
@@ -87,7 +87,7 @@ fn trust(running: &Path, new: &Path) -> Result<(), UpdateError> {
                 .args(["--verify", "--deep", "--strict"])
                 .arg(format!("-R={requirement}"))
                 .arg(new))
-            .map_err(|_| untrusted("isn't signed by git-ex-machina's developer"))?;
+            .map_err(|_| untrusted("isn't signed by Git Ex Machina's developer"))?;
             run(Command::new("spctl").args(["--assess", "--type", "execute"]).arg(new))
                 .map_err(|_| untrusted("isn't notarized by Apple"))
         }
@@ -146,13 +146,13 @@ mod tests {
 
     #[test]
     fn an_update_stages_beside_the_app_it_replaces() {
-        let at = staging(Path::new("/Applications/git-ex-machina.app"));
-        assert_eq!(at, Path::new("/Applications/.git-ex-machina.app.update"));
+        let at = staging(Path::new("/Applications/Git Ex Machina.app"));
+        assert_eq!(at, Path::new("/Applications/.Git Ex Machina.app.update"));
     }
 
     #[test]
     fn a_new_version_must_come_from_whoever_signed_this_one() {
-        let released = "Executable=/Applications/git-ex-machina.app/Contents/MacOS/git-ex-machina\n\
+        let released = "Executable=/Applications/Git Ex Machina.app/Contents/MacOS/Git Ex Machina\n\
             Identifier=com.charlexmachina.GitExMachina\n\
             Format=app bundle with Mach-O thin (arm64)\n\
             TeamIdentifier=M8DQ92H3R6\n\
@@ -161,7 +161,7 @@ mod tests {
         assert_eq!(signer(released), Some(Signer::Developer(requirement)));
         let ad_hoc = "Identifier=gxm\nSignature=adhoc\nTeamIdentifier=not set\n# designated => cdhash H\"94ec\"\n";
         assert_eq!(signer(ad_hoc), Some(Signer::Anyone), "a build of one's own");
-        let unsigned = "/Applications/git-ex-machina.app: code object is not signed at all\n";
+        let unsigned = "/Applications/Git Ex Machina.app: code object is not signed at all\n";
         assert_eq!(signer(unsigned), Some(Signer::Anyone));
         assert_eq!(
             signer("TeamIdentifier=M8DQ92H3R6\n"),

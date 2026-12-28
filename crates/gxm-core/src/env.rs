@@ -75,7 +75,7 @@ impl Install {
 pub enum Bundle {
     /// The AppImage file (the AppImage runtime's `APPIMAGE`).
     AppImage(PathBuf),
-    /// The Mac app, `git-ex-machina.app`, wherever the person put it.
+    /// The Mac app, `Git Ex Machina.app`, wherever the person put it.
     MacApp(PathBuf),
 }
 
@@ -91,7 +91,7 @@ impl Bundle {
         }
     }
 
-    /// The Mac app `exe` runs inside (`…/git-ex-machina.app/Contents/MacOS/git-ex-machina`), when
+    /// The Mac app `exe` runs inside (`…/Git Ex Machina.app/Contents/MacOS/Git Ex Machina`), when
     /// an update could replace it. Not one opened from its disk image, nor one macOS moved aside
     /// to open it (App Translocation): both are read-only, and the person copies the app to
     /// Applications to keep it.
@@ -444,16 +444,16 @@ mod tests {
     #[test]
     fn a_mac_app_updates_itself_only_where_the_person_put_it() {
         let app = |exe: &str| Bundle::mac_app_of(Path::new(exe)).map(|b| b.path().to_path_buf());
-        let exe = "/Applications/git-ex-machina.app/Contents/MacOS/git-ex-machina";
-        assert_eq!(app(exe), Some(PathBuf::from("/Applications/git-ex-machina.app")));
-        let renamed = "/Users/ana/Applications/gxm.app/Contents/MacOS/git-ex-machina";
+        let exe = "/Applications/Git Ex Machina.app/Contents/MacOS/Git Ex Machina";
+        assert_eq!(app(exe), Some(PathBuf::from("/Applications/Git Ex Machina.app")));
+        let renamed = "/Users/ana/Applications/gxm.app/Contents/MacOS/Git Ex Machina";
         assert_eq!(app(renamed), Some(PathBuf::from("/Users/ana/Applications/gxm.app")), "renamed, in ~/Applications");
-        let mounted = "/Volumes/git-ex-machina/git-ex-machina.app/Contents/MacOS/git-ex-machina";
+        let mounted = "/Volumes/Git Ex Machina/Git Ex Machina.app/Contents/MacOS/Git Ex Machina";
         assert_eq!(app(mounted), None, "on its disk image");
-        let moved = "/private/var/folders/x/T/AppTranslocation/0A1B/d/git-ex-machina.app/Contents/MacOS/git-ex-machina";
+        let moved = "/private/var/folders/x/T/AppTranslocation/0A1B/d/Git Ex Machina.app/Contents/MacOS/Git Ex Machina";
         assert_eq!(app(moved), None, "moved aside by Gatekeeper");
         assert_eq!(app("/Users/ana/code/gxm/target/debug/gxm-app"), None, "a cargo build");
-        let mac = PathBuf::from("/a/git-ex-machina.app");
+        let mac = PathBuf::from("/a/Git Ex Machina.app");
         assert_eq!(Bundle::at(mac.clone()), Bundle::MacApp(mac));
         let appimage = PathBuf::from("/a/git-ex-machina.AppImage");
         assert_eq!(Bundle::at(appimage.clone()), Bundle::AppImage(appimage));

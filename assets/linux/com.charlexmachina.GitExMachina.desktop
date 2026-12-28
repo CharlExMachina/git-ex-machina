@@ -1,6 +1,6 @@
 [Desktop Entry]
 Type=Application
-Name=git-ex-machina
+Name=Git Ex Machina
 GenericName=Git client
 Comment=A native git client for GitHub, GitLab and Bitbucket
 Exec=git-ex-machina %U

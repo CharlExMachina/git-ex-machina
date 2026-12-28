@@ -28,7 +28,7 @@ pub const VERSION: &str = "0.1.0";
 
 /// What the world's app is installed as, in `~/Applications`: the Mac app on macOS, an AppImage
 /// elsewhere.
-pub const INSTALLED: &str = if cfg!(target_os = "macos") { "git-ex-machina.app" } else { "git-ex-machina.AppImage" };
+pub const INSTALLED: &str = if cfg!(target_os = "macos") { "Git Ex Machina.app" } else { "git-ex-machina.AppImage" };
 
 /// Hosts whose SSH URLs the world serves locally.
 pub const HOSTS: &[&str] = &["github.com", "gitlab.com", "bitbucket.org"];
