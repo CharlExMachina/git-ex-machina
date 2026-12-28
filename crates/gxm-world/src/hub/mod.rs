@@ -1,13 +1,15 @@
 //! A fake GitHub for a world: its GraphQL API, served on 127.0.0.1, holding pull requests,
 //! reviews, threads and checks that fixtures put there, and recording the reviews the app
 //! sends, so a journey can check what reached "GitHub". It also publishes git-ex-machina's own
-//! releases, for the app to update itself from ([`releases`]).
+//! releases, for the app to update itself from ([`releases`]), and serves git over HTTP to
+//! whoever signs in ([`git`]).
 //!
 //! Only the network edge is fake. The commits a pull request points at are real commits in the
 //! world's repositories, and the app reads its diff from git.
 
 mod actions;
 pub mod admin;
+mod git;
 mod graphql;
 mod notes;
 mod pull;
@@ -276,6 +278,7 @@ struct State {
     scripted: Vec<(String, String)>,
     /// Every ask to run a check again is refused with this status and message.
     refuse_reruns: Option<(u16, &'static str)>,
+    git_sign_ins: Vec<String>,
 }
 
 /// A review asked of a team.
@@ -319,18 +322,28 @@ impl Hub {
             no_org_access: false,
             scripted: Vec::new(),
             refuse_reruns: None,
+            git_sign_ins: Vec::new(),
         }));
         let shared = Arc::clone(&state);
         let server = server::Server::start(move |req| {
+            if let Some(reply) = git::answer(&shared, &req) {
+                return reply;
+            }
+            let body = String::from_utf8_lossy(&req.body);
             // Signing in, and a public repository's releases, are done without a token.
             if req.method == "POST" && req.path.starts_with("/login/") {
                 let mut s = shared.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
-                return sign_in(&mut s, &req.path, &req.body).into();
+                return sign_in(&mut s, &req.path, &body).into();
             }
             // The photo host must never see the API token.
             if req.method == "GET" && req.path == "/avatar.png" && req.authorization.is_none() {
                 let photo = include_bytes!("avatar.png");
-                return server::Reply { status: 200, body: photo.to_vec(), paced: false };
+                return server::Reply {
+                    status: 200,
+                    body: photo.to_vec(),
+                    content_type: "image/png".to_owned(),
+                    paced: false,
+                };
             }
             // Releases are public, as GitHub's are: no token.
             if req.method == "GET" && (req.path.starts_with("/releases/") || req.path.ends_with("/releases/latest")) {
@@ -346,16 +359,16 @@ impl Hub {
                 let scripted = s
                     .scripted
                     .iter()
-                    .find(|(op, _)| op.is_empty() || req.body.contains(&format!("\"operationName\":\"{op}\"")));
+                    .find(|(op, _)| op.is_empty() || body.contains(&format!("\"operationName\":\"{op}\"")));
                 if let Some((_, body)) = scripted {
                     return (200, body.clone()).into();
                 }
-                return (200, graphql::answer(&mut s, &req.body).to_string()).into();
+                return (200, graphql::answer(&mut s, &body).to_string()).into();
             }
             if let Some(answer) = actions::answer(&mut s, &req.method, &req.path) {
                 return answer.into();
             }
-            rest::answer(&mut s, &req.method, &req.path, &req.body, token == Some(TOKEN_DELETE)).into()
+            rest::answer(&mut s, &req.method, &req.path, &body, token == Some(TOKEN_DELETE)).into()
         })
         .unwrap_or_else(|e| panic!("gxm-world couldn't start its GitHub: {e}"));
         let hub = Hub { state, server };

@@ -19,7 +19,9 @@ Releases come from a `vX.Y.Z` tag: `.github/workflows/release.yml` builds the Ap
 
 ## Clone a repository
 
-Choose **Clone repository** on the welcome screen or from the sidebar’s **+** menu. If you’re signed in to GitHub, search the repositories your account can access. Use **Enter URL** for a different remote. The window shows the SSH address and local destination before you clone. Git uses your SSH configuration to connect.
+Choose **Clone repository** on the welcome screen or from the sidebar’s **+** menu. If you’re signed in to GitHub, search the repositories your account can access. Use **Enter URL** for a different remote. The window shows the address and local destination before you clone.
+
+Repositories clone over HTTPS by default. Your GitHub sign-in is all you need to clone, fetch, pull and push private repositories on GitHub. To use your SSH keys instead, choose **SSH** at the bottom of the window or paste an SSH address. A repository you already have keeps the address it has; you can switch it in its settings, under **Remotes**.
 
 ## Open work
 

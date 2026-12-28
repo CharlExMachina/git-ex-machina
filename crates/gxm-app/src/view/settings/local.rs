@@ -33,7 +33,7 @@ pub fn remotes(s: &App, t: &Theme) -> Vec<El> {
             t,
             "remote-url",
             &d.remote_url,
-            "git@github.com:owner/name.git",
+            "https://github.com/owner/name.git",
             true,
             false,
             |s: &mut App| &mut s.settings.drafts.remote_url,
@@ -93,7 +93,6 @@ pub fn remotes(s: &App, t: &Theme) -> Vec<El> {
 
 fn remote_row(t: &Theme, r: &RemoteEntry) -> El {
     let mut item = parts::item("remote", &r.name).child(parts::named(t, &r.name, &r.url, false));
-    // SSH is the default; HTTPS is there for whoever opts in.
     if let Some(parsed) = Remote::parse(&r.url).filter(|p| p.protocol != Protocol::File) {
         let (ssh, https) = (parsed.ssh_url(), parsed.https_url());
         let name = r.name.clone();

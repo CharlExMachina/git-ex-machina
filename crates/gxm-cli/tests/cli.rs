@@ -85,11 +85,52 @@ fn someone_adds_and_clones_repositories_from_the_terminal() {
     // A folder inside a repository adds the repository.
     std::fs::create_dir_all(w.code().join("field-notes/drafts")).unwrap();
     assert_eq!(gxm(&w, &["add", "~/code/field-notes/drafts"]), "Added ~/code/field-notes\n");
-    // A GitHub page clones over SSH, into ~/code.
     let cloned = gxm(&w, &["clone", "https://github.com/studio/site"]);
-    assert_eq!(cloned, "Cloning git@github.com:studio/site.git into ~/code/site\nAdded ~/code/site\n");
+    assert_eq!(cloned, "Cloning https://github.com/studio/site.git into ~/code/site\nAdded ~/code/site\n");
     let repos = gxm(&w, &["repos"]);
     assert!(repos.contains("field-notes") && repos.contains("site"), "{repos}");
+    let cloned = gxm(&w, &["clone", "git@github.com:studio/site.git", "~/work"]);
+    assert_eq!(cloned, "Cloning git@github.com:studio/site.git into ~/work/site\nAdded ~/work/site\n");
+}
+
+#[test]
+fn someone_clones_and_releases_a_private_repository_with_only_their_github_sign_in() {
+    use gxm_world::fixtures::ANA;
+    use gxm_world::hub::TOKEN;
+    let w = World::new();
+    let site = w.repo("github.com", "studio", "site");
+    let head = site.commit(ANA, w.ago(gxm_world::days(1)), "Scaffold the site", &["index.html"]);
+    site.push("main");
+    std::fs::remove_dir_all(site.path()).unwrap();
+    w.github_over_http();
+    let site = w.code().join("site");
+
+    assert_eq!(
+        gxm(&w, &["clone", "studio/site"]),
+        "Cloning https://github.com/studio/site.git into ~/code/site\nAdded ~/code/site\n"
+    );
+    assert_eq!(w.git(&site, &["rev-parse", "HEAD"]).trim(), head);
+    let signed_in = format!("x-access-token:{TOKEN}");
+    assert!(w.hub().git_sign_ins().iter().all(|s| *s == signed_in) && !w.hub().git_sign_ins().is_empty());
+    assert_eq!(w.git(&site, &["config", "remote.origin.url"]).trim(), "https://github.com/studio/site.git");
+    let config = std::fs::read_to_string(site.join(".git/config")).unwrap();
+    assert!(!config.contains(TOKEN) && !config.contains("credential"), "{config}");
+
+    assert!(gxm(&w, &["tag", "v1.0.0", "-C", "site", "--push"]).contains("Pushed v1.0.0 to origin"));
+    assert_eq!(w.remote_head("github.com", "studio", "site", "v1.0.0^{commit}"), head);
+
+    let other = World::new();
+    let elsewhere = gxm_run(&w, &["clone", &format!("{}/studio/site.git", other.hub().url()), "~/elsewhere"]);
+    assert!(!elsewhere.status.success());
+    assert_eq!(other.hub().git_sign_ins(), Vec::<String>::new());
+
+    gxm(&w, &["auth", "logout"]);
+    let before = w.hub().git_sign_ins().len();
+    let refused = gxm_run(&w, &["clone", "studio/site", "~/again"]);
+    let said = String::from_utf8_lossy(&refused.stderr);
+    assert!(!refused.status.success() && said.contains("could not read Username"), "{said}");
+    assert_eq!(w.hub().git_sign_ins().len(), before);
+    assert!(!w.env().home.join("again/site").exists());
 }
 
 #[test]

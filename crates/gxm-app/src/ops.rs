@@ -47,15 +47,6 @@ impl Ops {
             other => other.to_string(),
         }
     }
-
-    /// Git's reason, from its output: the `fatal:` or `error:` line, else the first line.
-    pub fn reason(message: &str) -> &str {
-        let lines = || message.lines().map(str::trim).filter(|l| !l.is_empty());
-        lines()
-            .find_map(|l| l.strip_prefix("fatal: ").or_else(|| l.strip_prefix("error: ")))
-            .or_else(|| lines().next())
-            .unwrap_or("git failed")
-    }
 }
 
 impl App {
